@@ -1,8 +1,10 @@
 use deployment::{core_deployment, mock_deployment, periphery_deployment, utils};
 use opus::constants::{
-    ETH_USD_PAIR_ID, PRAGMA_DECIMALS, STRK_USD_PAIR_ID, USDC_DECIMALS, WBTC_DECIMALS, WBTC_USD_PAIR_ID,
+    DAI_DECIMALS, ETH_USD_PAIR_ID, PRAGMA_DECIMALS, STRK_USD_PAIR_ID, USDC_DECIMALS, USDT_DECIMALS, WBTC_DECIMALS,
+    WBTC_USD_PAIR_ID,
 };
 use opus::core::roles::{absorber_roles, seer_roles, sentinel_roles, shrine_roles};
+use opus::types::YangClass;
 use opus::utils::math::wad_to_fixed_point;
 use scripts::{addresses, constants, mock_utils};
 use sncast_std::{DisplayContractAddress, FeeSettingsTrait, invoke};
@@ -30,6 +32,7 @@ fn main() {
     // Deploy mocks
     println!("Deploying mocks");
     let mock_pragma: ContractAddress = mock_deployment::deploy_mock_pragma();
+    let mock_ekubo_oracle_extension: ContractAddress = mock_deployment::deploy_mock_ekubo_oracle_extension();
 
     let erc20_mintable_class_hash: ClassHash = mock_deployment::declare_erc20_mintable();
     let usdc: ContractAddress = mock_deployment::deploy_erc20_mintable(
@@ -37,6 +40,13 @@ fn main() {
     );
     let wbtc: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Wrapped BTC', 'WBTC', WBTC_DECIMALS, constants::WBTC_INITIAL_SUPPLY, admin,
+    );
+    // Stable quote tokens for the Ekubo pessimistic oracle
+    let dai: ContractAddress = mock_deployment::deploy_erc20_mintable(
+        erc20_mintable_class_hash, 'Dai Stablecoin', 'DAI', DAI_DECIMALS, constants::DAI_INITIAL_SUPPLY, admin,
+    );
+    let usdt: ContractAddress = mock_deployment::deploy_erc20_mintable(
+        erc20_mintable_class_hash, 'Tether USD', 'USDT', USDT_DECIMALS, constants::USDT_INITIAL_SUPPLY, admin,
     );
 
     // Deploy transmuter
@@ -55,11 +65,17 @@ fn main() {
     let strk_gate: ContractAddress = core_deployment::deploy_gate(gate_class_hash, shrine, strk, sentinel, "STRK");
 
     println!("Deploying oracles");
-    let pragma: ContractAddress = core_deployment::deploy_pragma(
-        admin, mock_pragma, mock_pragma, constants::PRAGMA_FRESHNESS_THRESHOLD,
+    let ekubo: ContractAddress = core_deployment::deploy_ekubo(
+        admin, mock_ekubo_oracle_extension, array![dai, usdc, usdt].span(),
+    );
+    let independent: ContractAddress = core_deployment::deploy_independent_oracle(
+        admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD,
     );
 
-    utils::set_oracles_to_seer(seer, array![pragma].span());
+    utils::set_class_adapter(seer, YangClass::Independent, independent);
+    utils::set_yang_class(seer, eth, YangClass::Independent, "ETH");
+    utils::set_yang_class(seer, wbtc, YangClass::Independent, "WBTC");
+    utils::set_yang_class(seer, strk, YangClass::Independent, "STRK");
 
     // Grant roles
     println!("Setting up roles");
@@ -144,11 +160,12 @@ fn main() {
 
     println!("Minimum trove value set: {}", minimum_trove_value);
 
-    // Set up mock oracles
+    // Set up mock oracles: prices must be in place before `set_asset_config`,
+    // whose sanity probes read the spot and TWAP feeds
     println!("Setting up mock oracles");
     let eth_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_ETH_PRICE.into(), PRAGMA_DECIMALS);
-    let strk_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_WBTC_PRICE.into(), PRAGMA_DECIMALS);
-    let wbtc_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_STRK_PRICE.into(), PRAGMA_DECIMALS);
+    let strk_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_STRK_PRICE.into(), PRAGMA_DECIMALS);
+    let wbtc_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_WBTC_PRICE.into(), PRAGMA_DECIMALS);
 
     mock_utils::set_mock_pragma_prices(
         mock_pragma,
@@ -161,11 +178,31 @@ fn main() {
             .span(),
     );
 
-    // Set up oracles
+    // Set up the Independent oracle's per-asset configs (the Ekubo legs stay unset on
+    // devnet: price updates then take the guarded dissent path, which accepts any move
+    // within the per-interval caps)
     println!("Setting up oracles");
-    utils::set_yang_pair_settings_for_oracle(pragma, eth, constants::PRAGMA_ETH_PAIR_SETTINGS);
-    utils::set_yang_pair_settings_for_oracle(pragma, wbtc, constants::PRAGMA_WBTC_PAIR_SETTINGS);
-    utils::set_yang_pair_settings_for_oracle(pragma, strk, constants::PRAGMA_STRK_PAIR_SETTINGS);
+    utils::set_asset_config_for_oracle(
+        independent,
+        eth,
+        constants::PRAGMA_ETH_PAIR_SETTINGS,
+        constants::INDEPENDENT_EPSILON.into(),
+        constants::INDEPENDENT_STALE_BUDGET,
+    );
+    utils::set_asset_config_for_oracle(
+        independent,
+        wbtc,
+        constants::PRAGMA_WBTC_PAIR_SETTINGS,
+        constants::INDEPENDENT_EPSILON.into(),
+        constants::INDEPENDENT_STALE_BUDGET,
+    );
+    utils::set_asset_config_for_oracle(
+        independent,
+        strk,
+        constants::PRAGMA_STRK_PAIR_SETTINGS,
+        constants::INDEPENDENT_EPSILON.into(),
+        constants::INDEPENDENT_STALE_BUDGET,
+    );
 
     // Peripheral deployment
     println!("Deploying periphery contracts");
@@ -202,19 +239,23 @@ fn main() {
     println!("Allocator: {}", allocator);
     println!("Caretaker: {}", caretaker);
     println!("Controller: {}", controller);
+    println!("Ekubo: {}", ekubo);
     println!("Equalizer: {}", equalizer);
     println!("Flash Mint: {}", flash_mint);
     println!("Frontend Data Provider: {}", frontend_data_provider);
     println!("Gate[ETH]: {}", eth_gate);
     println!("Gate[STRK]: {}", strk_gate);
     println!("Gate[WBTC]: {}", wbtc_gate);
+    println!("Independent Oracle: {}", independent);
+    println!("Mock Ekubo Oracle Extension: {}", mock_ekubo_oracle_extension);
     println!("Mock Pragma: {}", mock_pragma);
-    println!("Pragma: {}", pragma);
     println!("Purger: {}", purger);
     println!("Seer: {}", seer);
     println!("Sentinel: {}", sentinel);
     println!("Shrine: {}", shrine);
+    println!("Token[DAI]: {}", dai);
     println!("Token[USDC]: {}", usdc);
+    println!("Token[USDT]: {}", usdt);
     println!("Token[WBTC]: {}", wbtc);
     println!("Transmuter[USDC] (Restricted): {}", usdc_transmuter_restricted);
 }

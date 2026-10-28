@@ -26,8 +26,9 @@ pub mod core {
 
 pub mod external {
     pub mod ekubo;
+    pub mod independent_oracle;
     pub mod interfaces;
-    pub mod pragma;
+    pub mod native_oracle;
     pub mod roles;
 }
 
@@ -36,16 +37,16 @@ mod interfaces {
     pub mod IAbsorber;
     pub mod IAllocator;
     pub mod ICaretaker;
+    pub mod IClassOracle;
     pub mod IController;
     pub mod IERC20;
     pub mod IERC4626;
-    pub mod IEkubo;
+    pub mod IEkuboReferencePool;
     pub mod IEqualizer;
     pub mod IFlashBorrower;
     pub mod IFlashMint;
     pub mod IGate;
     pub mod IOracle;
-    pub mod IPragma;
     pub mod IPurger;
     pub mod IReceptor;
     pub mod ISRC5;
@@ -60,6 +61,7 @@ pub mod utils {
     pub mod ekubo_oracle_adapter;
     pub mod exp;
     pub mod math;
+    pub mod price_guard;
     pub mod reentrancy_guard;
     pub mod upgradeable;
 }
@@ -79,6 +81,7 @@ pub mod mock {
     pub mod erc4626_mintable;
     pub mod flash_borrower;
     pub mod flash_liquidator;
+    pub mod mock_ekubo_core;
     pub mod mock_ekubo_oracle_extension;
     pub mod mock_pragma;
 }
@@ -111,7 +114,8 @@ mod tests {
     }
     mod external {
         mod test_ekubo;
-        mod test_pragma;
+        mod test_independent_oracle;
+        mod test_native_oracle;
         pub mod utils;
     }
     mod flash_mint {
@@ -135,6 +139,7 @@ mod tests {
         pub mod utils;
     }
     mod seer {
+        mod test_price_guard;
         mod test_seer;
         pub mod utils;
     }
@@ -152,6 +157,7 @@ mod tests {
     mod utils {
         mod mock_address_registry;
         mod mock_ekubo_oracle_adapter;
+        pub mod mock_price_guard;
         mod mock_reentrancy_guard;
         mod test_address_registry;
         mod test_ekubo_oracle_adapter;

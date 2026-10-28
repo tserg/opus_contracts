@@ -6,8 +6,10 @@ use starknet::ContractAddress;
 use starknet::storage_access::StorePacking;
 use wadray::{Ray, Wad};
 
+const TWO_POW_8: felt252 = 0x100;
 const TWO_POW_32: felt252 = 0x100000000;
 const TWO_POW_64: felt252 = 0x10000000000000000;
+const TWO_POW_72: felt252 = 0x1000000000000000000;
 const TWO_POW_123: felt252 = 0x8000000000000000000000000000000;
 const TWO_POW_128: felt252 = 0x100000000000000000000000000000000;
 
@@ -262,3 +264,103 @@ pub struct ConversionRateInfo {
     pub conversion_rate_scale: u128,
 }
 
+
+//
+// Seer v2 (oracle redesign)
+//
+
+#[derive(Copy, Default, Drop, Debug, PartialEq, Serde, starknet::Store)]
+pub enum YangClass {
+    #[default]
+    None, // unset → Seer treats as Err (PriceUpdateMissed)
+    Independent,
+    Native,
+}
+
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
+pub enum Directive {
+    Exempt,
+    BoundConfirmed,
+    BoundDissent,
+    BoundDegraded,
+}
+
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
+pub enum ClampDirection {
+    Up,
+    Down,
+}
+
+// PER-CLASS configuration: one GuardParams set for all Independent yangs, one for all Native
+// yangs (guard targets order-of-magnitude errors with class-appropriate margins).
+// Adapter-side per-asset config shrinks to: PairSettings + epsilon + stale_budget (Independent)
+// and the reference PoolKey (Native); delta_pool / required live observations / observation
+// period are NativeOracle contract constants, and the oracle-token special case is
+// address-matched, not flagged.
+#[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
+pub struct GuardParams {
+    pub up_cap: Ray, // per-interval upward rate cap
+    pub down_cap: Ray, // per-interval downward rate cap (walking pace)
+    pub corridor_up: Ray, // corridor ceiling half-width above the trailing-average memory
+    pub corridor_down: Ray, // corridor floor half-width below the memory (static under dissent)
+    pub window: u64, // W, in intervals
+    pub max_tail_walk: u64 // tail-walk cap, in intervals
+}
+
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
+pub struct LivenessState {
+    pub consecutive_live: u8,
+    pub last_obs_ts: u64,
+    pub was_degraded: bool // previous gate outcome, for DegradedModeEntered/Exited edges
+}
+
+impl LivenessStateStorePacking of StorePacking<LivenessState, felt252> {
+    fn pack(value: LivenessState) -> felt252 {
+        value.last_obs_ts.into()
+            + (value.consecutive_live.into() * TWO_POW_64)
+            + (value.was_degraded.into() * TWO_POW_72)
+    }
+
+    fn unpack(value: felt252) -> LivenessState {
+        let value: u256 = value.into();
+        let shift: u256 = TWO_POW_64.into();
+        let shift: NonZero<u256> = shift.try_into().unwrap();
+        let (rest, last_obs_ts) = DivRem::div_rem(value, shift);
+        let shift: u256 = TWO_POW_8.into();
+        let shift: NonZero<u256> = shift.try_into().unwrap();
+        let (was_degraded, consecutive_live) = DivRem::div_rem(rest, shift);
+
+        LivenessState {
+            consecutive_live: consecutive_live.try_into().unwrap(),
+            last_obs_ts: last_obs_ts.try_into().unwrap(),
+            was_degraded: was_degraded == 1,
+        }
+    }
+}
+
+pub mod ekubo {
+    use starknet::ContractAddress;
+
+    // Mirrors EkuboProtocol/starknet-contracts src/types/keys.cairo and pool_price.cairo
+    // (field order matters for Serde ABI compatibility).
+    #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
+    pub struct PoolKey {
+        pub token0: ContractAddress,
+        pub token1: ContractAddress,
+        pub fee: u128,
+        pub tick_spacing: u128,
+        pub extension: ContractAddress,
+    }
+
+    #[derive(Copy, Drop, Debug, PartialEq, Serde)]
+    pub struct I129 {
+        pub mag: u128,
+        pub sign: bool,
+    }
+
+    #[derive(Copy, Drop, Debug, PartialEq, Serde)]
+    pub struct PoolPrice {
+        pub sqrt_ratio: u256, // token1/token0, Q64.128-style; < 2^192
+        pub tick: I129,
+    }
+}

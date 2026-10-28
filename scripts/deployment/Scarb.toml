@@ -29,20 +29,21 @@ build-external-contracts = [
     "opus::core::purger::purger",
     "opus::core::receptor::receptor",
     "opus::core::seer::seer",
-    "opus::core::seer::seer",
     "opus::core::sentinel::sentinel",
     "opus::core::shrine::shrine",
     "opus::core::transmuter_restricted::transmuter_restricted",
     "opus::external::ekubo::ekubo",
-    "opus::external::pragma::pragma",
+    "opus::external::independent_oracle::independent_oracle",
+    "opus::external::native_oracle::native_oracle",
     "opus::mock::erc20_mintable::erc20_mintable",
+    "opus::mock::mock_ekubo_oracle_extension::mock_ekubo_oracle_extension",
     "opus::mock::mock_pragma::mock_pragma",
     "opus::periphery::frontend_data_provider::frontend_data_provider",
 ]
 
 [scripts]
 deploy_devnet = "rm deploy_devnet_alpha-sepolia_state.json 2> /dev/null; sncast --profile devnet script run deploy_devnet --package deployment"
-deploy_pragma_mainnet = "sncast --profile mainnet script run deploy_pragma_mainnet --package deployment"
+
 
 upgrade_fdp_devnet = "rm upgrade_fdp_devnet_alpha-sepolia_state.json 2> /dev/null; sncast --profile devnet script run upgrade_fdp_devnet --package deployment"
 upgrade_fdp_sepolia = "sncast --profile sepolia script run upgrade_fdp_sepolia --package deployment"

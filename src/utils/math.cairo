@@ -1,5 +1,5 @@
-use core::num::traits::Pow;
-use wadray::{Ray, WAD_DECIMALS, WAD_SCALE, Wad, u128_rdiv, u128_rmul};
+use core::num::traits::{Pow, Zero};
+use wadray::{Ray, WAD_DECIMALS, WAD_SCALE, Wad, rmul_rw, u128_rdiv, u128_rmul};
 
 
 const TWO_POW_128: u256 = 0x100000000000000000000000000000000;
@@ -41,6 +41,21 @@ pub fn convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decim
 
     let val = n * adjusted_scale / TWO_POW_128;
     val.try_into().unwrap()
+}
+
+// Deviation test used by the oracle v2 stack: true iff `a` differs from `reference` by more
+// than `tol` (a Ray fraction) of `reference`, i.e. |a − reference| > reference × tol.
+// A zero `reference` counts as exceeded.
+pub fn deviation_exceeds(a: Wad, reference: Wad, tol: Ray) -> bool {
+    if reference.is_zero() {
+        return true;
+    }
+    let diff: Wad = if a > reference {
+        a - reference
+    } else {
+        reference - a
+    };
+    diff > rmul_rw(tol, reference)
 }
 
 

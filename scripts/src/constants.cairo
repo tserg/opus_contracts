@@ -13,6 +13,14 @@ pub const MINIMUM_TROVE_VALUE: u128 = 100 * WAD_ONE; // 100 (Wad)
 pub const PRAGMA_FRESHNESS_THRESHOLD: u64 = 3600; // 1 hour
 pub const DEFAULT_PRAGMA_SOURCES_THRESHOLD: u32 = 3;
 
+// Constants for the Independent oracle adapter
+pub const INDEPENDENT_EPSILON: u128 = 4 * RAY_PERCENT; // 4% source-agreement tolerance (Ray)
+pub const INDEPENDENT_STALE_BUDGET: u64 = 24 * 60 * 60; // 1 day stale-witness budget
+
+// Constants for devnet mock quote tokens
+pub const DAI_INITIAL_SUPPLY: u128 = 1000000000000000000000000; // 1,000,000 (10**18)
+pub const USDT_INITIAL_SUPPLY: u128 = 1000000000000; // 1,000,000 (10**6)
+
 // Constants for yangs
 pub const INITIAL_ETH_AMT: u128 = 1000000000; // 10 ** 9
 pub const INITIAL_STRK_AMT: u128 = 1000000000; // 10 ** 9

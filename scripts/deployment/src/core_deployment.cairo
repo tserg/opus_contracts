@@ -2,7 +2,7 @@ use scripts::addresses;
 use scripts::constants::MAX_FEE;
 use sncast_std::{DeclareResultTrait, DisplayClassHash, DisplayContractAddress, FeeSettingsTrait, declare, deploy};
 use starknet::{ClassHash, ContractAddress};
-use wadray::RAY_ONE;
+use wadray::{RAY_ONE, RAY_PERCENT};
 
 // Constants for Controller
 const P_GAIN: u128 = 100000000000000000000000000000;
@@ -12,8 +12,8 @@ const BETA_P: u8 = 8;
 const ALPHA_I: u8 = 1;
 const BETA_I: u8 = 2;
 
-// Constants for Ekubo
-const EKUBO_TWAP_DURATION: u64 = 60 * 60; // 1 hour
+// Constants for Ekubo pessimistic oracle
+const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours (pessimistic long leg)
 
 // Constants for Receptor
 const RECEPTOR_UPDATE_FREQUENCY: u64 = 1000;
@@ -21,6 +21,19 @@ const RECEPTOR_TWAP_DURATION: u64 = 10800; // 3 hours
 
 // Constants for Seer
 const SEER_UPDATE_FREQUENCY: u64 = 1000;
+
+// Standardized per-class guard params for the Seer's price guard
+const INDEPENDENT_GUARD_UP_CAP: u128 = 25 * RAY_PERCENT; // 25% / interval (ray)
+const INDEPENDENT_GUARD_CORRIDOR_UP: u128 = 50 * RAY_PERCENT; // +50% (ray)
+const NATIVE_GUARD_UP_CAP: u128 = 50 * RAY_PERCENT; // 50% / interval (ray)
+const NATIVE_GUARD_CORRIDOR_UP: u128 = 100 * RAY_PERCENT; // +100% (ray)
+const GUARD_DOWN_CAP: u128 = 25 * RAY_PERCENT; // 25% / interval, both classes (ray)
+const GUARD_CORRIDOR_DOWN: u128 = 80 * RAY_PERCENT; // -80%, both classes (ray)
+const GUARD_WINDOW: u64 = 96; // 2 days of 30-min intervals
+const GUARD_MAX_TAIL_WALK: u64 = 48;
+// Canonical tick spacing of Ekubo oracle-extension pools (fee 0, max tick spacing):
+// EkuboProtocol/starknet-contracts src/extensions/oracle.cairo `MAX_TICK_SPACING`
+pub const ORACLE_POOL_TICK_SPACING: u128 = 354892;
 
 //
 // Deployment helpers
@@ -82,8 +95,27 @@ pub fn deploy_sentinel(admin: ContractAddress, shrine: ContractAddress) -> Contr
 pub fn deploy_seer(admin: ContractAddress, shrine: ContractAddress, sentinel: ContractAddress) -> ContractAddress {
     let declare_seer = declare("seer", FeeSettingsTrait::max_fee(MAX_FEE), Option::None).expect('failed seer declare');
 
+    // each GuardParams flattens to 6 felts in struct order:
+    // up_cap, down_cap, corridor_up, corridor_down, window, max_tail_walk
     let seer_calldata: Array<felt252> = array![
-        admin.into(), shrine.into(), sentinel.into(), SEER_UPDATE_FREQUENCY.into(),
+        admin.into(),
+        shrine.into(),
+        sentinel.into(),
+        SEER_UPDATE_FREQUENCY.into(),
+        // Independent guard params
+        INDEPENDENT_GUARD_UP_CAP.into(),
+        GUARD_DOWN_CAP.into(),
+        INDEPENDENT_GUARD_CORRIDOR_UP.into(),
+        GUARD_CORRIDOR_DOWN.into(),
+        GUARD_WINDOW.into(),
+        GUARD_MAX_TAIL_WALK.into(),
+        // Native guard params
+        NATIVE_GUARD_UP_CAP.into(),
+        GUARD_DOWN_CAP.into(),
+        NATIVE_GUARD_CORRIDOR_UP.into(),
+        GUARD_CORRIDOR_DOWN.into(),
+        GUARD_WINDOW.into(),
+        GUARD_MAX_TAIL_WALK.into(),
     ];
     let deploy_seer = deploy(
         *declare_seer.class_hash(), seer_calldata, Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
@@ -299,37 +331,19 @@ pub fn deploy_gate(
     deploy_gate_result.unwrap().contract_address
 }
 
-pub fn deploy_pragma(
-    admin: ContractAddress, spot_oracle: ContractAddress, twap_oracle: ContractAddress, freshness: u64,
+// `quote_tokens` are the three stable quote tokens the oracle extension is read against
+// (addresses::mainnet::{DAI, USDC, USDT} on mainnet; mock mintables on devnet).
+// Note that this works only for mainnet because Sepolia only has USDC and USDT so we are
+// unable to have 3 quote tokens in the first place.
+pub fn deploy_ekubo(
+    admin: ContractAddress, oracle_extension: ContractAddress, quote_tokens: Span<ContractAddress>,
 ) -> ContractAddress {
-    let declare_pragma = declare("pragma", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
-        .expect('failed pragma declare');
-    let calldata: Array<felt252> = array![admin.into(), spot_oracle.into(), twap_oracle.into(), freshness.into()];
-
-    let deploy_pragma = deploy(
-        *declare_pragma.class_hash(), calldata, Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
-    )
-        .expect('failed pragma deploy');
-
-    deploy_pragma.contract_address
-}
-
-// Note that this works only for mainnet because Sepolia only has USDC and USDT so we are unable
-// to have 3 quote tokens in the first place. Also, USDT/EKUBO pool is not initialized.
-pub fn deploy_ekubo(admin: ContractAddress, oracle: ContractAddress) -> ContractAddress {
     let declare_ekubo = declare("ekubo", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed ekubo declare');
 
-    let num_quote_tokens: felt252 = 3;
-    let calldata: Array<felt252> = array![
-        admin.into(),
-        oracle.into(),
-        EKUBO_TWAP_DURATION.into(),
-        num_quote_tokens,
-        addresses::mainnet::DAI.into(),
-        addresses::mainnet::USDC.into(),
-        addresses::mainnet::USDT.into(),
-    ];
+    let mut calldata: Array<felt252> = array![admin.into(), oracle_extension.into()];
+    quote_tokens.serialize(ref calldata);
+    calldata.append(EKUBO_TWAP_DURATION.into());
 
     let deploy_ekubo = deploy(
         *declare_ekubo.class_hash(), calldata, Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
@@ -359,4 +373,56 @@ pub fn deploy_transmuter_restricted(
         .expect('failed transmuter(r) deploy');
 
     deploy_transmuter_restricted.contract_address
+}
+
+
+pub fn deploy_independent_oracle(
+    admin: ContractAddress,
+    spot_oracle: ContractAddress,
+    twap_oracle: ContractAddress,
+    ekubo_oracle: ContractAddress,
+    freshness: u64,
+) -> ContractAddress {
+    let declare_independent = declare("independent_oracle", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
+        .expect('failed independent declare');
+    let calldata: Array<felt252> = array![
+        admin.into(), spot_oracle.into(), twap_oracle.into(), ekubo_oracle.into(), freshness.into(),
+    ];
+
+    let deploy_independent = deploy(
+        *declare_independent.class_hash(),
+        calldata,
+        Option::None,
+        true,
+        FeeSettingsTrait::max_fee(MAX_FEE),
+        Option::None,
+    )
+        .expect('failed independent deploy');
+
+    deploy_independent.contract_address
+}
+
+// `core` is Ekubo Core (addresses::mainnet::EKUBO_CORE on mainnet — NOT the Opus `EKUBO`
+// deployment, which is the v1 ekubo oracle contract); `oracle_token` is the extension's
+// oracle token (addresses::mainnet::EKUBO_TOKEN); `oracle_pool_tick_spacing` is
+// ORACLE_POOL_TICK_SPACING on any network with the canonical oracle extension.
+pub fn deploy_native_oracle(
+    admin: ContractAddress,
+    core: ContractAddress,
+    ekubo_oracle: ContractAddress,
+    oracle_token: ContractAddress,
+    oracle_pool_tick_spacing: u128,
+) -> ContractAddress {
+    let declare_native = declare("native_oracle", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
+        .expect('failed native declare');
+    let calldata: Array<felt252> = array![
+        admin.into(), core.into(), ekubo_oracle.into(), oracle_token.into(), oracle_pool_tick_spacing.into(),
+    ];
+
+    let deploy_native = deploy(
+        *declare_native.class_hash(), calldata, Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    )
+        .expect('failed native deploy');
+
+    deploy_native.contract_address
 }

@@ -232,6 +232,11 @@ pub mod mainnet {
 
     // External
 
+    // https://docs.ekubo.org/reference/contracts/starknet
+    pub const EKUBO_CORE: ContractAddress = 0x00000005dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b
+        .try_into()
+        .unwrap();
+
     // https://docs.ekubo.org/integration-guides/reference/contract-addresses
     pub const EKUBO_ORACLE_EXTENSION: ContractAddress =
         0x005e470ff654d834983a46b8f29dfa99963d5044b993cb7b9c92243a69dab38f

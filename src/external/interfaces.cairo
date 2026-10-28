@@ -1,3 +1,4 @@
+use opus::types::ekubo::{PoolKey, PoolPrice};
 use opus::types::pragma;
 use starknet::ContractAddress;
 
@@ -8,6 +9,12 @@ pub trait IEkuboOracleExtension<TContractState> {
     fn get_price_x128_over_last(
         self: @TContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64,
     ) -> u256;
+}
+
+#[starknet::interface]
+pub trait IEkuboCore<TContractState> {
+    fn get_pool_liquidity(self: @TContractState, pool_key: PoolKey) -> u128;
+    fn get_pool_price(self: @TContractState, pool_key: PoolKey) -> PoolPrice;
 }
 
 #[starknet::interface]

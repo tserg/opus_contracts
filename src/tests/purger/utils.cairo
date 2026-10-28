@@ -12,7 +12,6 @@ pub mod purger_utils {
     use opus::mock::flash_liquidator::IFlashLiquidatorDispatcher;
     use opus::tests::absorber::utils::absorber_utils;
     use opus::tests::common;
-    use opus::tests::external::utils::pragma_utils;
     use opus::tests::seer::utils::seer_utils;
     use opus::tests::shrine::utils::shrine_utils;
     use opus::types::{AssetBalance, Health, HealthTrait};
@@ -35,7 +34,7 @@ pub mod purger_utils {
         absorber: Option<ContractClass>,
         blesser: ContractClass,
         purger: ContractClass,
-        pragma: Option<ContractClass>,
+        independent: Option<ContractClass>,
         mock_pragma: Option<ContractClass>,
         ekubo: Option<ContractClass>,
         mock_ekubo: Option<ContractClass>,
@@ -318,7 +317,7 @@ pub mod purger_utils {
             absorber: Option::Some(*declare("absorber").unwrap().contract_class()),
             blesser: *declare("blesser").unwrap().contract_class(),
             purger: *declare("purger").unwrap().contract_class(),
-            pragma: Option::Some(*declare("pragma").unwrap().contract_class()),
+            independent: Option::Some(*declare("independent_oracle").unwrap().contract_class()),
             mock_pragma: Option::Some(*declare("mock_pragma").unwrap().contract_class()),
             ekubo: Option::Some(*declare("ekubo").unwrap().contract_class()),
             mock_ekubo: Option::Some(common::declare_mock_ekubo_oracle_extension()),
@@ -349,21 +348,23 @@ pub mod purger_utils {
             absorber, reward_tokens, reward_amts_per_blessing, Option::Some(classes.blesser),
         );
 
-        let seer = seer_utils::deploy_seer_using(classes.seer, shrine.contract_address, sentinel.contract_address);
-        let oracles: Span<ContractAddress> = seer_utils::add_oracles(
+        let seer = seer_utils::deploy_seer(classes.seer, shrine.contract_address, sentinel.contract_address);
+        let (_independent, _mock_pragma, _mock_ext, _quote_tokens) = seer_utils::add_independent_oracle(
             seer,
-            Option::Some(
-                seer_utils::OracleTestClasses {
-                    pragma: classes.pragma,
-                    mock_pragma: classes.mock_pragma,
-                    ekubo: classes.ekubo,
-                    mock_ekubo: classes.mock_ekubo,
-                },
-            ),
+            yangs,
+            array![seer_utils::ETH_INIT_PRICE.into(), seer_utils::WBTC_INIT_PRICE.into()].span(),
+            classes.independent,
+            classes.ekubo,
+            classes.mock_pragma,
+            classes.mock_ekubo,
             classes.token,
         );
-        pragma_utils::add_yangs(*oracles.at(0), yangs);
 
+        // Seed the working prices through the oracle: the extension legs are aligned with
+        // Pragma, so the update takes the uncapped Exempt path and stores the init prices
+        // exactly (the same values the retired v1 fixture seeded)
+        seer_utils::refresh_independent_feeds(seer, *yangs.at(0), seer_utils::ETH_INIT_PRICE.into());
+        seer_utils::refresh_independent_feeds(seer, *yangs.at(1), seer_utils::WBTC_INIT_PRICE.into());
         cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         seer.update_prices();
 
@@ -481,7 +482,10 @@ pub mod purger_utils {
         }
     }
 
-    // Helper function to decrease yang prices by the given percentage
+    // Helper function to decrease yang prices by the given percentage.
+    // The mocks are kept in sync at the new price with agreeing sources, so the Purger's
+    // internal post-redistribution `update_prices` re-advances through the Exempt path and
+    // reprices the gate rebase, as it did against the retired v1 oracle stack.
     pub fn decrease_yang_prices_by_pct(
         shrine: IShrineDispatcher, seer: ISeerDispatcher, yangs: Span<ContractAddress>, pct_decrease: Ray,
     ) {
@@ -490,7 +494,7 @@ pub mod purger_utils {
             let (yang_price, _, _) = shrine.get_current_yang_price(*yang);
             let new_price: Wad = wadray::rmul_wr(yang_price, (RAY_ONE.into() - pct_decrease));
             shrine.advance(*yang, new_price);
-            seer_utils::mock_valid_price_update(seer, *yang, new_price);
+            seer_utils::refresh_independent_feeds(seer, *yang, new_price);
         }
         stop_cheat_caller_address(shrine.contract_address);
     }

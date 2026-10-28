@@ -1,8 +1,10 @@
 use core::array::ArrayTrait;
+use opus::types::YangClass;
 use opus::types::pragma::PairSettings;
 use scripts::constants::MAX_FEE;
 use sncast_std::{DisplayContractAddress, FeeSettingsTrait, invoke};
 use starknet::ContractAddress;
+use wadray::Ray;
 
 pub fn grant_role(target: ContractAddress, account: ContractAddress, role: u128, msg: ByteArray) {
     let _grant_role = invoke(
@@ -59,19 +61,29 @@ pub fn transfer_admin_and_role(
     println!("Set pending admin for: {}", module_name);
 }
 
-pub fn set_oracles_to_seer(seer: ContractAddress, mut oracles: Span<ContractAddress>) {
+pub fn set_class_adapter(seer: ContractAddress, class: YangClass, adapter: ContractAddress) {
     let mut calldata: Array<felt252> = Default::default();
-    calldata.append(oracles.len().into());
-    while let Option::Some(oracle) = oracles.pop_front() {
-        calldata.append((*oracle).into());
-    }
+    class.serialize(ref calldata);
+    calldata.append(adapter.into());
 
-    let _set_oracles = invoke(
-        seer, selector!("set_oracles"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    let _set_class_adapter = invoke(
+        seer, selector!("set_class_adapter"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
     )
-        .expect('set oracles failed');
+        .expect('set class adapter failed');
 
-    println!("Oracles set");
+    println!("Class adapter set");
+}
+
+pub fn set_yang_class(seer: ContractAddress, yang: ContractAddress, class: YangClass, msg: ByteArray) {
+    let mut calldata: Array<felt252> = array![yang.into()];
+    class.serialize(ref calldata);
+
+    let _set_yang_class = invoke(
+        seer, selector!("set_yang_class"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    )
+        .expect('set yang class failed');
+
+    println!("Yang class set: {}", msg);
 }
 
 pub fn add_yang_to_sentinel(
@@ -112,11 +124,15 @@ pub fn add_yang_to_sentinel(
     println!("Yang successfully added: {}", asset_name)
 }
 
-pub fn set_yang_pair_settings_for_oracle(oracle: ContractAddress, yang: ContractAddress, pair_settings: PairSettings) {
-    let mut calldata = array![yang.into()];
+pub fn set_asset_config_for_oracle(
+    oracle: ContractAddress, asset: ContractAddress, pair_settings: PairSettings, epsilon: Ray, stale_budget: u64,
+) {
+    let mut calldata = array![asset.into()];
     pair_settings.serialize(ref calldata);
-    let _set_yang_pair_settings = invoke(
-        oracle, selector!("set_yang_pair_settings"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    epsilon.serialize(ref calldata);
+    calldata.append(stale_budget.into());
+    let _set_asset_config = invoke(
+        oracle, selector!("set_asset_config"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
     )
-        .expect('set yang pair settings failed');
+        .expect('set asset config failed');
 }

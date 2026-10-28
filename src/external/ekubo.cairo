@@ -2,12 +2,14 @@
 pub mod ekubo {
     use access_control::access_control_component;
     use core::num::traits::Zero;
+    use opus::external::interfaces::IEkuboOracleExtensionDispatcherTrait;
     use opus::external::roles::ekubo_roles;
-    use opus::interfaces::IEkubo::IEkubo;
+    use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
+    use opus::interfaces::IEkuboReferencePool::IEkuboReferencePool;
     use opus::interfaces::IOracle::IOracle;
     use opus::types::QuoteTokenInfo;
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
-    use opus::utils::math::median_of_three;
+    use opus::utils::math::convert_ekubo_oracle_price_to_wad;
     use starknet::ContractAddress;
     use wadray::Wad;
 
@@ -65,8 +67,8 @@ pub mod ekubo {
         ref self: ContractState,
         admin: ContractAddress,
         oracle_extension: ContractAddress,
-        twap_duration: u64,
         quote_tokens: Span<ContractAddress>,
+        twap_duration: u64,
     ) {
         self.access_control.initializer(admin, Option::Some(ekubo_roles::ADMIN));
 
@@ -94,7 +96,7 @@ pub mod ekubo {
         }
 
         fn set_oracle_extension(ref self: ContractState, oracle_extension: ContractAddress) {
-            self.access_control.assert_has_role(ekubo_roles::SET_QUOTE_TOKENS);
+            self.access_control.assert_has_role(ekubo_roles::SET_ORACLE_EXTENSION);
 
             self.ekubo_oracle_adapter.set_oracle_extension(oracle_extension);
         }
@@ -127,13 +129,11 @@ pub mod ekubo {
         }
 
         fn fetch_price(ref self: ContractState, yang: ContractAddress) -> Result<Wad, felt252> {
-            let quotes = self.get_quotes(yang);
-
-            // As long as the median price is non-zero (i.e. at least two prices are non-zero),
-            // it is treated as valid because liveness is prioritized for Ekubo's on-chain oracle.
-            // Otherwise, emit an event about the update being invalid.
-            let median_price: Wad = median_of_three(quotes);
+            let median_price: Wad = self.ekubo_oracle_adapter.get_pessimistic_median_quote(yang);
             if median_price.is_zero() {
+                let quotes: Span<Wad> = self
+                    .ekubo_oracle_adapter
+                    .get_quotes_for_duration(yang, ekubo_oracle_adapter_component::SPOT_TWAP_DURATION);
                 self.emit(InvalidPriceUpdate { yang, quotes });
                 Result::Err('EKB: Invalid price update')
             } else {
@@ -143,13 +143,23 @@ pub mod ekubo {
     }
 
     //
-    // External functions
+    // External leg views
     //
 
     #[abi(embed_v0)]
-    impl IEkuboImpl of IEkubo<ContractState> {
-        fn get_quotes(self: @ContractState, yang: ContractAddress) -> Span<Wad> {
-            self.ekubo_oracle_adapter.get_quotes(yang)
+    impl IEkuboReferencePoolImpl of IEkuboReferencePool<ContractState> {
+        fn get_leg(self: @ContractState, asset: ContractAddress, quote_token: ContractAddress, duration: u64) -> Wad {
+            let quote: u256 = self
+                .ekubo_oracle_adapter
+                .get_oracle_extension()
+                .get_price_x128_over_last(asset, quote_token, duration);
+            let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
+            let quote_decimals: u8 = IERC20Dispatcher { contract_address: quote_token }.decimals();
+            convert_ekubo_oracle_price_to_wad(quote, base_decimals, quote_decimals)
+        }
+
+        fn get_legs(self: @ContractState, asset: ContractAddress, duration: u64) -> Span<Wad> {
+            self.ekubo_oracle_adapter.get_quotes_for_duration(asset, duration)
         }
     }
 }

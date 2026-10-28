@@ -15,11 +15,12 @@ pub trait IEkuboOracleAdapter<TContractState> {
 
 #[starknet::component]
 pub mod ekubo_oracle_adapter_component {
+    use core::cmp::min;
     use core::num::traits::Zero;
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::types::QuoteTokenInfo;
-    use opus::utils::math::convert_ekubo_oracle_price_to_wad;
+    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
     use starknet::ContractAddress;
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
@@ -34,6 +35,10 @@ pub mod ekubo_oracle_adapter_component {
     pub const NUM_QUOTE_TOKENS: u32 = 3;
 
     pub const MIN_TWAP_DURATION: u64 = 60; // seconds; acts as a sanity check
+
+    // The duration in seconds treated as the "spot" leg when computing the
+    // pessimistic (min of spot and long TWAP) median quote
+    pub const SPOT_TWAP_DURATION: u64 = 60;
 
     //
     // Storage
@@ -103,24 +108,35 @@ pub mod ekubo_oracle_adapter_component {
         }
 
         fn get_quotes(self: @ComponentState<TContractState>, asset: ContractAddress) -> Span<Wad> {
+            self.get_quotes_for_duration(asset, self.twap_duration.read())
+        }
+
+        fn get_quotes_for_duration(
+            self: @ComponentState<TContractState>, asset: ContractAddress, duration: u64,
+        ) -> Span<Wad> {
             let oracle_extension = self.oracle_extension.read();
-            let twap_duration = self.twap_duration.read();
             let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
 
             let mut quotes: Array<Wad> = Default::default();
-            let mut quote_tokens = self.get_quote_tokens();
-
-            loop {
-                match quote_tokens.pop_front() {
-                    Option::Some(info) => {
-                        let quote: u256 = oracle_extension
-                            .get_price_x128_over_last(asset, *info.address, twap_duration);
-                        let scaled_quote: Wad = convert_ekubo_oracle_price_to_wad(quote, base_decimals, *info.decimals);
-                        quotes.append(scaled_quote);
-                    },
-                    Option::None => { break quotes.span(); },
-                };
+            for info in self.get_quote_tokens() {
+                let quote: u256 = oracle_extension.get_price_x128_over_last(asset, *info.address, duration);
+                quotes.append(convert_ekubo_oracle_price_to_wad(quote, base_decimals, *info.decimals));
             }
+            quotes.span()
+        }
+
+        // Takes the median across quote tokens of the spot (SPOT_TWAP_DURATION) quotes and
+        // of the long (stored `twap_duration`) quotes separately, then returns the lower of
+        // the two medians — the pessimistic of two venue-consensus prices, mirroring the
+        // min(spot, TWAP) construction of the Pragma leg.
+        // A zero (missing) quote participates in its duration's median unchanged
+        // (median of {0, a, b} = min(a, b)), so a single dead pair cannot poison the other
+        // duration; a zero result means at least two quotes of one duration are missing —
+        // "no usable quote" and the caller's cue to error out.
+        fn get_pessimistic_median_quote(self: @ComponentState<TContractState>, asset: ContractAddress) -> Wad {
+            let spot_median: Wad = median_of_three(self.get_quotes_for_duration(asset, SPOT_TWAP_DURATION));
+            let long_median: Wad = median_of_three(self.get_quotes_for_duration(asset, self.twap_duration.read()));
+            min(spot_median, long_median)
         }
 
         fn set_oracle_extension(ref self: ComponentState<TContractState>, oracle_extension: ContractAddress) {

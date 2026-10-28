@@ -1,7 +1,7 @@
 mod test_math {
     use opus::tests::common::assert_equalish;
-    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
-    use wadray::Wad;
+    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three};
+    use wadray::{RAY_PERCENT, Ray, Wad};
 
     #[test]
     fn test_convert_ekubo_oracle_price_to_wad() {
@@ -62,5 +62,29 @@ mod test_math {
 
         let values: Span<u128> = array![2, 2, 2].span();
         assert_eq!(median_of_three(values), 2, "wrong median #1");
+    }
+
+    #[test]
+    fn test_deviation_exceeds() {
+        let tol: Ray = (4 * RAY_PERCENT).into(); // 4%
+        let reference: Wad = (100 * wadray::WAD_ONE).into();
+
+        // equal values -> not exceeded
+        assert(!deviation_exceeds(reference, reference, tol), 'wrong deviation #1');
+
+        // exactly at tolerance (104e18) -> not exceeded; one above -> exceeded
+        let at_tol: Wad = (104 * wadray::WAD_ONE).into();
+        assert(!deviation_exceeds(at_tol, reference, tol), 'wrong deviation #2');
+        assert(deviation_exceeds(at_tol + 1_u128.into(), reference, tol), 'wrong deviation #3');
+
+        // exactly at tolerance below (96e18) -> not exceeded; one below -> exceeded
+        let at_tol_below: Wad = (96 * wadray::WAD_ONE).into();
+        assert(!deviation_exceeds(at_tol_below, reference, tol), 'wrong deviation #4');
+        assert(deviation_exceeds(at_tol_below - 1_u128.into(), reference, tol), 'wrong deviation #5');
+
+        // zero reference -> always exceeded, including a == 0
+        let zero: Wad = 0_u128.into();
+        assert(deviation_exceeds(reference, zero, tol), 'wrong deviation #6');
+        assert(deviation_exceeds(zero, zero, tol), 'wrong deviation #7');
     }
 }

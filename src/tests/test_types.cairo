@@ -1,4 +1,5 @@
-use opus::types::{DistributionInfo, Health, HealthTrait, Provision, Request, Trove, YangBalance};
+use core::num::traits::Bounded;
+use opus::types::{DistributionInfo, Health, HealthTrait, LivenessState, Provision, Request, Trove, YangBalance};
 use starknet::storage_access::StorePacking;
 use wadray::Wad;
 
@@ -98,4 +99,21 @@ fn test_request_packing() {
     let request = Request { timestamp, timelock, is_valid };
     let unpacked: Request = StorePacking::unpack(StorePacking::pack(request));
     assert_eq!(request, unpacked, "request packing failed");
+}
+
+#[test]
+fn test_liveness_state_packing() {
+    let state = LivenessState {
+        consecutive_live: Bounded::<u8>::MAX, last_obs_ts: Bounded::<u64>::MAX, was_degraded: true,
+    };
+    let unpacked: LivenessState = StorePacking::unpack(StorePacking::pack(state));
+    assert_eq!(state, unpacked, "liveness state packing failed #1");
+
+    let state = LivenessState { consecutive_live: 0, last_obs_ts: 0, was_degraded: false };
+    let unpacked: LivenessState = StorePacking::unpack(StorePacking::pack(state));
+    assert_eq!(state, unpacked, "liveness state packing failed #2");
+
+    let state = LivenessState { consecutive_live: 3, last_obs_ts: 1735689600, was_degraded: true };
+    let unpacked: LivenessState = StorePacking::unpack(StorePacking::pack(state));
+    assert_eq!(state, unpacked, "liveness state packing failed #3");
 }
