@@ -4,7 +4,7 @@ use opus::constants::{
     WBTC_USD_PAIR_ID,
 };
 use opus::core::roles::{absorber_roles, seer_roles, sentinel_roles, shrine_roles};
-use opus::types::YangClass;
+use opus::types::YangOracleClass;
 use opus::utils::math::wad_to_fixed_point;
 use scripts::{addresses, constants, mock_utils};
 use sncast_std::{DisplayContractAddress, FeeSettingsTrait, invoke};
@@ -72,10 +72,10 @@ fn main() {
         admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD,
     );
 
-    utils::set_class_adapter(seer, YangClass::Independent, independent);
-    utils::set_yang_class(seer, eth, YangClass::Independent, "ETH");
-    utils::set_yang_class(seer, wbtc, YangClass::Independent, "WBTC");
-    utils::set_yang_class(seer, strk, YangClass::Independent, "STRK");
+    utils::set_class_adapter(seer, YangOracleClass::Independent, independent);
+    utils::set_yang_oracle_class(seer, eth, YangOracleClass::Independent, "ETH");
+    utils::set_yang_oracle_class(seer, wbtc, YangOracleClass::Independent, "WBTC");
+    utils::set_yang_oracle_class(seer, strk, YangOracleClass::Independent, "STRK");
 
     // Grant roles
     println!("Setting up roles");

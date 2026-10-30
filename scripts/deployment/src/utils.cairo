@@ -1,5 +1,5 @@
 use core::array::ArrayTrait;
-use opus::types::YangClass;
+use opus::types::YangOracleClass;
 use opus::types::pragma::PairSettings;
 use scripts::constants::MAX_FEE;
 use sncast_std::{DisplayContractAddress, FeeSettingsTrait, invoke};
@@ -61,7 +61,7 @@ pub fn transfer_admin_and_role(
     println!("Set pending admin for: {}", module_name);
 }
 
-pub fn set_class_adapter(seer: ContractAddress, class: YangClass, adapter: ContractAddress) {
+pub fn set_class_adapter(seer: ContractAddress, class: YangOracleClass, adapter: ContractAddress) {
     let mut calldata: Array<felt252> = Default::default();
     class.serialize(ref calldata);
     calldata.append(adapter.into());
@@ -74,16 +74,16 @@ pub fn set_class_adapter(seer: ContractAddress, class: YangClass, adapter: Contr
     println!("Class adapter set");
 }
 
-pub fn set_yang_class(seer: ContractAddress, yang: ContractAddress, class: YangClass, msg: ByteArray) {
+pub fn set_yang_oracle_class(seer: ContractAddress, yang: ContractAddress, class: YangOracleClass, msg: ByteArray) {
     let mut calldata: Array<felt252> = array![yang.into()];
     class.serialize(ref calldata);
 
-    let _set_yang_class = invoke(
-        seer, selector!("set_yang_class"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    let _set_yang_oracle_class = invoke(
+        seer, selector!("set_yang_oracle_class"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
     )
-        .expect('set yang class failed');
+        .expect('set yang oracle class failed');
 
-    println!("Yang class set: {}", msg);
+    println!("Yang oracle class set: {}", msg);
 }
 
 pub fn add_yang_to_sentinel(

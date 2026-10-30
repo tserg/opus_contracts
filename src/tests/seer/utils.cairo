@@ -16,7 +16,7 @@ pub mod seer_utils {
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::ekubo::PoolKey;
     use opus::types::pragma::{AggregationMode, PairSettings};
-    use opus::types::{GuardParams, YangClass};
+    use opus::types::{GuardParams, YangOracleClass};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use snforge_std::{CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare};
     use starknet::{ContractAddress, get_block_timestamp};
@@ -51,10 +51,10 @@ pub mod seer_utils {
 
     pub fn std_independent_guard() -> GuardParams {
         GuardParams {
-            up_cap: (25 * RAY_PERCENT).into(),
-            down_cap: (25 * RAY_PERCENT).into(),
-            corridor_up: (50 * RAY_PERCENT).into(),
-            corridor_down: (80 * RAY_PERCENT).into(),
+            up_rate_of_change_cap: (25 * RAY_PERCENT).into(),
+            down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
+            corridor_ceiling: (50 * RAY_PERCENT).into(),
+            corridor_floor: (80 * RAY_PERCENT).into(),
             window: 96,
             max_tail_walk: 48,
         }
@@ -62,10 +62,10 @@ pub mod seer_utils {
 
     pub fn std_native_guard() -> GuardParams {
         GuardParams {
-            up_cap: (50 * RAY_PERCENT).into(),
-            down_cap: (25 * RAY_PERCENT).into(),
-            corridor_up: (100 * RAY_PERCENT).into(),
-            corridor_down: (80 * RAY_PERCENT).into(),
+            up_rate_of_change_cap: (50 * RAY_PERCENT).into(),
+            down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
+            corridor_ceiling: (100 * RAY_PERCENT).into(),
+            corridor_floor: (80 * RAY_PERCENT).into(),
             window: 96,
             max_tail_walk: 48,
         }
@@ -154,7 +154,7 @@ pub mod seer_utils {
         let (independent, _) = independent_class.deploy(@independent_calldata).expect('independent deploy failed');
 
         cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        seer.set_class_adapter(YangClass::Independent, independent);
+        seer.set_class_adapter(YangOracleClass::Independent, independent);
 
         let independent_oracle = IIndependentOracleDispatcher { contract_address: independent };
         let now: u64 = get_block_timestamp();
@@ -163,7 +163,7 @@ pub mod seer_utils {
             pragma_utils::mock_valid_price_update(mock_pragma, *yang, init_price, now);
 
             cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-            seer.set_yang_class(*yang, YangClass::Independent);
+            seer.set_yang_oracle_class(*yang, YangOracleClass::Independent);
 
             let pair_settings = PairSettings {
                 pair_id: pragma_utils::get_pair_id_for_yang(*yang),
@@ -183,7 +183,7 @@ pub mod seer_utils {
     // oracle-synchronized price moves of the retired v1 fixtures.
     pub fn refresh_independent_feeds(seer: ISeerDispatcher, yang: ContractAddress, price: Wad) {
         let independent = IIndependentOracleDispatcher {
-            contract_address: seer.get_class_adapter(YangClass::Independent),
+            contract_address: seer.get_class_adapter(YangOracleClass::Independent),
         };
         let mock_pragma = IMockPragmaDispatcher { contract_address: independent.get_spot_oracle() };
         pragma_utils::mock_valid_price_update(mock_pragma, yang, price, get_block_timestamp());
@@ -260,8 +260,8 @@ pub mod seer_utils {
         let (native, _) = native_class.deploy(@native_calldata).expect('native deploy failed');
 
         cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(2));
-        seer.set_class_adapter(YangClass::Native, native);
-        seer.set_yang_class(lords, YangClass::Native);
+        seer.set_class_adapter(YangOracleClass::Native, native);
+        seer.set_yang_oracle_class(lords, YangOracleClass::Native);
 
         let cfg = SeerTestConfig {
             shrine,

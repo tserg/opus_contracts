@@ -11,7 +11,7 @@ pub mod seer {
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{
-        ConversionRateInfo, Directive, GuardParams, InternalPriceType, PriceType, YangClass, YangSuspensionStatus,
+        ConversionRateInfo, Directive, GuardParams, InternalPriceType, PriceType, YangOracleClass, YangSuspensionStatus,
     };
     use opus::utils::price_guard::price_guard_component;
     use starknet::storage::{
@@ -38,8 +38,8 @@ pub mod seer {
     // Constants
     //
 
-    pub const LOWER_UPDATE_FREQUENCY_BOUND: u64 = 15; // seconds (approx. Starknet block prod goal)
-    pub const UPPER_UPDATE_FREQUENCY_BOUND: u64 = 4 * 60 * 60; // 4 hours * 60 minutes * 60 seconds
+    pub const UPDATE_FREQUENCY_LOWER_BOUND: u64 = 15; // seconds (approx. Starknet block prod goal)
+    pub const UPDATE_FREQUENCY_UPPER_BOUND: u64 = 4 * 60 * 60; // 4 hours * 60 minutes * 60 seconds
 
     //
     // Storage
@@ -63,7 +63,7 @@ pub mod seer {
         independent_adapter: IClassOracleDispatcher,
         native_adapter: IClassOracleDispatcher,
         // Mapping of a yang to its class; `None` de-lists the yang from pricing
-        yang_classes: Map<ContractAddress, YangClass>,
+        yang_oracle_classes: Map<ContractAddress, YangOracleClass>,
         // Block timestamp of the last `update_prices_internal` execution
         last_update_prices_call_timestamp: u64,
         // The minimal time difference in seconds of how often we
@@ -85,13 +85,14 @@ pub mod seer {
         PriceUpdateMissed: PriceUpdateMissed,
         UpdateFrequencyUpdated: UpdateFrequencyUpdated,
         UpdatePricesDone: UpdatePricesDone,
-        YangClassSet: YangClassSet,
+        YangOracleClassSet: YangOracleClassSet,
+        YangNotConfigured: YangNotConfigured,
         YangPriceTypeUpdated: YangPriceTypeUpdated,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct ClassAdapterSet {
-        pub class: YangClass,
+        pub class: YangOracleClass,
         pub adapter: ContractAddress,
     }
 
@@ -117,10 +118,15 @@ pub mod seer {
     pub struct UpdatePricesDone {}
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct YangClassSet {
+    pub struct YangOracleClassSet {
         #[key]
         pub yang: ContractAddress,
-        pub class: YangClass,
+        pub class: YangOracleClass,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct YangNotConfigured {
+        pub yang: ContractAddress,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -152,8 +158,8 @@ pub mod seer {
 
         // the guard is configured for both classes from genesis (each call validates
         // and emits `GuardParamsUpdated`), so `bound` needs no unconfigured branch
-        self.price_guard.set_params(YangClass::Independent, independent_guard_params);
-        self.price_guard.set_params(YangClass::Native, native_guard_params);
+        self.price_guard.set_params(YangOracleClass::Independent, independent_guard_params);
+        self.price_guard.set_params(YangOracleClass::Native, native_guard_params);
     }
 
     //
@@ -162,16 +168,16 @@ pub mod seer {
 
     #[abi(embed_v0)]
     impl ISeerImpl of ISeer<ContractState> {
-        fn get_class_adapter(self: @ContractState, class: YangClass) -> ContractAddress {
+        fn get_class_adapter(self: @ContractState, class: YangOracleClass) -> ContractAddress {
             match class {
-                YangClass::None => core::panic_with_felt252('SEER: Invalid class'),
-                YangClass::Independent => self.independent_adapter.read().contract_address,
-                YangClass::Native => self.native_adapter.read().contract_address,
+                YangOracleClass::None => core::panic_with_felt252('SEER: Invalid class'),
+                YangOracleClass::Independent => self.independent_adapter.read().contract_address,
+                YangOracleClass::Native => self.native_adapter.read().contract_address,
             }
         }
 
-        fn get_yang_class(self: @ContractState, yang: ContractAddress) -> YangClass {
-            self.yang_classes.read(yang)
+        fn get_yang_oracle_class(self: @ContractState, yang: ContractAddress) -> YangOracleClass {
+            self.yang_oracle_classes.read(yang)
         }
 
         fn get_update_frequency(self: @ContractState) -> u64 {
@@ -185,39 +191,41 @@ pub mod seer {
             }
         }
 
-        fn get_guard_params(self: @ContractState, class: YangClass) -> GuardParams {
+        fn get_guard_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
             self.price_guard.get_params(class)
         }
 
-        fn get_pins(self: @ContractState, yang: ContractAddress) -> (u32, u32) {
-            self.price_guard.get_pins(yang)
+        fn get_consecutive_clamps(self: @ContractState, yang: ContractAddress) -> (u32, u32) {
+            self.price_guard.get_consecutive_clamps(yang)
         }
 
-        fn set_class_adapter(ref self: ContractState, class: YangClass, adapter: ContractAddress) {
+        fn set_class_adapter(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
             self.access_control.assert_has_role(seer_roles::SET_CLASS_ADAPTER);
             assert(adapter.is_non_zero(), 'SEER: Zero address');
 
             match class {
-                YangClass::None => core::panic_with_felt252('SEER: Invalid class'),
-                YangClass::Independent => self
+                YangOracleClass::None => core::panic_with_felt252('SEER: Invalid class'),
+                YangOracleClass::Independent => self
                     .independent_adapter
                     .write(IClassOracleDispatcher { contract_address: adapter }),
-                YangClass::Native => self.native_adapter.write(IClassOracleDispatcher { contract_address: adapter }),
+                YangOracleClass::Native => self
+                    .native_adapter
+                    .write(IClassOracleDispatcher { contract_address: adapter }),
             }
 
             self.emit(ClassAdapterSet { class, adapter });
         }
 
-        fn set_yang_class(ref self: ContractState, yang: ContractAddress, class: YangClass) {
-            self.access_control.assert_has_role(seer_roles::SET_YANG_CLASS);
+        fn set_yang_oracle_class(ref self: ContractState, yang: ContractAddress, class: YangOracleClass) {
+            self.access_control.assert_has_role(seer_roles::SET_YANG_ORACLE_CLASS);
 
             // `None` is allowed: it de-lists the yang from pricing
-            self.yang_classes.write(yang, class);
+            self.yang_oracle_classes.write(yang, class);
 
-            self.emit(YangClassSet { yang, class });
+            self.emit(YangOracleClassSet { yang, class });
         }
 
-        fn set_guard_params(ref self: ContractState, class: YangClass, params: GuardParams) {
+        fn set_guard_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
             self.access_control.assert_has_role(seer_roles::SET_GUARD_PARAMS);
 
             // validation and `GuardParamsUpdated` event live in the component
@@ -227,7 +235,7 @@ pub mod seer {
         fn set_update_frequency(ref self: ContractState, new_frequency: u64) {
             self.access_control.assert_has_role(seer_roles::SET_UPDATE_FREQUENCY);
             assert(
-                LOWER_UPDATE_FREQUENCY_BOUND <= new_frequency && new_frequency <= UPPER_UPDATE_FREQUENCY_BOUND,
+                UPDATE_FREQUENCY_LOWER_BOUND <= new_frequency && new_frequency <= UPDATE_FREQUENCY_UPPER_BOUND,
                 'SEER: Frequency out of bounds',
             );
 
@@ -297,8 +305,9 @@ pub mod seer {
 
             // loop through all yangs; for each, dispatch to the single adapter of the
             // yang's class, guard the candidate, then call shrine.advance().
-            // any per-yang failure emits `PriceUpdateMissed` and moves on, so one broken
-            // feed cannot block the rest (adapters return Err instead of panicking).
+            // configuration gaps (unset class or adapter) emit `YangNotConfigured` and any
+            // per-yang fetch/scaling failure emits `PriceUpdateMissed`; both move on, so one
+            // broken feed cannot block the rest (adapters return Err instead of panicking).
             let yangs: Span<ContractAddress> = sentinel.get_yang_addresses();
             for yang in yangs {
                 if shrine.get_yang_suspension_status(*yang) == YangSuspensionStatus::Permanent {
@@ -311,17 +320,17 @@ pub mod seer {
                 // genuine state changes (e.g. the Purger's post-redistribution gate rebase,
                 // which appreciates `asset_amt_per_yang`) take effect immediately.
 
-                let class: YangClass = self.yang_classes.read(*yang);
+                let class: YangOracleClass = self.yang_oracle_classes.read(*yang);
                 let adapter: IClassOracleDispatcher = match class {
-                    YangClass::None => {
-                        self.emit(PriceUpdateMissed { yang: *yang });
+                    YangOracleClass::None => {
+                        self.emit(YangNotConfigured { yang: *yang });
                         continue;
                     },
-                    YangClass::Independent => self.independent_adapter.read(),
-                    YangClass::Native => self.native_adapter.read(),
+                    YangOracleClass::Independent => self.independent_adapter.read(),
+                    YangOracleClass::Native => self.native_adapter.read(),
                 };
                 if adapter.contract_address.is_zero() {
-                    self.emit(PriceUpdateMissed { yang: *yang });
+                    self.emit(YangNotConfigured { yang: *yang });
                     continue;
                 }
 
@@ -344,8 +353,8 @@ pub mod seer {
                                 let candidate: Wad = asset_price * sentinel.get_asset_amt_per_yang(*yang);
                                 let price: Wad = if directive == Directive::Exempt {
                                     // agreeing independent sources: accept uncapped and
-                                    // clear any pin streaks
-                                    self.price_guard.reset_pins(*yang);
+                                    // clear the consecutive-clamp counters
+                                    self.price_guard.reset_consecutive_clamps(*yang);
                                     candidate
                                 } else {
                                     self.price_guard.bound(*yang, candidate, directive, class, shrine)

@@ -61,14 +61,14 @@ pub mod seer_roles {
     pub const SET_CLASS_ADAPTER: u128 = 1;
     pub const SET_GUARD_PARAMS: u128 = 2;
     pub const SET_UPDATE_FREQUENCY: u128 = 4;
-    pub const SET_YANG_CLASS: u128 = 8;
+    pub const SET_YANG_ORACLE_CLASS: u128 = 8;
     pub const SET_YANG_PRICE_TYPE: u128 = 16;
     pub const UPDATE_PRICES: u128 = 32;
 
     pub const ADMIN: u128 = SET_CLASS_ADAPTER
         + SET_GUARD_PARAMS
         + SET_UPDATE_FREQUENCY
-        + SET_YANG_CLASS
+        + SET_YANG_ORACLE_CLASS
         + SET_YANG_PRICE_TYPE
         + UPDATE_PRICES;
     pub const PURGER: u128 = UPDATE_PRICES;

@@ -330,7 +330,7 @@ mod test_independent_oracle {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
 
-        let settings = config_with(independent_contract::LOWER_SOURCES_BOUND - 1);
+        let settings = config_with(independent_contract::SOURCES_LOWER_BOUND - 1);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent
             .set_asset_config(cfg.eth, settings, independent_utils::EPSILON.into(), independent_utils::STALE_BUDGET);
@@ -342,7 +342,7 @@ mod test_independent_oracle {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
 
-        let settings = config_with(independent_contract::UPPER_SOURCES_BOUND + 1);
+        let settings = config_with(independent_contract::SOURCES_UPPER_BOUND + 1);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent
             .set_asset_config(cfg.eth, settings, independent_utils::EPSILON.into(), independent_utils::STALE_BUDGET);
@@ -354,19 +354,19 @@ mod test_independent_oracle {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
 
-        let settings = config_with(independent_contract::LOWER_SOURCES_BOUND);
+        let settings = config_with(independent_contract::SOURCES_LOWER_BOUND);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent
             .set_asset_config(cfg.eth, settings, independent_utils::EPSILON.into(), independent_utils::STALE_BUDGET);
         let (stored, _, _) = independent.get_asset_config(cfg.eth);
-        assert(stored.sources == independent_contract::LOWER_SOURCES_BOUND, 'wrong lower boundary');
+        assert(stored.sources == independent_contract::SOURCES_LOWER_BOUND, 'wrong lower boundary');
 
-        let settings = config_with(independent_contract::UPPER_SOURCES_BOUND);
+        let settings = config_with(independent_contract::SOURCES_UPPER_BOUND);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent
             .set_asset_config(cfg.eth, settings, independent_utils::EPSILON.into(), independent_utils::STALE_BUDGET);
         let (stored, _, _) = independent.get_asset_config(cfg.eth);
-        assert(stored.sources == independent_contract::UPPER_SOURCES_BOUND, 'wrong upper boundary');
+        assert(stored.sources == independent_contract::SOURCES_UPPER_BOUND, 'wrong upper boundary');
     }
 
     #[test]
@@ -375,7 +375,7 @@ mod test_independent_oracle {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
 
-        let epsilon: wadray::Ray = (independent_contract::EPSILON_LOWER - 1).into();
+        let epsilon: wadray::Ray = (independent_contract::EPSILON_LOWER_BOUND - 1).into();
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent
             .set_asset_config(
@@ -389,7 +389,7 @@ mod test_independent_oracle {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
 
-        let epsilon: wadray::Ray = (independent_contract::EPSILON_UPPER + 1).into();
+        let epsilon: wadray::Ray = (independent_contract::EPSILON_UPPER_BOUND + 1).into();
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent
             .set_asset_config(
@@ -409,7 +409,7 @@ mod test_independent_oracle {
                 cfg.eth,
                 independent_utils::eth_pair_settings(),
                 independent_utils::EPSILON.into(),
-                independent_contract::STALE_BUDGET_LOWER - 1,
+                independent_contract::STALE_BUDGET_LOWER_BOUND - 1,
             );
     }
 
@@ -425,7 +425,7 @@ mod test_independent_oracle {
                 cfg.eth,
                 independent_utils::eth_pair_settings(),
                 independent_utils::EPSILON.into(),
-                independent_contract::STALE_BUDGET_UPPER + 1,
+                independent_contract::STALE_BUDGET_UPPER_BOUND + 1,
             );
     }
 
@@ -447,7 +447,7 @@ mod test_independent_oracle {
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_freshness(independent_contract::LOWER_FRESHNESS_BOUND - 1);
+        independent.set_freshness(independent_contract::FRESHNESS_LOWER_BOUND - 1);
     }
 
     #[test]
@@ -457,7 +457,7 @@ mod test_independent_oracle {
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_freshness(independent_contract::UPPER_FRESHNESS_BOUND + 1);
+        independent.set_freshness(independent_contract::FRESHNESS_UPPER_BOUND + 1);
     }
 
     // A reading timestamped in the future (publisher/sequencer clock skew) stays valid as

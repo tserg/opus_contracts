@@ -53,17 +53,17 @@ pub mod independent_oracle {
     // there are sanity bounds for settable values, i.e. they can never
     // be set outside of this hardcoded range
     // the range is [lower, upper]
-    pub const LOWER_FRESHNESS_BOUND: u64 = 60; // 1 minute
-    pub const UPPER_FRESHNESS_BOUND: u64 = 4 * 60 * 60; // 4 hours * 60 minutes * 60 seconds
-    pub const LOWER_SOURCES_BOUND: u32 = 1;
-    pub const UPPER_SOURCES_BOUND: u32 = 13;
+    pub const FRESHNESS_LOWER_BOUND: u64 = 60; // 1 minute
+    pub const FRESHNESS_UPPER_BOUND: u64 = 4 * 60 * 60; // 4 hours * 60 minutes * 60 seconds
+    pub const SOURCES_LOWER_BOUND: u32 = 1;
+    pub const SOURCES_UPPER_BOUND: u32 = 13;
     // Bounds for the per-asset source-agreement tolerance epsilon (ray)
-    pub const EPSILON_LOWER: u128 = RAY_PERCENT; // 1%
-    pub const EPSILON_UPPER: u128 = 10 * RAY_PERCENT; // 10%
+    pub const EPSILON_LOWER_BOUND: u128 = RAY_PERCENT; // 1%
+    pub const EPSILON_UPPER_BOUND: u128 = 10 * RAY_PERCENT; // 10%
     // Bounds for the per-asset stale-witness budget: how long an invalid Pragma reading
     // may keep testifying (vetoing upward moves) before it is considered too old
-    pub const STALE_BUDGET_LOWER: u64 = 24 * 60 * 60; // 1 day
-    pub const STALE_BUDGET_UPPER: u64 = 48 * 60 * 60; // 2 days
+    pub const STALE_BUDGET_LOWER_BOUND: u64 = 24 * 60 * 60; // 1 day
+    pub const STALE_BUDGET_UPPER_BOUND: u64 = 48 * 60 * 60; // 2 days
 
     //
     // Components
@@ -182,7 +182,7 @@ pub mod independent_oracle {
 
         assert(ekubo_oracle.is_non_zero(), 'IND: Zero ekubo oracle');
         assert(
-            LOWER_FRESHNESS_BOUND <= freshness && freshness <= UPPER_FRESHNESS_BOUND, 'IND: Freshness out of bounds',
+            FRESHNESS_LOWER_BOUND <= freshness && freshness <= FRESHNESS_UPPER_BOUND, 'IND: Freshness out of bounds',
         );
 
         self.spot_oracle.write(IPragmaSpotOracleDispatcher { contract_address: spot_oracle });
@@ -232,14 +232,17 @@ pub mod independent_oracle {
             assert(asset.is_non_zero(), 'IND: Invalid asset address');
 
             assert(
-                LOWER_SOURCES_BOUND <= pair_settings.sources && pair_settings.sources <= UPPER_SOURCES_BOUND,
+                SOURCES_LOWER_BOUND <= pair_settings.sources && pair_settings.sources <= SOURCES_UPPER_BOUND,
                 'IND: Sources out of bounds',
             );
 
             let epsilon_val: u128 = epsilon.into();
-            assert(EPSILON_LOWER <= epsilon_val && epsilon_val <= EPSILON_UPPER, 'IND: Epsilon out of bounds');
             assert(
-                STALE_BUDGET_LOWER <= stale_budget && stale_budget <= STALE_BUDGET_UPPER, 'IND: Budget out of bounds',
+                EPSILON_LOWER_BOUND <= epsilon_val && epsilon_val <= EPSILON_UPPER_BOUND, 'IND: Epsilon out of bounds',
+            );
+            assert(
+                STALE_BUDGET_LOWER_BOUND <= stale_budget && stale_budget <= STALE_BUDGET_UPPER_BOUND,
+                'IND: Budget out of bounds',
             );
 
             // doing a sanity check if Pragma actually offers a price feed
@@ -286,7 +289,7 @@ pub mod independent_oracle {
         fn set_freshness(ref self: ContractState, freshness: u64) {
             self.access_control.assert_has_role(independent_oracle_roles::SET_FRESHNESS);
             assert(
-                LOWER_FRESHNESS_BOUND <= freshness && freshness <= UPPER_FRESHNESS_BOUND,
+                FRESHNESS_LOWER_BOUND <= freshness && freshness <= FRESHNESS_UPPER_BOUND,
                 'IND: Freshness out of bounds',
             );
 

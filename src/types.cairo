@@ -266,11 +266,11 @@ pub struct ConversionRateInfo {
 
 
 //
-// Seer v2 (oracle redesign)
+// Seer class dispatch, price guard and oracle adapter types
 //
 
 #[derive(Copy, Default, Drop, Debug, PartialEq, Serde, starknet::Store)]
-pub enum YangClass {
+pub enum YangOracleClass {
     #[default]
     None, // unset → Seer treats as Err (PriceUpdateMissed)
     Independent,
@@ -291,6 +291,16 @@ pub enum ClampDirection {
     Down,
 }
 
+// The constraint that triggered a clamp and set its bound: the per-interval rate-of-change
+// cap, the corridor (ceiling/floor around the trailing-average memory), or the degraded
+// up-freeze (upward moves frozen at the last stored price under `BoundDegraded`).
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
+pub enum ClampTrigger {
+    RateOfChangeCap,
+    Corridor,
+    DegradedFreeze,
+}
+
 // PER-CLASS configuration: one GuardParams set for all Independent yangs, one for all Native
 // yangs (guard targets order-of-magnitude errors with class-appropriate margins).
 // Adapter-side per-asset config shrinks to: PairSettings + epsilon + stale_budget (Independent)
@@ -299,10 +309,10 @@ pub enum ClampDirection {
 // address-matched, not flagged.
 #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
 pub struct GuardParams {
-    pub up_cap: Ray, // per-interval upward rate cap
-    pub down_cap: Ray, // per-interval downward rate cap (walking pace)
-    pub corridor_up: Ray, // corridor ceiling half-width above the trailing-average memory
-    pub corridor_down: Ray, // corridor floor half-width below the memory (static under dissent)
+    pub up_rate_of_change_cap: Ray, // per-interval upward rate-of-change cap
+    pub down_rate_of_change_cap: Ray, // per-interval downward rate-of-change cap (walking pace)
+    pub corridor_ceiling: Ray, // fractional corridor ceiling above the trailing-average memory
+    pub corridor_floor: Ray, // fractional corridor floor below the memory (static under dissent)
     pub window: u64, // W, in intervals
     pub max_tail_walk: u64 // tail-walk cap, in intervals
 }

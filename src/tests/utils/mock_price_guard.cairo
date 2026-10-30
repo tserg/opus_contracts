@@ -1,15 +1,15 @@
-use opus::types::{Directive, GuardParams, YangClass};
+use opus::types::{Directive, GuardParams, YangOracleClass};
 use starknet::ContractAddress;
 use wadray::Wad;
 
 #[starknet::interface]
 pub trait IMockPriceGuard<TContractState> {
-    fn get_params(self: @TContractState, class: YangClass) -> GuardParams;
-    fn get_pins(self: @TContractState, yang: ContractAddress) -> (u32, u32);
-    fn set_params(ref self: TContractState, class: YangClass, params: GuardParams);
-    fn reset_pins(ref self: TContractState, yang: ContractAddress);
+    fn get_params(self: @TContractState, class: YangOracleClass) -> GuardParams;
+    fn get_consecutive_clamps(self: @TContractState, yang: ContractAddress) -> (u32, u32);
+    fn set_params(ref self: TContractState, class: YangOracleClass, params: GuardParams);
+    fn reset_consecutive_clamps(ref self: TContractState, yang: ContractAddress);
     fn bound(
-        ref self: TContractState, yang: ContractAddress, candidate: Wad, directive: Directive, class: YangClass,
+        ref self: TContractState, yang: ContractAddress, candidate: Wad, directive: Directive, class: YangOracleClass,
     ) -> Wad;
 }
 
@@ -18,7 +18,7 @@ pub trait IMockPriceGuard<TContractState> {
 #[starknet::contract]
 pub mod mock_price_guard {
     use opus::interfaces::IShrine::IShrineDispatcher;
-    use opus::types::{Directive, GuardParams, YangClass};
+    use opus::types::{Directive, GuardParams, YangOracleClass};
     use opus::utils::price_guard::price_guard_component;
     use starknet::ContractAddress;
     use starknet::storage::{StoragePointerReadAccess, StoragePointerWriteAccess};
@@ -47,30 +47,34 @@ pub mod mock_price_guard {
         ref self: ContractState, shrine: ContractAddress, independent_params: GuardParams, native_params: GuardParams,
     ) {
         self.shrine.write(IShrineDispatcher { contract_address: shrine });
-        self.price_guard.set_params(YangClass::Independent, independent_params);
-        self.price_guard.set_params(YangClass::Native, native_params);
+        self.price_guard.set_params(YangOracleClass::Independent, independent_params);
+        self.price_guard.set_params(YangOracleClass::Native, native_params);
     }
 
     #[abi(embed_v0)]
     impl IMockPriceGuardImpl of IMockPriceGuard<ContractState> {
-        fn get_params(self: @ContractState, class: YangClass) -> GuardParams {
+        fn get_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
             self.price_guard.get_params(class)
         }
 
-        fn get_pins(self: @ContractState, yang: ContractAddress) -> (u32, u32) {
-            self.price_guard.get_pins(yang)
+        fn get_consecutive_clamps(self: @ContractState, yang: ContractAddress) -> (u32, u32) {
+            self.price_guard.get_consecutive_clamps(yang)
         }
 
-        fn set_params(ref self: ContractState, class: YangClass, params: GuardParams) {
+        fn set_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
             self.price_guard.set_params(class, params);
         }
 
-        fn reset_pins(ref self: ContractState, yang: ContractAddress) {
-            self.price_guard.reset_pins(yang);
+        fn reset_consecutive_clamps(ref self: ContractState, yang: ContractAddress) {
+            self.price_guard.reset_consecutive_clamps(yang);
         }
 
         fn bound(
-            ref self: ContractState, yang: ContractAddress, candidate: Wad, directive: Directive, class: YangClass,
+            ref self: ContractState,
+            yang: ContractAddress,
+            candidate: Wad,
+            directive: Directive,
+            class: YangOracleClass,
         ) -> Wad {
             self.price_guard.bound(yang, candidate, directive, class, self.shrine.read())
         }
