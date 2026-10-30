@@ -57,7 +57,7 @@ pub mod native_oracle {
     // live-market check counts as sustained (BoundConfirmed)
     pub const REQUIRED_LIVE_OBS: u8 = 4;
     // Seconds between gated liveness observations;
-    // REQUIRED_LIVE_OBS x OBS_PERIOD = 24h = half the guard window at W = 2d
+    // REQUIRED_LIVE_OBS x OBS_PERIOD = 24h = half the guard's minimum memory (96 intervals = 2d)
     pub const OBS_PERIOD: u64 = 6 * 60 * 60;
     // For the oracle token itself (which has no reference pool — its quote pools are the
     // venues), the minimum number of live quote pools for the liveness observation to pass

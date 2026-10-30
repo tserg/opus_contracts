@@ -338,7 +338,7 @@ mod test_seer {
         let lords_last: Wad = current_price(cfg, cfg.lords);
         let crash_price: Wad = WAD_ONE.into();
 
-        // both venues agree at the crash price: the trapdoor arms
+        // both venues agree at the crash price: the doubling escalates per clamp
         seer_utils::set_lords_market(cfg, crash_price);
 
         // step 1: base step 25%

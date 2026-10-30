@@ -292,12 +292,13 @@ pub enum ClampDirection {
 }
 
 // The constraint that triggered a clamp and set its bound: the per-interval rate-of-change
-// cap, the corridor (ceiling/floor around the trailing-average memory), or the degraded
-// up-freeze (upward moves frozen at the last stored price under `BoundDegraded`).
+// cap, the corridor's edge (the ceiling on an Up clamp, the floor on a Down clamp — a
+// candidate inside the corridor is simply accepted), or the degraded up-freeze (upward
+// moves frozen at the last stored price under `BoundDegraded`).
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub enum ClampTrigger {
     RateOfChangeCap,
-    Corridor,
+    CorridorEdge,
     DegradedFreeze,
 }
 
@@ -313,7 +314,7 @@ pub struct GuardParams {
     pub down_rate_of_change_cap: Ray, // per-interval downward rate-of-change cap (walking pace)
     pub corridor_ceiling: Ray, // fractional corridor ceiling above the trailing-average memory
     pub corridor_floor: Ray, // fractional corridor floor below the memory (static under dissent)
-    pub window: u64, // W, in intervals
+    pub minimum_memory_intervals: u64, // minimum intervals the trailing-average memory anchor covers
     pub max_tail_walk: u64 // tail-walk cap, in intervals
 }
 

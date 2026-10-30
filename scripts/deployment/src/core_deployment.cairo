@@ -29,7 +29,7 @@ const NATIVE_GUARD_UP_RATE_OF_CHANGE_CAP: u128 = 50 * RAY_PERCENT; // 50% / inte
 const NATIVE_GUARD_CORRIDOR_CEILING: u128 = 100 * RAY_PERCENT; // +100% (ray)
 const GUARD_DOWN_RATE_OF_CHANGE_CAP: u128 = 25 * RAY_PERCENT; // 25% / interval, both classes (ray)
 const GUARD_CORRIDOR_FLOOR: u128 = 80 * RAY_PERCENT; // -80%, both classes (ray)
-const GUARD_WINDOW: u64 = 96; // 2 days of 30-min intervals
+const GUARD_MINIMUM_MEMORY_INTERVALS: u64 = 96; // 2 days of 30-min intervals
 const GUARD_MAX_TAIL_WALK: u64 = 48;
 // Canonical tick spacing of Ekubo oracle-extension pools (fee 0, max tick spacing):
 // EkuboProtocol/starknet-contracts src/extensions/oracle.cairo `MAX_TICK_SPACING`
@@ -96,7 +96,8 @@ pub fn deploy_seer(admin: ContractAddress, shrine: ContractAddress, sentinel: Co
     let declare_seer = declare("seer", FeeSettingsTrait::max_fee(MAX_FEE), Option::None).expect('failed seer declare');
 
     // each GuardParams flattens to 6 felts in struct order:
-    // up_rate_of_change_cap, down_rate_of_change_cap, corridor_ceiling, corridor_floor, window, max_tail_walk
+    // up_rate_of_change_cap, down_rate_of_change_cap, corridor_ceiling, corridor_floor,
+    // minimum_memory_intervals, max_tail_walk
     let seer_calldata: Array<felt252> = array![
         admin.into(),
         shrine.into(),
@@ -107,14 +108,14 @@ pub fn deploy_seer(admin: ContractAddress, shrine: ContractAddress, sentinel: Co
         GUARD_DOWN_RATE_OF_CHANGE_CAP.into(),
         INDEPENDENT_GUARD_CORRIDOR_CEILING.into(),
         GUARD_CORRIDOR_FLOOR.into(),
-        GUARD_WINDOW.into(),
+        GUARD_MINIMUM_MEMORY_INTERVALS.into(),
         GUARD_MAX_TAIL_WALK.into(),
         // Native guard params
         NATIVE_GUARD_UP_RATE_OF_CHANGE_CAP.into(),
         GUARD_DOWN_RATE_OF_CHANGE_CAP.into(),
         NATIVE_GUARD_CORRIDOR_CEILING.into(),
         GUARD_CORRIDOR_FLOOR.into(),
-        GUARD_WINDOW.into(),
+        GUARD_MINIMUM_MEMORY_INTERVALS.into(),
         GUARD_MAX_TAIL_WALK.into(),
     ];
     let deploy_seer = deploy(

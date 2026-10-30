@@ -137,7 +137,7 @@ mod test_price_guard {
                         expected_second,
                         ClampDirection::Up,
                         expected_memory,
-                        ClampTrigger::Corridor,
+                        ClampTrigger::CorridorEdge,
                         2,
                     ),
                 ],
@@ -158,16 +158,16 @@ mod test_price_guard {
 
         // down_rate_of_change_cap 25% binds (75e18); the corridor floor (20e18) does not
         assert(bounded == (75 * WAD_ONE).into(), 'wrong dissent walk');
-        // dissent never arms the trapdoor
+        // dissent never escalates the doubling
         assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts');
     }
 
     //
-    // Case 3: confirmed fast-lane trapdoor doubling
+    // Case 3: confirmed fast-lane doubling
     //
 
     #[test]
-    fn test_confirmed_trapdoor() {
+    fn test_confirmed_collapse_doubling() {
         let (shrine, guard, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         let candidate: Wad = WAD_ONE.into();
@@ -175,14 +175,14 @@ mod test_price_guard {
         // k = 0: base step 25%
         common::advance_intervals(1);
         let bounded: Wad = guard.bound(yang, candidate, Directive::BoundConfirmed, YangOracleClass::Native);
-        assert(bounded == (75 * WAD_ONE).into(), 'wrong trapdoor step 1');
+        assert(bounded == (75 * WAD_ONE).into(), 'wrong doubling step 1');
         assert(guard.get_consecutive_clamps(yang) == (0, 1), 'wrong clamp counts #1');
         store(shrine, yang, bounded);
 
         // k = 1: step doubles to 50%; the floor fully opens (80% x 2 capped at 100%)
         common::advance_intervals(1);
         let bounded: Wad = guard.bound(yang, candidate, Directive::BoundConfirmed, YangOracleClass::Native);
-        assert(bounded == 37500000000000000000_u128.into(), 'wrong trapdoor step 2');
+        assert(bounded == 37500000000000000000_u128.into(), 'wrong doubling step 2');
         assert(guard.get_consecutive_clamps(yang) == (0, 2), 'wrong clamp counts #2');
         store(shrine, yang, bounded);
 
@@ -190,7 +190,7 @@ mod test_price_guard {
         // a confirmed -99% collapse fully priced in 3 updates (~90 min)
         common::advance_intervals(1);
         let bounded: Wad = guard.bound(yang, candidate, Directive::BoundConfirmed, YangOracleClass::Native);
-        assert(bounded == candidate, 'wrong trapdoor step 3');
+        assert(bounded == candidate, 'wrong doubling step 3');
         assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts #3');
     }
 
@@ -296,7 +296,7 @@ mod test_price_guard {
                 ],
             );
 
-        // after a dead window + tail walk's worth of empty intervals, the guard still
+        // after minimum memory + tail walk's worth of empty intervals, the guard still
         // prices off the bookmark: rate-of-change caps go vacuous (n capped), corridor binds
         common::advance_intervals(96 + 48 + 1);
         let bounded: Wad = guard.bound(yang, candidate, Directive::BoundDissent, YangOracleClass::Native);
@@ -311,7 +311,7 @@ mod test_price_guard {
     fn test_tail_walk_across_gap() {
         let (shrine, guard, yang) = setup();
         // 5 intervals at 200e18, a 10-interval gap, then 90 intervals at 100e18;
-        // the window target (now - 96) lands inside the gap and the walk finds the
+        // the memory anchor target (now - 96) lands inside the gap and the walk finds the
         // 200e18-era slot, averaging (10 x 200e18 + 90 x 100e18) / 100 = 110e18
         seed_flat(shrine, yang, (200 * WAD_ONE).into(), 5);
         common::advance_intervals(10);
@@ -368,7 +368,7 @@ mod test_price_guard {
                         (200 * WAD_ONE).into(),
                         ClampDirection::Up,
                         START_PRICE.into(),
-                        ClampTrigger::Corridor,
+                        ClampTrigger::CorridorEdge,
                         1,
                     ),
                 ],
@@ -388,7 +388,7 @@ mod test_price_guard {
                         (20 * WAD_ONE).into(),
                         ClampDirection::Down,
                         START_PRICE.into(),
-                        ClampTrigger::Corridor,
+                        ClampTrigger::CorridorEdge,
                         0,
                     ),
                 ],
@@ -488,17 +488,17 @@ mod test_price_guard {
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_window_too_low() {
+    fn test_minimum_memory_intervals_too_low() {
         let mut params = seer_utils::std_native_guard();
-        params.window = 47;
+        params.minimum_memory_intervals = 47;
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_window_too_high() {
+    fn test_minimum_memory_intervals_too_high() {
         let mut params = seer_utils::std_native_guard();
-        params.window = 673;
+        params.minimum_memory_intervals = 673;
         set_bad_params(params);
     }
 

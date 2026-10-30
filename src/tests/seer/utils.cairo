@@ -55,7 +55,7 @@ pub mod seer_utils {
             down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
             corridor_ceiling: (50 * RAY_PERCENT).into(),
             corridor_floor: (80 * RAY_PERCENT).into(),
-            window: 96,
+            minimum_memory_intervals: 96,
             max_tail_walk: 48,
         }
     }
@@ -66,7 +66,7 @@ pub mod seer_utils {
             down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
             corridor_ceiling: (100 * RAY_PERCENT).into(),
             corridor_floor: (80 * RAY_PERCENT).into(),
-            window: 96,
+            minimum_memory_intervals: 96,
             max_tail_walk: 48,
         }
     }
