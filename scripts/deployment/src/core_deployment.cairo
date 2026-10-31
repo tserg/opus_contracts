@@ -383,11 +383,12 @@ pub fn deploy_independent_oracle(
     twap_oracle: ContractAddress,
     ekubo_oracle: ContractAddress,
     freshness: u64,
+    epsilon: u128,
 ) -> ContractAddress {
     let declare_independent = declare("independent_oracle", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed independent declare');
     let calldata: Array<felt252> = array![
-        admin.into(), spot_oracle.into(), twap_oracle.into(), ekubo_oracle.into(), freshness.into(),
+        admin.into(), spot_oracle.into(), twap_oracle.into(), ekubo_oracle.into(), freshness.into(), epsilon.into(),
     ];
 
     let deploy_independent = deploy(

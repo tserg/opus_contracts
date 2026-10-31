@@ -11,7 +11,8 @@ pub mod seer {
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{
-        ConversionRateInfo, Directive, GuardParams, InternalPriceType, PriceType, YangOracleClass, YangSuspensionStatus,
+        BoundDirective, ConversionRateInfo, GuardParams, InternalPriceType, PriceType, YangOracleClass,
+        YangSuspensionStatus,
     };
     use opus::utils::price_guard::price_guard_component;
     use starknet::storage::{
@@ -351,7 +352,7 @@ pub mod seer {
                         match asset_price {
                             Option::Some(asset_price) => {
                                 let candidate: Wad = asset_price * sentinel.get_asset_amt_per_yang(*yang);
-                                let price: Wad = if directive == Directive::Exempt {
+                                let price: Wad = if directive == BoundDirective::Exempt {
                                     // agreeing independent sources: accept uncapped and
                                     // clear the consecutive-clamp counters
                                     self.price_guard.reset_consecutive_clamps(*yang);

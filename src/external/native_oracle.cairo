@@ -31,7 +31,7 @@ pub mod native_oracle {
     use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::types::ekubo::{PoolKey, PoolPrice};
-    use opus::types::{Directive, LivenessState, QuoteTokenInfo};
+    use opus::types::{BoundDirective, LivenessState, QuoteTokenInfo};
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds};
@@ -54,7 +54,7 @@ pub mod native_oracle {
     // independent reference pool spot (ray)
     pub const DELTA_POOL: u128 = 3 * RAY_PERCENT;
     // K_b in the design doc: consecutive gated live observations required before the
-    // live-market check counts as sustained (BoundConfirmed)
+    // live-market check counts as sustained (BoundDownDoubling)
     pub const REQUIRED_LIVE_OBS: u8 = 4;
     // Seconds between gated liveness observations;
     // REQUIRED_LIVE_OBS x OBS_PERIOD = 24h = half the guard's minimum memory (96 intervals = 2d)
@@ -214,7 +214,7 @@ pub mod native_oracle {
         }
 
         fn set_reference_pool(ref self: ContractState, asset: ContractAddress, pool: PoolKey) {
-            self.access_control.assert_has_role(native_oracle_roles::SET_ASSET_CONFIG);
+            self.access_control.assert_has_role(native_oracle_roles::SET_REFERENCE_POOL);
 
             // the oracle token needs no config: its quote pools are the venues
             assert(asset != self.oracle_token.read(), 'NAT: Oracle token');
@@ -251,7 +251,7 @@ pub mod native_oracle {
             'Native'
         }
 
-        fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, Directive), felt252> {
+        fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
             let is_oracle_token: bool = asset == self.oracle_token.read();
             let pool: PoolKey = self.reference_pool.read(asset);
             if !is_oracle_token && pool.token0.is_zero() {
@@ -329,10 +329,10 @@ pub mod native_oracle {
             // single packed write combining the gated observation and the edge flag
             self.liveness.write(asset, state);
 
-            let directive: Directive = if gate_ok {
-                Directive::BoundConfirmed
+            let directive: BoundDirective = if gate_ok {
+                BoundDirective::DownDoubling
             } else {
-                Directive::BoundDegraded
+                BoundDirective::UpFrozen
             };
             Result::Ok((price, directive))
         }

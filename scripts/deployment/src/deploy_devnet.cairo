@@ -69,7 +69,7 @@ fn main() {
         admin, mock_ekubo_oracle_extension, array![dai, usdc, usdt].span(),
     );
     let independent: ContractAddress = core_deployment::deploy_independent_oracle(
-        admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD,
+        admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD, constants::INDEPENDENT_EPSILON,
     );
 
     utils::set_class_adapter(seer, YangOracleClass::Independent, independent);
@@ -160,7 +160,7 @@ fn main() {
 
     println!("Minimum trove value set: {}", minimum_trove_value);
 
-    // Set up mock oracles: prices must be in place before `set_asset_config`,
+    // Set up mock oracles: prices must be in place before `set_pair_settings`,
     // whose sanity probes read the spot and TWAP feeds
     println!("Setting up mock oracles");
     let eth_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_ETH_PRICE.into(), PRAGMA_DECIMALS);
@@ -178,31 +178,14 @@ fn main() {
             .span(),
     );
 
-    // Set up the Independent oracle's per-asset configs (the Ekubo legs stay unset on
-    // devnet: price updates then take the guarded dissent path, which accepts any move
-    // within the per-interval caps)
+    // Set up the Independent oracle's per-asset pair settings (the global epsilon is
+    // constructor-set; the Ekubo legs stay unset on devnet: price
+    // updates then take the guarded dissent path, which accepts any move within the
+    // per-interval caps)
     println!("Setting up oracles");
-    utils::set_asset_config_for_oracle(
-        independent,
-        eth,
-        constants::PRAGMA_ETH_PAIR_SETTINGS,
-        constants::INDEPENDENT_EPSILON.into(),
-        constants::INDEPENDENT_STALE_BUDGET,
-    );
-    utils::set_asset_config_for_oracle(
-        independent,
-        wbtc,
-        constants::PRAGMA_WBTC_PAIR_SETTINGS,
-        constants::INDEPENDENT_EPSILON.into(),
-        constants::INDEPENDENT_STALE_BUDGET,
-    );
-    utils::set_asset_config_for_oracle(
-        independent,
-        strk,
-        constants::PRAGMA_STRK_PAIR_SETTINGS,
-        constants::INDEPENDENT_EPSILON.into(),
-        constants::INDEPENDENT_STALE_BUDGET,
-    );
+    utils::set_pair_settings_for_oracle(independent, eth, constants::PRAGMA_ETH_PAIR_SETTINGS);
+    utils::set_pair_settings_for_oracle(independent, wbtc, constants::PRAGMA_WBTC_PAIR_SETTINGS);
+    utils::set_pair_settings_for_oracle(independent, strk, constants::PRAGMA_STRK_PAIR_SETTINGS);
 
     // Peripheral deployment
     println!("Deploying periphery contracts");

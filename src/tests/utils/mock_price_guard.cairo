@@ -1,4 +1,4 @@
-use opus::types::{Directive, GuardParams, YangOracleClass};
+use opus::types::{BoundDirective, GuardParams, YangOracleClass};
 use starknet::ContractAddress;
 use wadray::Wad;
 
@@ -9,7 +9,11 @@ pub trait IMockPriceGuard<TContractState> {
     fn set_params(ref self: TContractState, class: YangOracleClass, params: GuardParams);
     fn reset_consecutive_clamps(ref self: TContractState, yang: ContractAddress);
     fn bound(
-        ref self: TContractState, yang: ContractAddress, candidate: Wad, directive: Directive, class: YangOracleClass,
+        ref self: TContractState,
+        yang: ContractAddress,
+        candidate: Wad,
+        directive: BoundDirective,
+        class: YangOracleClass,
     ) -> Wad;
 }
 
@@ -18,7 +22,7 @@ pub trait IMockPriceGuard<TContractState> {
 #[starknet::contract]
 pub mod mock_price_guard {
     use opus::interfaces::IShrine::IShrineDispatcher;
-    use opus::types::{Directive, GuardParams, YangOracleClass};
+    use opus::types::{BoundDirective, GuardParams, YangOracleClass};
     use opus::utils::price_guard::price_guard_component;
     use starknet::ContractAddress;
     use starknet::storage::{StoragePointerReadAccess, StoragePointerWriteAccess};
@@ -73,7 +77,7 @@ pub mod mock_price_guard {
             ref self: ContractState,
             yang: ContractAddress,
             candidate: Wad,
-            directive: Directive,
+            directive: BoundDirective,
             class: YangOracleClass,
         ) -> Wad {
             self.price_guard.bound(yang, candidate, directive, class, self.shrine.read())

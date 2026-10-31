@@ -7,16 +7,17 @@ pub mod ekubo_roles {
 }
 
 pub mod independent_oracle_roles {
-    pub const SET_ASSET_CONFIG: u128 = 1;
+    pub const SET_PAIR_SETTINGS: u128 = 1;
     pub const SET_FRESHNESS: u128 = 2;
     pub const SET_EKUBO_ORACLE: u128 = 4;
+    pub const SET_EPSILON: u128 = 8;
 
-    pub const ADMIN: u128 = SET_ASSET_CONFIG + SET_FRESHNESS + SET_EKUBO_ORACLE;
+    pub const ADMIN: u128 = SET_PAIR_SETTINGS + SET_FRESHNESS + SET_EKUBO_ORACLE + SET_EPSILON;
 }
 
 pub mod native_oracle_roles {
-    pub const SET_ASSET_CONFIG: u128 = 1;
+    pub const SET_REFERENCE_POOL: u128 = 1;
     pub const SET_EKUBO_ORACLE: u128 = 2;
 
-    pub const ADMIN: u128 = SET_ASSET_CONFIG + SET_EKUBO_ORACLE;
+    pub const ADMIN: u128 = SET_REFERENCE_POOL + SET_EKUBO_ORACLE;
 }

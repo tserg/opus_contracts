@@ -277,12 +277,22 @@ pub enum YangOracleClass {
     Native,
 }
 
+// The adapter's verdict on a candidate price, named for how it changes the guard's bounds:
+// - `Exempt`: corroborated — the guard is bypassed (uncapped accept; clamp counters reset).
+// - `Standard`: the configured rate-of-change caps and corridor, unmodified
+//   (uncorroborated or dissenting sources).
+// - `DownDoubling`: as `Standard`, but consecutive down-clamps double the down step and
+//   the corridor floor (2^doublings, saturating at 100%) — the fast lane for
+//   source-confirmed collapses.
+// - `UpFrozen`: as `Standard`, but the upper bound is frozen at the last stored price —
+//   an unverified candidate (degraded venue, or a failed or impossible sanity check)
+//   cannot push the price up.
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
-pub enum Directive {
+pub enum BoundDirective {
     Exempt,
-    BoundConfirmed,
-    BoundDissent,
-    BoundDegraded,
+    Standard,
+    DownDoubling,
+    UpFrozen,
 }
 
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
@@ -293,21 +303,21 @@ pub enum ClampDirection {
 
 // The constraint that triggered a clamp and set its bound: the per-interval rate-of-change
 // cap, the corridor's edge (the ceiling on an Up clamp, the floor on a Down clamp — a
-// candidate inside the corridor is simply accepted), or the degraded up-freeze (upward
-// moves frozen at the last stored price under `BoundDegraded`).
+// candidate inside the corridor is simply accepted), or the up-freeze (upward moves frozen
+// at the last stored price under `BoundUpFrozen`).
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub enum ClampTrigger {
     RateOfChangeCap,
     CorridorEdge,
-    DegradedFreeze,
+    UpFreeze,
 }
 
 // PER-CLASS configuration: one GuardParams set for all Independent yangs, one for all Native
 // yangs (guard targets order-of-magnitude errors with class-appropriate margins).
-// Adapter-side per-asset config shrinks to: PairSettings + epsilon + stale_budget (Independent)
-// and the reference PoolKey (Native); delta_pool / required live observations / observation
-// period are NativeOracle contract constants, and the oracle-token special case is
-// address-matched, not flagged.
+// Adapter-side per-asset config shrinks to: PairSettings (Independent — epsilon and the stale
+// tolerance are global) and the reference PoolKey (Native); delta_pool / required live
+// observations / observation period are NativeOracle contract constants, and the oracle-token
+// special case is address-matched, not flagged.
 #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
 pub struct GuardParams {
     pub up_rate_of_change_cap: Ray, // per-interval upward rate-of-change cap

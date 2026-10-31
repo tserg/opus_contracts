@@ -5,17 +5,17 @@ use wadray::Ray;
 #[starknet::interface]
 pub trait IIndependentOracle<TContractState> {
     // getters
-    fn get_asset_config(self: @TContractState, asset: ContractAddress) -> (PairSettings, Ray, u64);
     fn get_ekubo_oracle(self: @TContractState) -> ContractAddress;
     fn get_freshness(self: @TContractState) -> u64;
+    fn get_pair_settings(self: @TContractState, asset: ContractAddress) -> PairSettings;
     fn get_spot_oracle(self: @TContractState) -> ContractAddress;
+    fn get_epsilon(self: @TContractState) -> Ray;
     fn get_twap_oracle(self: @TContractState) -> ContractAddress;
     // setters
-    fn set_asset_config(
-        ref self: TContractState, asset: ContractAddress, pair_settings: PairSettings, epsilon: Ray, stale_budget: u64,
-    );
     fn set_ekubo_oracle(ref self: TContractState, ekubo_oracle: ContractAddress);
     fn set_freshness(ref self: TContractState, freshness: u64);
+    fn set_pair_settings(ref self: TContractState, asset: ContractAddress, pair_settings: PairSettings);
+    fn set_epsilon(ref self: TContractState, epsilon: Ray);
 }
 
 // Class adapter for Independent yangs: assets with an off-chain (Pragma) feed and an Ekubo
@@ -33,7 +33,7 @@ pub mod independent_oracle {
     use opus::external::roles::independent_oracle_roles;
     use opus::interfaces::IClassOracle::IClassOracle;
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
-    use opus::types::Directive;
+    use opus::types::BoundDirective;
     use opus::types::pragma::{AggregationMode, DataType, PairSettings, PragmaPricesResponse};
     use opus::utils::math::{deviation_exceeds, fixed_point_to_wad};
     use starknet::storage::{
@@ -47,7 +47,6 @@ pub mod independent_oracle {
     // Constants
     //
 
-    // Keep v1's pessimistic 7-day Pragma TWAP leg
     pub const PRAGMA_TWAP_DURATION: u64 = 7 * 24 * 60 * 60;
 
     // there are sanity bounds for settable values, i.e. they can never
@@ -55,15 +54,13 @@ pub mod independent_oracle {
     // the range is [lower, upper]
     pub const FRESHNESS_LOWER_BOUND: u64 = 60; // 1 minute
     pub const FRESHNESS_UPPER_BOUND: u64 = 4 * 60 * 60; // 4 hours * 60 minutes * 60 seconds
+
     pub const SOURCES_LOWER_BOUND: u32 = 1;
     pub const SOURCES_UPPER_BOUND: u32 = 13;
-    // Bounds for the per-asset source-agreement tolerance epsilon (ray)
+
+    // Bounds for the source-agreement tolerance epsilon (ray), shared by all independent assets
     pub const EPSILON_LOWER_BOUND: u128 = RAY_PERCENT; // 1%
     pub const EPSILON_UPPER_BOUND: u128 = 10 * RAY_PERCENT; // 10%
-    // Bounds for the per-asset stale-witness budget: how long an invalid Pragma reading
-    // may keep testifying (vetoing upward moves) before it is considered too old
-    pub const STALE_BUDGET_LOWER_BOUND: u64 = 24 * 60 * 60; // 1 day
-    pub const STALE_BUDGET_UPPER_BOUND: u64 = 48 * 60 * 60; // 2 days
 
     //
     // Components
@@ -97,10 +94,9 @@ pub mod independent_oracle {
         // A mapping between an asset's address and its pair settings in Pragma
         // (asset address) -> (PairSettings struct)
         pair_settings: Map<ContractAddress, PairSettings>,
-        // Per-asset source-agreement tolerance (ray)
-        epsilon: Map<ContractAddress, Ray>,
-        // Per-asset stale-witness budget in seconds (T_stale_max)
-        stale_budget: Map<ContractAddress, u64>,
+        // Source-agreement tolerance (ray), shared by all independent assets; the single
+        // tolerance of this adapter — it gates the Exempt path (and nothing else)
+        epsilon: Ray,
     }
 
     //
@@ -111,34 +107,47 @@ pub mod independent_oracle {
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub enum Event {
         AccessControlEvent: access_control_component::Event,
-        AgreementOverride: AgreementOverride,
-        AssetConfigUpdated: AssetConfigUpdated,
+        PairSettingsUpdated: PairSettingsUpdated,
+        EpsilonUpdated: EpsilonUpdated,
+        EkuboOracleErrored: EkuboOracleErrored,
         EkuboOracleUpdated: EkuboOracleUpdated,
+        EpsilonExceeded: EpsilonExceeded,
         FreshnessUpdated: FreshnessUpdated,
         InvalidSpotPriceUpdate: InvalidSpotPriceUpdate,
-        WitnessStale: WitnessStale,
     }
 
+
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct AgreementOverride {
+    pub struct PairSettingsUpdated {
         #[key]
         pub asset: ContractAddress,
-        pub pragma: Wad,
-        pub ekubo: Wad,
+        pub pair_settings: PairSettings,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct AssetConfigUpdated {
-        pub asset: ContractAddress,
-        pub pair_settings: PairSettings,
+    pub struct EpsilonUpdated {
         pub epsilon: Ray,
-        pub stale_budget: u64,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct EkuboOracleUpdated {
         pub old: ContractAddress,
         pub new: ContractAddress,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct EkuboOracleErrored {
+        #[key]
+        pub asset: ContractAddress,
+        pub error: felt252,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct EpsilonExceeded {
+        #[key]
+        pub asset: ContractAddress,
+        pub pragma: Wad,
+        pub ekubo: Wad,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -157,14 +166,6 @@ pub mod independent_oracle {
         pub pragma_num_sources: u32,
     }
 
-    #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct WitnessStale {
-        #[key]
-        pub asset: ContractAddress,
-        pub age: u64,
-        pub vetoed: bool,
-    }
-
     //
     // Constructor
     //
@@ -177,6 +178,7 @@ pub mod independent_oracle {
         twap_oracle: ContractAddress,
         ekubo_oracle: ContractAddress,
         freshness: u64,
+        epsilon: Ray,
     ) {
         self.access_control.initializer(admin, Option::Some(independent_oracle_roles::ADMIN));
 
@@ -189,6 +191,7 @@ pub mod independent_oracle {
         self.twap_oracle.write(IPragmaTwapOracleDispatcher { contract_address: twap_oracle });
         self.ekubo_oracle.write(IOracleDispatcher { contract_address: ekubo_oracle });
         self.freshness.write(freshness);
+        self.set_epsilon_internal(epsilon);
 
         self.emit(FreshnessUpdated { old_freshness: 0, new_freshness: freshness });
         self.emit(EkuboOracleUpdated { old: Zero::zero(), new: ekubo_oracle });
@@ -200,8 +203,12 @@ pub mod independent_oracle {
 
     #[abi(embed_v0)]
     impl IIndependentOracleImpl of IIndependentOracle<ContractState> {
-        fn get_asset_config(self: @ContractState, asset: ContractAddress) -> (PairSettings, Ray, u64) {
-            (self.pair_settings.read(asset), self.epsilon.read(asset), self.stale_budget.read(asset))
+        fn get_pair_settings(self: @ContractState, asset: ContractAddress) -> PairSettings {
+            self.pair_settings.read(asset)
+        }
+
+        fn get_epsilon(self: @ContractState) -> Ray {
+            self.epsilon.read()
         }
 
         fn get_ekubo_oracle(self: @ContractState) -> ContractAddress {
@@ -220,29 +227,14 @@ pub mod independent_oracle {
             self.twap_oracle.read().contract_address
         }
 
-        fn set_asset_config(
-            ref self: ContractState,
-            asset: ContractAddress,
-            pair_settings: PairSettings,
-            epsilon: Ray,
-            stale_budget: u64,
-        ) {
-            self.access_control.assert_has_role(independent_oracle_roles::SET_ASSET_CONFIG);
+        fn set_pair_settings(ref self: ContractState, asset: ContractAddress, pair_settings: PairSettings) {
+            self.access_control.assert_has_role(independent_oracle_roles::SET_PAIR_SETTINGS);
             assert(pair_settings.pair_id != 0, 'IND: Invalid pair ID');
             assert(asset.is_non_zero(), 'IND: Invalid asset address');
 
             assert(
                 SOURCES_LOWER_BOUND <= pair_settings.sources && pair_settings.sources <= SOURCES_UPPER_BOUND,
                 'IND: Sources out of bounds',
-            );
-
-            let epsilon_val: u128 = epsilon.into();
-            assert(
-                EPSILON_LOWER_BOUND <= epsilon_val && epsilon_val <= EPSILON_UPPER_BOUND, 'IND: Epsilon out of bounds',
-            );
-            assert(
-                STALE_BUDGET_LOWER_BOUND <= stale_budget && stale_budget <= STALE_BUDGET_UPPER_BOUND,
-                'IND: Budget out of bounds',
             );
 
             // doing a sanity check if Pragma actually offers a price feed
@@ -252,6 +244,7 @@ pub mod independent_oracle {
                 .spot_oracle
                 .read()
                 .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
+
             // Pragma returns 0 decimals for an unknown pair ID
             assert(response.decimals.is_non_zero(), 'IND: Spot unknown pair ID');
             assert(response.decimals <= 18, 'IND: Spot too many decimals');
@@ -270,10 +263,13 @@ pub mod independent_oracle {
             assert(decimals <= 18, 'IND: TWAP too many decimals');
 
             self.pair_settings.write(asset, pair_settings);
-            self.epsilon.write(asset, epsilon);
-            self.stale_budget.write(asset, stale_budget);
 
-            self.emit(AssetConfigUpdated { asset, pair_settings, epsilon, stale_budget });
+            self.emit(PairSettingsUpdated { asset, pair_settings });
+        }
+
+        fn set_epsilon(ref self: ContractState, epsilon: Ray) {
+            self.access_control.assert_has_role(independent_oracle_roles::SET_EPSILON);
+            self.set_epsilon_internal(epsilon);
         }
 
         fn set_ekubo_oracle(ref self: ContractState, ekubo_oracle: ContractAddress) {
@@ -310,7 +306,7 @@ pub mod independent_oracle {
             'Independent'
         }
 
-        fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, Directive), felt252> {
+        fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
             let pair_settings: PairSettings = self.pair_settings.read(asset);
             if pair_settings.pair_id.is_zero() {
                 // loop-safe: an unknown asset is the Seer's cue to skip, not a panic
@@ -318,7 +314,7 @@ pub mod independent_oracle {
             }
 
             // The raw spot reading is always taken: even an invalid reading serves as the
-            // stale witness baseline
+            // baseline for the Ekubo sanity check
             let spot_response: PragmaPricesResponse = self
                 .spot_oracle
                 .read()
@@ -329,26 +325,29 @@ pub mod independent_oracle {
             // An erroring Ekubo leg means "leg unavailable", not a hard failure
             let ekubo_price: Wad = match self.ekubo_oracle.read().fetch_price(asset) {
                 Result::Ok(price) => price,
-                Result::Err(_) => Zero::zero(),
+                Result::Err(error) => {
+                    self.emit(EkuboOracleErrored { asset, error });
+                    Zero::zero()
+                },
             };
-
-            let epsilon: Ray = self.epsilon.read(asset);
 
             if valid {
                 let twap_price: Wad = self.fetch_twap_price(pair_settings);
                 let pragma_price: Wad = min(spot_price, twap_price);
 
-                if ekubo_price.is_zero() {
+                let directive: BoundDirective = if ekubo_price.is_zero() {
                     // listing invariant (every Independent yang has an Ekubo pool) violated;
                     // defensive: price from Pragma, but never exempt from the guard
-                    return Result::Ok((pragma_price, Directive::BoundDissent));
-                }
-                if !deviation_exceeds(ekubo_price, pragma_price, epsilon) {
-                    self.emit(AgreementOverride { asset, pragma: pragma_price, ekubo: ekubo_price });
-                    return Result::Ok((pragma_price, Directive::Exempt));
-                }
-                // the candidate is ALWAYS Pragma on dissent
-                Result::Ok((pragma_price, Directive::BoundDissent))
+                    BoundDirective::Standard
+                } else if deviation_exceeds(ekubo_price, pragma_price, self.epsilon.read()) {
+                    self.emit(EpsilonExceeded { asset, pragma: pragma_price, ekubo: ekubo_price });
+
+                    BoundDirective::Standard
+                } else {
+                    BoundDirective::Exempt
+                };
+
+                Result::Ok((pragma_price, directive))
             } else {
                 self
                     .emit(
@@ -362,32 +361,14 @@ pub mod independent_oracle {
                     );
 
                 if ekubo_price.is_zero() {
-                    return Result::Err('IND: No usable price');
-                }
-
-                let block_timestamp: u64 = get_block_timestamp();
-                let age: u64 = if block_timestamp > spot_response.last_updated_timestamp {
-                    block_timestamp - spot_response.last_updated_timestamp
+                    Result::Err('IND: No usable price')
                 } else {
-                    0
-                };
-
-                if age <= self.stale_budget.read(asset) {
-                    // the stale reading still testifies: an Ekubo price that deviates beyond
-                    // epsilon from Pragma's own (invalid) reading is vetoed from moving up
-                    let vetoed: bool = deviation_exceeds(ekubo_price, spot_price, epsilon);
-                    self.emit(WitnessStale { asset, age, vetoed });
-                    let directive: Directive = if vetoed {
-                        Directive::BoundDegraded
-                    } else {
-                        Directive::BoundDissent
-                    };
-                    return Result::Ok((ekubo_price, directive));
+                    // No valid primary reading: the Ekubo candidate is a single unvalidated
+                    // source, so it may never move the price up. The invalid reading is NOT
+                    // consulted as a verification baseline — a sub-floor-sources price field is
+                    // publisher-chosen, and agreeing with it must grant nothing.
+                    Result::Ok((ekubo_price, BoundDirective::UpFrozen))
                 }
-
-                // witness too old to testify
-                self.emit(WitnessStale { asset, age, vetoed: false });
-                Result::Ok((ekubo_price, Directive::BoundDissent))
             }
         }
     }
@@ -398,6 +379,19 @@ pub mod independent_oracle {
 
     #[generate_trait]
     impl IndependentOracleInternalFunctions of IndependentOracleInternalFunctionsTrait {
+        // Shared by the constructor and `set_epsilon`: validates and stores the global
+        // epsilon, emitting `EpsilonUpdated`
+        fn set_epsilon_internal(ref self: ContractState, epsilon: Ray) {
+            let epsilon_val: u128 = epsilon.into();
+            assert(
+                EPSILON_LOWER_BOUND <= epsilon_val && epsilon_val <= EPSILON_UPPER_BOUND, 'IND: Epsilon out of bounds',
+            );
+
+            self.epsilon.write(epsilon);
+
+            self.emit(EpsilonUpdated { epsilon });
+        }
+
         fn fetch_twap_price(self: @ContractState, pair_settings: PairSettings) -> Wad {
             let start_time: u64 = get_block_timestamp() - PRAGMA_TWAP_DURATION;
             let (twap, decimals) = self

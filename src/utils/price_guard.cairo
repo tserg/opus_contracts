@@ -9,7 +9,7 @@ pub mod price_guard_component {
     use core::num::traits::{Pow, Zero};
     use opus::core::shrine::shrine::TIME_INTERVAL;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
-    use opus::types::{ClampDirection, ClampTrigger, Directive, GuardParams, YangOracleClass};
+    use opus::types::{BoundDirective, ClampDirection, ClampTrigger, GuardParams, YangOracleClass};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
@@ -41,7 +41,7 @@ pub mod price_guard_component {
     // order-of-magnitude protection.
     pub const CORRIDOR_CEILING_UPPER_BOUND: u128 = 200 * RAY_PERCENT;
     // Lower bound for `corridor_floor`, the static fractional floor below the memory.
-    // A floor tighter than -50% would fight genuine crashes whenever a witness dissents.
+    // A floor tighter than -50% would fight genuine crashes whenever sources disagree.
     pub const CORRIDOR_FLOOR_LOWER_BOUND: u128 = 50 * RAY_PERCENT;
     // Upper bound for `corridor_floor`, capped at 95% so the dissent-path floor never fully
     // opens; only the confirmed fast lane (per-clamp doubling, capped at 100%) may price
@@ -185,7 +185,7 @@ pub mod price_guard_component {
             ref self: ComponentState<TContractState>,
             yang: ContractAddress,
             candidate: Wad,
-            directive: Directive,
+            directive: BoundDirective,
             class: YangOracleClass,
             shrine: IShrineDispatcher,
         ) -> Wad {
@@ -231,7 +231,7 @@ pub mod price_guard_component {
             let up_rate_of_change_n: Ray = (up_rate_of_change * n.into()).into();
             let upper_rate_of_change: Wad = last_price + wadray::rmul_rw(up_rate_of_change_n, last_price);
             let upper_corridor: Wad = memory + wadray::rmul_rw(params.corridor_ceiling, memory);
-            let upper: Wad = if directive == Directive::BoundDegraded {
+            let upper: Wad = if directive == BoundDirective::UpFrozen {
                 // Degraded venues cannot push the price up at all
                 last_price
             } else {
@@ -240,7 +240,7 @@ pub mod price_guard_component {
 
             // Lower bound — two speeds: walking pace by default; under consecutive
             // source-confirmed down-clamps, the effective down step doubles per clamp
-            let doublings: u32 = if directive == Directive::BoundConfirmed {
+            let doublings: u32 = if directive == BoundDirective::DownDoubling {
                 min(self.consecutive_down_clamps.read(yang), MAX_DOUBLINGS)
             } else {
                 0
@@ -250,7 +250,7 @@ pub mod price_guard_component {
             let corridor_floor_val: u128 = params.corridor_floor.into();
             let down_rate_of_change_eff: Ray = min(down_rate_of_change * doubling_multiplier * n.into(), RAY_ONE)
                 .into();
-            let corridor_floor_eff: Ray = if directive == Directive::BoundConfirmed {
+            let corridor_floor_eff: Ray = if directive == BoundDirective::DownDoubling {
                 min(corridor_floor_val * doubling_multiplier, RAY_ONE).into()
             } else {
                 params.corridor_floor
@@ -268,8 +268,8 @@ pub mod price_guard_component {
                 self.consecutive_up_clamps.write(yang, consecutive_up_clamps);
                 self.consecutive_down_clamps.write(yang, 0);
 
-                let trigger: ClampTrigger = if directive == Directive::BoundDegraded {
-                    ClampTrigger::DegradedFreeze
+                let trigger: ClampTrigger = if directive == BoundDirective::UpFrozen {
+                    ClampTrigger::UpFreeze
                 } else if upper == upper_corridor {
                     ClampTrigger::CorridorEdge
                 } else {
@@ -293,7 +293,7 @@ pub mod price_guard_component {
             } else if candidate < lower {
                 let final_price: Wad = lower;
 
-                let consecutive_down_clamps: u32 = if directive == Directive::BoundConfirmed {
+                let consecutive_down_clamps: u32 = if directive == BoundDirective::DownDoubling {
                     self.consecutive_down_clamps.read(yang) + 1
                 } else {
                     0

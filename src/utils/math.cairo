@@ -44,9 +44,9 @@ pub fn convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decim
 }
 
 // Deviation test used by the oracle stack: true iff `a` differs from `reference` by more
-// than `tol` (a Ray fraction) of `reference`, i.e. |a − reference| > reference × tol.
+// than `tolerance` (a Ray fraction) of `reference`, i.e. |a − reference| > reference × tol.
 // A zero `reference` counts as exceeded.
-pub fn deviation_exceeds(a: Wad, reference: Wad, tol: Ray) -> bool {
+pub fn deviation_exceeds(a: Wad, reference: Wad, tolerance: Ray) -> bool {
     if reference.is_zero() {
         return true;
     }
@@ -55,7 +55,7 @@ pub fn deviation_exceeds(a: Wad, reference: Wad, tol: Ray) -> bool {
     } else {
         reference - a
     };
-    diff > rmul_rw(tol, reference)
+    diff > rmul_rw(tolerance, reference)
 }
 
 

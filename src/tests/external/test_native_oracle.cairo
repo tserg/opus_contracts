@@ -11,7 +11,7 @@ mod test_native_oracle {
     use opus::tests::external::utils::native_utils::NativeTestConfig;
     use opus::tests::external::utils::{ekubo_utils, native_utils};
     use opus::types::ekubo::PoolKey;
-    use opus::types::{Directive, LivenessState};
+    use opus::types::{BoundDirective, LivenessState};
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use snforge_std::{EventSpyAssertionsTrait, spy_events, start_cheat_block_timestamp_global};
     use starknet::get_block_timestamp;
@@ -98,7 +98,7 @@ mod test_native_oracle {
 
         let (price, directive) = class.fetch(cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
-        assert(directive == Directive::BoundDegraded, 'wrong directive #1');
+        assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
 
         let state: LivenessState = native.get_liveness(cfg.eth);
         assert(state.consecutive_live == 1, 'wrong live count #1');
@@ -111,7 +111,7 @@ mod test_native_oracle {
         let mut spy = spy_events();
 
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundDegraded, 'wrong directive #2');
+        assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
 
         let state: LivenessState = native.get_liveness(cfg.eth);
         assert(state.consecutive_live == 0, 'wrong live count #2');
@@ -142,7 +142,7 @@ mod test_native_oracle {
         let mut spy = spy_events();
 
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundDegraded, 'wrong directive #1');
+        assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
         spy
             .assert_emitted(
                 @array![
@@ -158,17 +158,17 @@ mod test_native_oracle {
         // observations 2 and 3 are still short of REQUIRED_LIVE_OBS = 4
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundDegraded, 'wrong directive #2');
+        assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
 
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundDegraded, 'wrong directive #3');
+        assert(directive == BoundDirective::UpFrozen, 'wrong directive #3');
 
         // the 4th consecutive live gated observation confirms
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
         let (price, directive) = class.fetch(cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
-        assert(directive == Directive::BoundConfirmed, 'wrong directive #4');
+        assert(directive == BoundDirective::DownDoubling, 'wrong directive #4');
         spy
             .assert_emitted(
                 @array![
@@ -207,7 +207,7 @@ mod test_native_oracle {
     //
 
     // Single-divergence degrade (no strike state): the same fetch that detects the deviation
-    // emits ReferenceDiverged and returns BoundDegraded; restoring agreement exits
+    // emits ReferenceDiverged and returns UpFrozen; restoring agreement exits
     #[test]
     fn test_reference_divergence_and_recovery() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
@@ -216,7 +216,7 @@ mod test_native_oracle {
         native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::gated_fetches(cfg, cfg.eth, 4).unwrap();
-        assert(directive == Directive::BoundConfirmed, 'setup not confirmed');
+        assert(directive == BoundDirective::DownDoubling, 'setup not confirmed');
 
         // extension spot leg moves 5% off the reference pool spot (1 wad), beyond DELTA_POOL (3%)
         ekubo_utils::set_pair_wad_price_for_period(
@@ -226,7 +226,7 @@ mod test_native_oracle {
         let mut spy = spy_events();
 
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundDegraded, 'should degrade on divergence');
+        assert(directive == BoundDirective::UpFrozen, 'should degrade on divergence');
 
         spy
             .assert_emitted(
@@ -254,7 +254,7 @@ mod test_native_oracle {
         let mut spy = spy_events();
 
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundConfirmed, 'should recover');
+        assert(directive == BoundDirective::DownDoubling, 'should recover');
 
         spy
             .assert_emitted(
@@ -294,21 +294,21 @@ mod test_native_oracle {
         );
 
         let (_, directive) = native_utils::gated_fetches(cfg, cfg.eth, 4).unwrap();
-        assert(directive == Directive::BoundConfirmed, 'wrong directive #1');
+        assert(directive == BoundDirective::DownDoubling, 'wrong directive #1');
 
         // exactly at the 3% tolerance of a 1-wad reference: not exceeded
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 3 * WAD_ONE / 100).into(),
         );
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundConfirmed, 'boundary should agree');
+        assert(directive == BoundDirective::DownDoubling, 'boundary should agree');
 
         // 5% off: exceeded
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + WAD_ONE / 20).into(),
         );
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == Directive::BoundDegraded, 'should degrade');
+        assert(directive == BoundDirective::UpFrozen, 'should degrade');
     }
 
     //
@@ -328,7 +328,7 @@ mod test_native_oracle {
 
         let (price, directive) = native_utils::gated_fetches(cfg, cfg.oracle_token, 4).unwrap();
         assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
-        assert(directive == Directive::BoundConfirmed, 'wrong directive #1');
+        assert(directive == BoundDirective::DownDoubling, 'wrong directive #1');
 
         // only 1 of 3 live: the next gated observation breaches
         cfg
@@ -339,7 +339,7 @@ mod test_native_oracle {
         let mut spy = spy_events();
 
         let (_, directive) = class.fetch(cfg.oracle_token).unwrap();
-        assert(directive == Directive::BoundDegraded, 'wrong directive #2');
+        assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
 
         let state: LivenessState = native.get_liveness(cfg.oracle_token);
         assert(state.consecutive_live == 0, 'wrong live count');
@@ -370,7 +370,7 @@ mod test_native_oracle {
         native_utils::setup_oracle_token(cfg, 3);
 
         let (_, directive) = native_utils::gated_fetches(cfg, cfg.oracle_token, 4).unwrap();
-        assert(directive == Directive::BoundConfirmed, 'setup not confirmed');
+        assert(directive == BoundDirective::DownDoubling, 'setup not confirmed');
 
         // one 60s leg moves to 5.5 (10% off the other two legs at 5)
         ekubo_utils::set_pair_wad_price_for_period(
@@ -380,7 +380,7 @@ mod test_native_oracle {
         let (price, directive) = class.fetch(cfg.oracle_token).unwrap();
         // pricing still works: the spot median filters the single moved leg
         assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
-        assert(directive == Directive::BoundDegraded, 'wrong directive');
+        assert(directive == BoundDirective::UpFrozen, 'wrong directive');
     }
 
     //

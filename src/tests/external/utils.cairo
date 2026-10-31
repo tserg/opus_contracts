@@ -218,7 +218,6 @@ pub mod independent_utils {
     pub const IND_ADMIN: ContractAddress = 'independent admin'.try_into().unwrap();
     pub const FRESHNESS: u64 = 30 * 60; // 30 minutes
     pub const EPSILON: u128 = 4 * RAY_PERCENT; // ray
-    pub const STALE_BUDGET: u64 = 24 * 60 * 60; // 1 day
     pub const ETH_INIT_PRICE: u128 = 2000 * WAD_ONE;
 
     //
@@ -239,16 +238,16 @@ pub mod independent_utils {
             mock_pragma.contract_address.into(),
             ekubo_cfg.ekubo.into(),
             FRESHNESS.into(),
+            EPSILON.into(),
         ];
         let independent_class = *declare("independent_oracle").unwrap().contract_class();
         let (independent, _) = independent_class.deploy(@calldata).expect('independent deploy failed');
 
-        // provide valid probe responses for the sanity checks in `set_asset_config`
+        // provide valid probe responses for the sanity checks in `set_pair_settings`
         pragma_utils::mock_valid_price_update(mock_pragma, eth, ETH_INIT_PRICE.into(), get_block_timestamp());
 
         cheat_caller_address(independent, IND_ADMIN, CheatSpan::TargetCalls(1));
-        IIndependentOracleDispatcher { contract_address: independent }
-            .set_asset_config(eth, eth_pair_settings(), EPSILON.into(), STALE_BUDGET);
+        IIndependentOracleDispatcher { contract_address: independent }.set_pair_settings(eth, eth_pair_settings());
 
         IndependentTestConfig {
             independent,
@@ -293,7 +292,7 @@ pub mod native_utils {
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
-    use opus::types::Directive;
+    use opus::types::BoundDirective;
     use opus::types::ekubo::PoolKey;
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use snforge_std::{
@@ -435,7 +434,7 @@ pub mod native_utils {
     // returning the result of the last fetch
     pub fn gated_fetches(
         cfg: NativeTestConfig, asset: ContractAddress, count: u32,
-    ) -> Result<(Wad, Directive), felt252> {
+    ) -> Result<(Wad, BoundDirective), felt252> {
         let class = IClassOracleDispatcher { contract_address: cfg.native };
         let mut result = class.fetch(asset);
         let mut i: u32 = 1;

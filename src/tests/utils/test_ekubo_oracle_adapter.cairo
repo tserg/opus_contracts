@@ -113,7 +113,7 @@ mod test_ekubo_oracle_adapter {
 
         let mut spy = spy_events();
 
-        let twap_duration: u64 = 5 * 60;
+        let twap_duration: u64 = MIN_TWAP_DURATION;
         state.ekubo_oracle_adapter.set_twap_duration(twap_duration);
 
         let events = spy.get_events();

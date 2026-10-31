@@ -33,7 +33,6 @@ pub mod seer_utils {
     pub const UPDATE_FREQUENCY: u64 = 30 * 60; // 30 minutes
     pub const FRESHNESS: u64 = 30 * 60; // 30 minutes
     pub const EPSILON: u128 = 4 * RAY_PERCENT; // 4% (ray)
-    pub const STALE_BUDGET: u64 = 24 * 60 * 60; // 1 day
     pub const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours
     // Canonical oracle-pool tick spacing (MAX_TICK_SPACING in the Ekubo oracle extension)
     pub const ORACLE_POOL_TICK_SPACING: u128 = 354892;
@@ -149,6 +148,7 @@ pub mod seer_utils {
             mock_pragma.contract_address.into(),
             ekubo.into(),
             FRESHNESS.into(),
+            EPSILON.into(),
         ];
         let independent_class = independent_class.unwrap_or(*declare("independent_oracle").unwrap().contract_class());
         let (independent, _) = independent_class.deploy(@independent_calldata).expect('independent deploy failed');
@@ -171,7 +171,7 @@ pub mod seer_utils {
                 sources: pragma_utils::SOURCES_THRESHOLD,
             };
             cheat_caller_address(independent, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-            independent_oracle.set_asset_config(*yang, pair_settings, EPSILON.into(), STALE_BUDGET);
+            independent_oracle.set_pair_settings(*yang, pair_settings);
         }
 
         (independent, mock_pragma, mock_ext, quote_tokens)

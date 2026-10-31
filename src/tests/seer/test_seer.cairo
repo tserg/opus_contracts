@@ -162,11 +162,11 @@ mod test_seer {
         common::advance_intervals(1);
 
         // ETH: valid Pragma at 10x, Ekubo legs left at the old price -> sources disagree
-        // -> BoundDissent with the Pragma candidate, clamped by the INDEPENDENT set
+        // -> Bound with the Pragma candidate, clamped by the INDEPENDENT set
         let eth_candidate: Wad = (eth_last.into() * 10_u128).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, eth_candidate, get_block_timestamp());
 
-        // LORDS: both venues agree at 10x -> BoundConfirmed (never Exempt), clamped by
+        // LORDS: both venues agree at 10x -> BoundDownDoubling (never Exempt), clamped by
         // the NATIVE set
         let lords_candidate: Wad = (lords_last.into() * 10_u128).into();
         seer_utils::set_lords_market(cfg, lords_candidate);
@@ -261,7 +261,7 @@ mod test_seer {
         let cfg = setup_synced();
         let eth_stored: Wad = current_price(cfg, cfg.eth);
 
-        // guarded repeat: valid Pragma at 10x with stale Ekubo legs -> BoundDissent;
+        // guarded repeat: valid Pragma at 10x with stale Ekubo legs -> Bound;
         // the guard holds the already-stored price for this interval
         let dissent_price: Wad = (eth_stored.into() * 10_u128).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, dissent_price, get_block_timestamp());

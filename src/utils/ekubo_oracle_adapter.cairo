@@ -34,7 +34,7 @@ pub mod ekubo_oracle_adapter_component {
     const LOOP_START: u32 = 1;
     pub const NUM_QUOTE_TOKENS: u32 = 3;
 
-    pub const MIN_TWAP_DURATION: u64 = 60; // seconds; acts as a sanity check
+    pub const MIN_TWAP_DURATION: u64 = 60 * 60;
 
     // The duration in seconds treated as the "spot" leg when computing the
     // pessimistic (min of spot and long TWAP) median quote

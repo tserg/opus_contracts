@@ -124,15 +124,11 @@ pub fn add_yang_to_sentinel(
     println!("Yang successfully added: {}", asset_name)
 }
 
-pub fn set_asset_config_for_oracle(
-    oracle: ContractAddress, asset: ContractAddress, pair_settings: PairSettings, epsilon: Ray, stale_budget: u64,
-) {
+pub fn set_pair_settings_for_oracle(oracle: ContractAddress, asset: ContractAddress, pair_settings: PairSettings) {
     let mut calldata = array![asset.into()];
     pair_settings.serialize(ref calldata);
-    epsilon.serialize(ref calldata);
-    calldata.append(stale_budget.into());
-    let _set_asset_config = invoke(
-        oracle, selector!("set_asset_config"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    let _set_pair_settings = invoke(
+        oracle, selector!("set_pair_settings"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
     )
-        .expect('set asset config failed');
+        .expect('set pair settings failed');
 }

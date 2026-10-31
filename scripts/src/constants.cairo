@@ -15,7 +15,6 @@ pub const DEFAULT_PRAGMA_SOURCES_THRESHOLD: u32 = 3;
 
 // Constants for the Independent oracle adapter
 pub const INDEPENDENT_EPSILON: u128 = 4 * RAY_PERCENT; // 4% source-agreement tolerance (Ray)
-pub const INDEPENDENT_STALE_BUDGET: u64 = 24 * 60 * 60; // 1 day stale-witness budget
 
 // Constants for devnet mock quote tokens
 pub const DAI_INITIAL_SUPPLY: u128 = 1000000000000000000000000; // 1,000,000 (10**18)
