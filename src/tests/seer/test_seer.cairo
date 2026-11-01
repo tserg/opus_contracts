@@ -1,8 +1,11 @@
 mod test_seer {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
+    use core::num::traits::Zero;
     use opus::core::roles::seer_roles;
     use opus::core::seer::seer as seer_contract;
+    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
+    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::interfaces::ISeer::ISeerDispatcherTrait;
     use opus::interfaces::IShrine::IShrineDispatcherTrait;
     use opus::mock::erc4626_mintable::{IMockERC4626Dispatcher, IMockERC4626DispatcherTrait};
@@ -13,7 +16,7 @@ mod test_seer {
     use opus::tests::seer::utils::seer_utils::SeerTestConfig;
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::pragma::PragmaPricesResponse;
-    use opus::types::{PriceType, YangOracleClass};
+    use opus::types::{BoundDirective, PriceType, YangOracleClass};
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
     };
@@ -46,11 +49,16 @@ mod test_seer {
     }
 
     fn price_update_event(
-        cfg: SeerTestConfig, oracle: ContractAddress, yang: ContractAddress, price: Wad,
+        cfg: SeerTestConfig,
+        oracle: ContractAddress,
+        yang: ContractAddress,
+        price: Wad,
+        candidate: Wad,
+        directive: BoundDirective,
     ) -> (ContractAddress, seer_contract::Event) {
         (
             cfg.seer.contract_address,
-            seer_contract::Event::PriceUpdate(seer_contract::PriceUpdate { oracle, yang, price }),
+            seer_contract::Event::PriceUpdate(seer_contract::PriceUpdate { oracle, yang, price, candidate, directive }),
         )
     }
 
@@ -170,6 +178,12 @@ mod test_seer {
         // the NATIVE set
         let lords_candidate: Wad = (lords_last.into() * 10_u128).into();
         seer_utils::set_lords_market(cfg, lords_candidate);
+        // the candidate the Native adapter sees is the ekubo min-of-medians, which carries
+        // sub-wei truncation from the x128 round trip on 6-decimal quote legs — read it
+        // from the same source instead of assuming the exact mock input
+        let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: cfg.independent }
+            .get_ekubo_oracle();
+        let lords_fetched: Wad = IOracleDispatcher { contract_address: ekubo }.fetch_price(cfg.lords).unwrap();
 
         let mut spy = spy_events();
         update_prices(cfg);
@@ -181,8 +195,12 @@ mod test_seer {
         spy
             .assert_emitted(
                 @array![
-                    price_update_event(cfg, cfg.independent, cfg.eth, expected_eth),
-                    price_update_event(cfg, cfg.native, cfg.lords, expected_lords),
+                    price_update_event(
+                        cfg, cfg.independent, cfg.eth, expected_eth, eth_candidate, BoundDirective::Standard,
+                    ),
+                    price_update_event(
+                        cfg, cfg.native, cfg.lords, expected_lords, lords_fetched, BoundDirective::DownAccelerated,
+                    ),
                 ],
             );
     }
@@ -245,7 +263,7 @@ mod test_seer {
             .assert_emitted(
                 @array![
                     price_update_missed_event(cfg, cfg.wbtc),
-                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price),
+                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price, eth_price, BoundDirective::Exempt),
                 ],
             );
     }
@@ -275,7 +293,12 @@ mod test_seer {
         let mut spy = spy_events();
         update_prices(cfg);
         assert(current_price(cfg, cfg.eth) == flip_price, 'exempt repeat missed');
-        spy.assert_emitted(@array![price_update_event(cfg, cfg.independent, cfg.eth, flip_price)]);
+        spy
+            .assert_emitted(
+                @array![
+                    price_update_event(cfg, cfg.independent, cfg.eth, flip_price, flip_price, BoundDirective::Exempt),
+                ],
+            );
     }
 
     //
@@ -307,7 +330,7 @@ mod test_seer {
             .assert_emitted(
                 @array![
                     price_update_missed_event(cfg, eth_vault),
-                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price),
+                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price, eth_price, BoundDirective::Exempt),
                 ],
             );
 
@@ -383,7 +406,7 @@ mod test_seer {
     }
 
     //
-    // Configuration gaps: unset class or unset adapter emit YangNotConfigured
+    // Configuration gap: a `None`-classed yang emits YangNotConfigured
     //
 
     fn yang_not_configured_event(
@@ -411,41 +434,12 @@ mod test_seer {
             .assert_emitted(
                 @array![
                     yang_not_configured_event(cfg.seer.contract_address, cfg.wbtc),
-                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price),
+                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price, eth_price, BoundDirective::Exempt),
                 ],
             );
         spy.assert_not_emitted(@array![price_update_missed_event(cfg, cfg.wbtc)]);
     }
 
-    // A bare Seer with no adapters wired: a classed yang without its class adapter and an
-    // unclassed yang both emit YangNotConfigured
-    #[test]
-    fn test_unset_adapter_not_configured() {
-        let classes = sentinel_utils::declare_contracts();
-        let sentinel_utils::SentinelTestConfig {
-            sentinel, shrine, yangs, ..,
-        } = sentinel_utils::deploy_sentinel_with_gates(Option::Some(classes));
-        let eth: ContractAddress = *yangs.at(0);
-        let wbtc: ContractAddress = *yangs.at(1);
-
-        let seer = seer_utils::deploy_seer(Option::None, shrine.contract_address, sentinel.contract_address);
-
-        // eth has a class but its class adapter was never set; wbtc has no class at all
-        cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        seer.set_yang_oracle_class(eth, YangOracleClass::Independent);
-
-        let mut spy = spy_events();
-        cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        seer.update_prices();
-
-        spy
-            .assert_emitted(
-                @array![
-                    yang_not_configured_event(seer.contract_address, eth),
-                    yang_not_configured_event(seer.contract_address, wbtc),
-                ],
-            );
-    }
 
     //
     // Task / frequency behavior
@@ -501,5 +495,13 @@ mod test_seer {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         cfg.seer.set_class_adapter(YangOracleClass::None, common::NON_ZERO_ADDR);
+    }
+
+    #[test]
+    #[should_panic(expected: 'SEER: Zero address')]
+    fn test_set_class_adapter_zero_fail() {
+        let cfg = seer_utils::deploy_full();
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_class_adapter(YangOracleClass::Independent, Zero::zero());
     }
 }

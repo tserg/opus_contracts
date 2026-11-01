@@ -1,4 +1,3 @@
-use core::array::ArrayTrait;
 use opus::types::YangOracleClass;
 use opus::types::pragma::PairSettings;
 use scripts::constants::MAX_FEE;
@@ -58,19 +57,6 @@ pub fn transfer_admin_and_role(
         .expect('set pending admin failed');
 
     println!("Set pending admin for: {}", module_name);
-}
-
-pub fn set_class_adapter(seer: ContractAddress, class: YangOracleClass, adapter: ContractAddress) {
-    let mut calldata: Array<felt252> = Default::default();
-    class.serialize(ref calldata);
-    calldata.append(adapter.into());
-
-    let _set_class_adapter = invoke(
-        seer, selector!("set_class_adapter"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
-    )
-        .expect('set class adapter failed');
-
-    println!("Class adapter set");
 }
 
 pub fn set_yang_oracle_class(seer: ContractAddress, yang: ContractAddress, class: YangOracleClass, msg: ByteArray) {

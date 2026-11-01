@@ -59,8 +59,8 @@ pub mod seer {
         sentinel: ISentinelDispatcher,
         // Mapping of a yang to its price type
         yang_price_types: Map<ContractAddress, InternalPriceType>,
-        // Exactly one adapter per class (two fixed slots — the class set is closed);
-        // there is no fallback oracle iteration
+        // Exactly one adapter per class.
+        // Any fallback occurs within the class adapter itself.
         independent_adapter: IClassOracleDispatcher,
         native_adapter: IClassOracleDispatcher,
         // Mapping of a yang to its class; `None` de-lists the yang from pricing
@@ -86,8 +86,8 @@ pub mod seer {
         PriceUpdateMissed: PriceUpdateMissed,
         UpdateFrequencyUpdated: UpdateFrequencyUpdated,
         UpdatePricesDone: UpdatePricesDone,
-        YangOracleClassSet: YangOracleClassSet,
         YangNotConfigured: YangNotConfigured,
+        YangOracleClassSet: YangOracleClassSet,
         YangPriceTypeUpdated: YangPriceTypeUpdated,
     }
 
@@ -102,6 +102,8 @@ pub mod seer {
         pub oracle: ContractAddress,
         pub yang: ContractAddress,
         pub price: Wad,
+        pub candidate: Wad,
+        pub directive: BoundDirective,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -119,15 +121,15 @@ pub mod seer {
     pub struct UpdatePricesDone {}
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct YangNotConfigured {
+        pub yang: ContractAddress,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct YangOracleClassSet {
         #[key]
         pub yang: ContractAddress,
         pub class: YangOracleClass,
-    }
-
-    #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct YangNotConfigured {
-        pub yang: ContractAddress,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -147,6 +149,8 @@ pub mod seer {
         admin: ContractAddress,
         shrine: ContractAddress,
         sentinel: ContractAddress,
+        independent_adapter: ContractAddress,
+        native_adapter: ContractAddress,
         update_frequency: u64,
         independent_guard_params: GuardParams,
         native_guard_params: GuardParams,
@@ -154,11 +158,12 @@ pub mod seer {
         self.access_control.initializer(admin, Option::Some(seer_roles::ADMIN));
         self.shrine.write(IShrineDispatcher { contract_address: shrine });
         self.sentinel.write(ISentinelDispatcher { contract_address: sentinel });
+        self.set_class_adapter_internal(YangOracleClass::Independent, independent_adapter);
+        self.set_class_adapter_internal(YangOracleClass::Native, native_adapter);
+
         self.update_frequency.write(update_frequency);
         self.emit(UpdateFrequencyUpdated { old_frequency: 0, new_frequency: update_frequency });
 
-        // the guard is configured for both classes from genesis (each call validates
-        // and emits `GuardParamsUpdated`), so `bound` needs no unconfigured branch
         self.price_guard.set_params(YangOracleClass::Independent, independent_guard_params);
         self.price_guard.set_params(YangOracleClass::Native, native_guard_params);
     }
@@ -202,19 +207,8 @@ pub mod seer {
 
         fn set_class_adapter(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
             self.access_control.assert_has_role(seer_roles::SET_CLASS_ADAPTER);
-            assert(adapter.is_non_zero(), 'SEER: Zero address');
 
-            match class {
-                YangOracleClass::None => core::panic_with_felt252('SEER: Invalid class'),
-                YangOracleClass::Independent => self
-                    .independent_adapter
-                    .write(IClassOracleDispatcher { contract_address: adapter }),
-                YangOracleClass::Native => self
-                    .native_adapter
-                    .write(IClassOracleDispatcher { contract_address: adapter }),
-            }
-
-            self.emit(ClassAdapterSet { class, adapter });
+            self.set_class_adapter_internal(class, adapter);
         }
 
         fn set_yang_oracle_class(ref self: ContractState, yang: ContractAddress, class: YangOracleClass) {
@@ -229,7 +223,6 @@ pub mod seer {
         fn set_guard_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
             self.access_control.assert_has_role(seer_roles::SET_GUARD_PARAMS);
 
-            // validation and `GuardParamsUpdated` event live in the component
             self.price_guard.set_params(class, params);
         }
 
@@ -300,13 +293,29 @@ pub mod seer {
 
     #[generate_trait]
     impl SeerInternalFunctions of SeerInternalFunctionsTrait {
+        fn set_class_adapter_internal(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
+            assert(adapter.is_non_zero(), 'SEER: Zero address');
+
+            match class {
+                YangOracleClass::None => core::panic_with_felt252('SEER: Invalid class'),
+                YangOracleClass::Independent => self
+                    .independent_adapter
+                    .write(IClassOracleDispatcher { contract_address: adapter }),
+                YangOracleClass::Native => self
+                    .native_adapter
+                    .write(IClassOracleDispatcher { contract_address: adapter }),
+            }
+
+            self.emit(ClassAdapterSet { class, adapter });
+        }
+
         fn update_prices_internal(ref self: ContractState) {
             let shrine: IShrineDispatcher = self.shrine.read();
             let sentinel: ISentinelDispatcher = self.sentinel.read();
 
             // loop through all yangs; for each, dispatch to the single adapter of the
             // yang's class, guard the candidate, then call shrine.advance().
-            // configuration gaps (unset class or adapter) emit `YangNotConfigured` and any
+            // a `None`-classed yang (de-listed) emits `YangNotConfigured`, and any
             // per-yang fetch/scaling failure emits `PriceUpdateMissed`; both move on, so one
             // broken feed cannot block the rest (adapters return Err instead of panicking).
             let yangs: Span<ContractAddress> = sentinel.get_yang_addresses();
@@ -330,10 +339,6 @@ pub mod seer {
                     YangOracleClass::Independent => self.independent_adapter.read(),
                     YangOracleClass::Native => self.native_adapter.read(),
                 };
-                if adapter.contract_address.is_zero() {
-                    self.emit(YangNotConfigured { yang: *yang });
-                    continue;
-                }
 
                 let price_type: InternalPriceType = self.yang_price_types.read(*yang);
                 let asset: ContractAddress = match price_type {
@@ -361,7 +366,12 @@ pub mod seer {
                                     self.price_guard.bound(*yang, candidate, directive, class, shrine)
                                 };
                                 shrine.advance(*yang, price);
-                                self.emit(PriceUpdate { oracle: adapter.contract_address, yang: *yang, price });
+                                self
+                                    .emit(
+                                        PriceUpdate {
+                                            oracle: adapter.contract_address, yang: *yang, price, candidate, directive,
+                                        },
+                                    );
                             },
                             Option::None => { self.emit(PriceUpdateMissed { yang: *yang }); },
                         }

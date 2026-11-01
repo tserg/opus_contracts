@@ -89,7 +89,13 @@ pub fn deploy_sentinel(admin: ContractAddress, shrine: ContractAddress) -> Contr
     deploy_sentinel.contract_address
 }
 
-pub fn deploy_seer(admin: ContractAddress, shrine: ContractAddress, sentinel: ContractAddress) -> ContractAddress {
+pub fn deploy_seer(
+    admin: ContractAddress,
+    shrine: ContractAddress,
+    sentinel: ContractAddress,
+    independent_adapter: ContractAddress,
+    native_adapter: ContractAddress,
+) -> ContractAddress {
     let declare_seer = declare("seer", FeeSettingsTrait::max_fee(MAX_FEE), Option::None).expect('failed seer declare');
 
     // each GuardParams flattens to 6 felts in struct order:
@@ -99,6 +105,8 @@ pub fn deploy_seer(admin: ContractAddress, shrine: ContractAddress, sentinel: Co
         admin.into(),
         shrine.into(),
         sentinel.into(),
+        independent_adapter.into(),
+        native_adapter.into(),
         SEER_UPDATE_FREQUENCY.into(),
         // Independent guard params
         INDEPENDENT_GUARD_UP_RATE_OF_CHANGE_CAP.into(),

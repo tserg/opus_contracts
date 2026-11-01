@@ -3,6 +3,7 @@ pub mod purger_utils {
     use opus::core::absorber::absorber as absorber_contract;
     use opus::core::purger::purger as purger_contract;
     use opus::core::roles::{absorber_roles, seer_roles, sentinel_roles, shrine_roles};
+    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
     use opus::interfaces::IAbbot::IAbbotDispatcher;
     use opus::interfaces::IAbsorber::IAbsorberDispatcher;
     use opus::interfaces::IGate::IGateDispatcher;
@@ -348,9 +349,7 @@ pub mod purger_utils {
             absorber, reward_tokens, reward_amts_per_blessing, Option::Some(classes.blesser),
         );
 
-        let seer = seer_utils::deploy_seer(classes.seer, shrine.contract_address, sentinel.contract_address);
-        let (_independent, _mock_pragma, _mock_ext, _quote_tokens) = seer_utils::add_independent_oracle(
-            seer,
+        let (independent, _mock_pragma, _mock_ext, _quote_tokens) = seer_utils::deploy_independent_stack(
             yangs,
             array![seer_utils::ETH_INIT_PRICE.into(), seer_utils::WBTC_INIT_PRICE.into()].span(),
             classes.independent,
@@ -359,6 +358,12 @@ pub mod purger_utils {
             classes.mock_ekubo,
             classes.token,
         );
+        let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: independent }.get_ekubo_oracle();
+        let (native, _mock_core) = seer_utils::deploy_native_stack(ekubo, classes.token);
+        let seer = seer_utils::deploy_seer(
+            classes.seer, shrine.contract_address, sentinel.contract_address, independent, native,
+        );
+        seer_utils::classify_independent(seer, yangs);
 
         // Seed the working prices through the oracle: the extension legs are aligned with
         // Pragma, so the update takes the uncapped Exempt path and stores the init prices

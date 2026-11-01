@@ -95,10 +95,19 @@ pub mod seer_utils {
     //
 
     pub fn deploy_seer(
-        seer_class: Option<ContractClass>, shrine: ContractAddress, sentinel: ContractAddress,
+        seer_class: Option<ContractClass>,
+        shrine: ContractAddress,
+        sentinel: ContractAddress,
+        independent_adapter: ContractAddress,
+        native_adapter: ContractAddress,
     ) -> ISeerDispatcher {
         let mut calldata: Array<felt252> = array![
-            common::SEER_ADMIN.into(), shrine.into(), sentinel.into(), UPDATE_FREQUENCY.into(),
+            common::SEER_ADMIN.into(),
+            shrine.into(),
+            sentinel.into(),
+            independent_adapter.into(),
+            native_adapter.into(),
+            UPDATE_FREQUENCY.into(),
         ];
         std_independent_guard().serialize(ref calldata);
         std_native_guard().serialize(ref calldata);
@@ -113,11 +122,11 @@ pub mod seer_utils {
     }
 
     // Deploys the Independent oracle stack (mock pragma + mock extension + quote tokens +
-    // pessimistic ekubo + independent adapter), wires it into `seer` as the Independent
-    // class adapter and configures + classifies each of `yangs` (pair id resolved from the
-    // token symbol). Pragma mocks are primed with `init_prices` so the config probes pass.
-    pub fn add_independent_oracle(
-        seer: ISeerDispatcher,
+    // pessimistic ekubo + independent adapter) and configures pair settings for each of
+    // `yangs` (pair id resolved from the token symbol; Pragma mocks primed with
+    // `init_prices` so the config probes pass). Classification is the caller's concern:
+    // the Seer wires both class adapters at construction, after this stack exists.
+    pub fn deploy_independent_stack(
         mut yangs: Span<ContractAddress>,
         mut init_prices: Span<Wad>,
         independent_class: Option<ContractClass>,
@@ -152,17 +161,11 @@ pub mod seer_utils {
         let independent_class = independent_class.unwrap_or(*declare("independent_oracle").unwrap().contract_class());
         let (independent, _) = independent_class.deploy(@independent_calldata).expect('independent deploy failed');
 
-        cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        seer.set_class_adapter(YangOracleClass::Independent, independent);
-
         let independent_oracle = IIndependentOracleDispatcher { contract_address: independent };
         let now: u64 = get_block_timestamp();
         for yang in yangs {
             let init_price: Wad = *init_prices.pop_front().unwrap();
             pragma_utils::mock_valid_price_update(mock_pragma, *yang, init_price, now);
-
-            cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-            seer.set_yang_oracle_class(*yang, YangOracleClass::Independent);
 
             let pair_settings = PairSettings {
                 pair_id: pragma_utils::get_pair_id_for_yang(*yang),
@@ -174,6 +177,33 @@ pub mod seer_utils {
         }
 
         (independent, mock_pragma, mock_ext, quote_tokens)
+    }
+
+    pub fn classify_independent(seer: ISeerDispatcher, mut yangs: Span<ContractAddress>) {
+        for yang in yangs {
+            cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+            seer.set_yang_oracle_class(*yang, YangOracleClass::Independent);
+        }
+    }
+
+    // Deploys the Native oracle stack against `ekubo`: a mock Ekubo Core and a mock oracle
+    // token; reference-pool config and classification are the caller's concern
+    pub fn deploy_native_stack(
+        ekubo: ContractAddress, token_class: Option<ContractClass>,
+    ) -> (ContractAddress, IMockEkuboCoreDispatcher) {
+        let mock_core_class = *declare("mock_ekubo_core").unwrap().contract_class();
+        let (mock_core_addr, _) = mock_core_class.deploy(@array![]).expect('mock core deploy failed');
+
+        let ekubo_token: ContractAddress = common::deploy_token(
+            'Ekubo', 'EKUBO', 18, (1000 * WAD_ONE).into(), common::ADMIN, token_class,
+        );
+        let native_class = *declare("native_oracle").unwrap().contract_class();
+        let native_calldata: Array<felt252> = array![
+            common::SEER_ADMIN.into(), mock_core_addr.into(), ekubo.into(), ekubo_token.into(),
+        ];
+        let (native, _) = native_class.deploy(@native_calldata).expect('native deploy failed');
+
+        (native, IMockEkuboCoreDispatcher { contract_address: mock_core_addr })
     }
 
     // Refreshes the Pragma mock and the Ekubo extension legs for `yang` at `price` (fresh
@@ -225,11 +255,8 @@ pub mod seer_utils {
             shrine, sentinel, classes.gate, lords, sentinel_utils::ETH_ASSET_MAX, lords_params,
         );
 
-        let seer: ISeerDispatcher = deploy_seer(Option::None, shrine.contract_address, sentinel.contract_address);
-
-        // Independent stack + ETH/WBTC wiring
-        let (independent, mock_pragma, mock_ext, quote_tokens) = add_independent_oracle(
-            seer,
+        // Oracle stacks first: the Seer wires both class adapters at construction
+        let (independent, mock_pragma, mock_ext, quote_tokens) = deploy_independent_stack(
             array![eth, wbtc].span(),
             array![ETH_INIT_PRICE.into(), WBTC_INIT_PRICE.into()].span(),
             Option::None,
@@ -239,23 +266,14 @@ pub mod seer_utils {
             classes.token,
         );
         let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: independent }.get_ekubo_oracle();
+        let (native, mock_core) = deploy_native_stack(ekubo, classes.token);
 
-        // Native stack
-        let mock_core_class = *declare("mock_ekubo_core").unwrap().contract_class();
-        let (mock_core_addr, _) = mock_core_class.deploy(@array![]).expect('mock core deploy failed');
-        let mock_core = IMockEkuboCoreDispatcher { contract_address: mock_core_addr };
-
-        let ekubo_token: ContractAddress = common::deploy_token(
-            'Ekubo', 'EKUBO', 18, (1000 * WAD_ONE).into(), common::ADMIN, classes.token,
+        let seer: ISeerDispatcher = deploy_seer(
+            Option::None, shrine.contract_address, sentinel.contract_address, independent, native,
         );
-        let native_class = *declare("native_oracle").unwrap().contract_class();
-        let native_calldata: Array<felt252> = array![
-            common::SEER_ADMIN.into(), mock_core_addr.into(), ekubo.into(), ekubo_token.into(),
-        ];
-        let (native, _) = native_class.deploy(@native_calldata).expect('native deploy failed');
 
-        cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(2));
-        seer.set_class_adapter(YangOracleClass::Native, native);
+        classify_independent(seer, array![eth, wbtc].span());
+        cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         seer.set_yang_oracle_class(lords, YangOracleClass::Native);
 
         let cfg = SeerTestConfig {

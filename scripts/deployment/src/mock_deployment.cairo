@@ -41,6 +41,18 @@ pub fn deploy_mock_ekubo_oracle_extension() -> ContractAddress {
     deploy_mock_ekubo.contract_address
 }
 
+pub fn deploy_mock_ekubo_core() -> ContractAddress {
+    let declare_mock_core = declare("mock_ekubo_core", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
+        .expect('failed mock core declare');
+
+    let deploy_mock_core = deploy(
+        *declare_mock_core.class_hash(), array![], Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    )
+        .expect('failed mock core deploy');
+
+    deploy_mock_core.contract_address
+}
+
 pub fn declare_erc20_mintable() -> ClassHash {
     *declare("erc20_mintable", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed erc20 mintable declare')

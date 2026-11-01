@@ -19,6 +19,8 @@ pub const INDEPENDENT_EPSILON: u128 = 3 * RAY_PERCENT; // 3% source-agreement to
 // Constants for devnet mock quote tokens
 pub const DAI_INITIAL_SUPPLY: u128 = 1000000000000000000000000; // 1,000,000 (10**18)
 pub const USDT_INITIAL_SUPPLY: u128 = 1000000000000; // 1,000,000 (10**6)
+// Devnet mock oracle token for the Native adapter
+pub const EKUBO_INITIAL_SUPPLY: u128 = 1000000000000000000000000; // 1,000,000 (10**18)
 
 // Constants for yangs
 pub const INITIAL_ETH_AMT: u128 = 1000000000; // 10 ** 9

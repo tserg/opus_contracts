@@ -16,23 +16,16 @@ fn main() {
 
     println!("Deploying contracts");
 
-    // Deploy core contracts
+    // Core contracts that the oracle stack does not depend on
     let shrine: ContractAddress = core_deployment::deploy_shrine(admin);
     let flash_mint: ContractAddress = core_deployment::deploy_flash_mint(shrine);
     let sentinel: ContractAddress = core_deployment::deploy_sentinel(admin, shrine);
-    let seer: ContractAddress = core_deployment::deploy_seer(admin, shrine, sentinel);
-    let abbot: ContractAddress = core_deployment::deploy_abbot(shrine, sentinel);
-    let absorber: ContractAddress = core_deployment::deploy_absorber(admin, shrine, sentinel);
-    let purger: ContractAddress = core_deployment::deploy_purger(admin, shrine, sentinel, absorber, seer);
-    let allocator: ContractAddress = core_deployment::deploy_allocator(admin);
-    let equalizer: ContractAddress = core_deployment::deploy_equalizer(admin, shrine, allocator);
-    let caretaker: ContractAddress = core_deployment::deploy_caretaker(admin, shrine, abbot, sentinel, equalizer);
-    let controller: ContractAddress = core_deployment::deploy_controller(admin, shrine);
 
     // Deploy mocks
     println!("Deploying mocks");
     let mock_pragma: ContractAddress = mock_deployment::deploy_mock_pragma();
     let mock_ekubo_oracle_extension: ContractAddress = mock_deployment::deploy_mock_ekubo_oracle_extension();
+    let mock_ekubo_core: ContractAddress = mock_deployment::deploy_mock_ekubo_core();
 
     let erc20_mintable_class_hash: ClassHash = mock_deployment::declare_erc20_mintable();
     let usdc: ContractAddress = mock_deployment::deploy_erc20_mintable(
@@ -48,6 +41,30 @@ fn main() {
     let usdt: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Tether USD', 'USDT', USDT_DECIMALS, constants::USDT_INITIAL_SUPPLY, admin,
     );
+    // The oracle extension's oracle token, for the Native adapter
+    let ekubo_token: ContractAddress = mock_deployment::deploy_erc20_mintable(
+        erc20_mintable_class_hash, 'Ekubo', 'EKUBO', 18, constants::EKUBO_INITIAL_SUPPLY, admin,
+    );
+
+    // Oracles (before the Seer: its constructor wires both class adapters)
+    println!("Deploying oracles");
+    let ekubo: ContractAddress = core_deployment::deploy_ekubo(
+        admin, mock_ekubo_oracle_extension, array![dai, usdc, usdt].span(),
+    );
+    let independent: ContractAddress = core_deployment::deploy_independent_oracle(
+        admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD, constants::INDEPENDENT_EPSILON,
+    );
+    let native: ContractAddress = core_deployment::deploy_native_oracle(admin, mock_ekubo_core, ekubo, ekubo_token);
+
+    // Remaining core contracts
+    let seer: ContractAddress = core_deployment::deploy_seer(admin, shrine, sentinel, independent, native);
+    let abbot: ContractAddress = core_deployment::deploy_abbot(shrine, sentinel);
+    let absorber: ContractAddress = core_deployment::deploy_absorber(admin, shrine, sentinel);
+    let purger: ContractAddress = core_deployment::deploy_purger(admin, shrine, sentinel, absorber, seer);
+    let allocator: ContractAddress = core_deployment::deploy_allocator(admin);
+    let equalizer: ContractAddress = core_deployment::deploy_equalizer(admin, shrine, allocator);
+    let caretaker: ContractAddress = core_deployment::deploy_caretaker(admin, shrine, abbot, sentinel, equalizer);
+    let controller: ContractAddress = core_deployment::deploy_controller(admin, shrine);
 
     // Deploy transmuter
     let usdc_transmuter_restricted: ContractAddress = core_deployment::deploy_transmuter_restricted(
@@ -64,15 +81,6 @@ fn main() {
     let wbtc_gate: ContractAddress = core_deployment::deploy_gate(gate_class_hash, shrine, wbtc, sentinel, "WBTC");
     let strk_gate: ContractAddress = core_deployment::deploy_gate(gate_class_hash, shrine, strk, sentinel, "STRK");
 
-    println!("Deploying oracles");
-    let ekubo: ContractAddress = core_deployment::deploy_ekubo(
-        admin, mock_ekubo_oracle_extension, array![dai, usdc, usdt].span(),
-    );
-    let independent: ContractAddress = core_deployment::deploy_independent_oracle(
-        admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD, constants::INDEPENDENT_EPSILON,
-    );
-
-    utils::set_class_adapter(seer, YangOracleClass::Independent, independent);
     utils::set_yang_oracle_class(seer, eth, YangOracleClass::Independent, "ETH");
     utils::set_yang_oracle_class(seer, wbtc, YangOracleClass::Independent, "WBTC");
     utils::set_yang_oracle_class(seer, strk, YangOracleClass::Independent, "STRK");
