@@ -1,6 +1,7 @@
 #[starknet::contract]
 pub mod ekubo {
     use access_control::access_control_component;
+    use core::cmp::min;
     use core::num::traits::Zero;
     use opus::external::interfaces::IEkuboOracleExtensionDispatcherTrait;
     use opus::external::roles::ekubo_roles;
@@ -9,9 +10,17 @@ pub mod ekubo {
     use opus::interfaces::IOracle::IOracle;
     use opus::types::QuoteTokenInfo;
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
-    use opus::utils::math::convert_ekubo_oracle_price_to_wad;
+    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
     use starknet::ContractAddress;
     use wadray::Wad;
+
+    //
+    // Constants
+    //
+
+    // The duration in seconds treated as the "spot" side of the pessimistic quote;
+    // the long side is the stored `twap_duration`
+    pub const SPOT_TWAP_DURATION: u64 = 60;
 
     //
     // Components
@@ -55,7 +64,8 @@ pub mod ekubo {
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct InvalidPriceUpdate {
         pub yang: ContractAddress,
-        pub quotes: Span<Wad>,
+        pub spot_quotes: Span<Wad>,
+        pub long_quotes: Span<Wad>,
     }
 
     //
@@ -67,8 +77,8 @@ pub mod ekubo {
         ref self: ContractState,
         admin: ContractAddress,
         oracle_extension: ContractAddress,
-        quote_tokens: Span<ContractAddress>,
         twap_duration: u64,
+        quote_tokens: Span<ContractAddress>,
     ) {
         self.access_control.initializer(admin, Option::Some(ekubo_roles::ADMIN));
 
@@ -129,12 +139,19 @@ pub mod ekubo {
         }
 
         fn fetch_price(ref self: ContractState, yang: ContractAddress) -> Result<Wad, felt252> {
-            let median_price: Wad = self.ekubo_oracle_adapter.get_pessimistic_median_quote(yang);
+            // The pessimistic quote: the median across quote tokens of the spot quotes and of
+            // the long (stored `twap_duration`) quotes separately, then the lower of the two
+            // medians — the pessimistic of two venue-consensus prices, mirroring the Pragma
+            // min(spot, TWAP) construction. A zero (missing) quote participates in its
+            // duration's median unchanged (median of {0, a, b} = min(a, b)), so a single dead
+            // pair cannot poison the other duration; a zero result means at least two quotes
+            // of one duration are missing — no usable quote.
+            let spot_quotes: Span<Wad> = self.ekubo_oracle_adapter.get_quotes_for_duration(yang, SPOT_TWAP_DURATION);
+            let long_quotes: Span<Wad> = self.ekubo_oracle_adapter.get_quotes(yang);
+            let median_price: Wad = min(median_of_three(spot_quotes), median_of_three(long_quotes));
+
             if median_price.is_zero() {
-                let quotes: Span<Wad> = self
-                    .ekubo_oracle_adapter
-                    .get_quotes_for_duration(yang, ekubo_oracle_adapter_component::SPOT_TWAP_DURATION);
-                self.emit(InvalidPriceUpdate { yang, quotes });
+                self.emit(InvalidPriceUpdate { yang, spot_quotes, long_quotes });
                 Result::Err('EKB: Invalid price update')
             } else {
                 Result::Ok(median_price)

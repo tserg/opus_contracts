@@ -1,13 +1,14 @@
 mod test_ekubo_oracle_adapter {
     use core::num::traits::Zero;
     use opus::constants;
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::mock::mock_ekubo_oracle_extension::{
         IMockEkuboOracleExtensionDispatcher, set_next_ekubo_prices, set_next_ekubo_prices_for_period,
     };
     use opus::tests::common;
     use opus::tests::utils::mock_ekubo_oracle_adapter::mock_ekubo_oracle_adapter;
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::{
-        EkuboOracleAdapterHelpers, MIN_TWAP_DURATION, SPOT_TWAP_DURATION,
+        EkuboOracleAdapterHelpers, MIN_TWAP_DURATION,
     };
     use opus::utils::math::convert_ekubo_oracle_price_to_wad;
     use snforge_std::{ContractClass, EventSpyTrait, spy_events};
@@ -257,75 +258,5 @@ mod test_ekubo_oracle_adapter {
         );
         // `get_quotes` uses the stored TWAP duration
         assert_eq!(state.ekubo_oracle_adapter.get_quotes(eth), expected_long, "wrong stored duration quotes");
-    }
-
-    #[test]
-    fn test_get_pessimistic_median_quote() {
-        let mut state = state();
-        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
-
-        // Medians are taken per duration, then the min of the two medians:
-        // spot quotes: DAI 10x (~33333), USDC 3x (~10000), USDT 6x (~20000) -> median = USDT 6x
-        // long quotes: DAI 1x (~3333), USDC 4x (~13333), USDT 5x (~16666)  -> median = USDC 4x
-        // min(spot median ~20000, long median ~13333) = the USDC 4x long quote.
-        // (The retired per-token-min construction would have returned the USDC 3x spot quote:
-        // mins {1x, 3x, 5x} -> median 3x — this fixture discriminates the two algorithms,
-        // and shows the two medians may come from different quote tokens.)
-        let spot_prices = array![10 * ETH_DAI_X128, 3 * ETH_USDC_X128, 6 * ETH_USDT_X128].span();
-        let long_prices = array![ETH_DAI_X128, 4 * ETH_USDC_X128, 5 * ETH_USDT_X128].span();
-        set_next_ekubo_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
-        set_next_ekubo_prices_for_period(mock_ekubo, eth, quote_tokens, long_prices, LONG_TWAP_DURATION);
-
-        let expected: Wad = converted(4 * ETH_USDC_X128, constants::USDC_DECIMALS);
-        assert_eq!(state.ekubo_oracle_adapter.get_pessimistic_median_quote(eth), expected, "wrong median");
-    }
-
-    #[test]
-    fn test_get_pessimistic_median_quote_zero_leg() {
-        let mut state = state();
-        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
-
-        // DAI left unset (zero for both durations): each duration's median is
-        // median(0, a, b) = min(a, b) = the USDC quote (~3333) for both durations
-        let usdc_usdt: Span<ContractAddress> = array![*quote_tokens[1], *quote_tokens[2]].span();
-        let spot_prices = array![ETH_USDC_X128, 2 * ETH_USDT_X128].span();
-        set_next_ekubo_prices_for_period(mock_ekubo, eth, usdc_usdt, spot_prices, SPOT_TWAP_DURATION);
-        set_next_ekubo_prices_for_period(mock_ekubo, eth, usdc_usdt, spot_prices, LONG_TWAP_DURATION);
-
-        let expected: Wad = converted(ETH_USDC_X128, constants::USDC_DECIMALS);
-        assert_eq!(state.ekubo_oracle_adapter.get_pessimistic_median_quote(eth), expected, "wrong zero-leg median");
-    }
-
-    // Dead pairs in different durations do not compound: a missing spot quote only dents
-    // the spot median and a missing long quote only dents the long median (under the
-    // retired per-token-min construction, two token mins would have zeroed out here,
-    // zeroing the result and erroring the caller)
-    #[test]
-    fn test_get_pessimistic_median_quote_cross_zero_legs() {
-        let mut state = state();
-        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
-
-        // spot: DAI unset, USDC 2x (~6666), USDT 3x (~10000) -> median = min = USDC 2x
-        // long: DAI 4x (~13333), USDC unset, USDT 5x (~16666) -> median = min = DAI 4x
-        // min(~6666, ~13333) = the USDC 2x spot quote
-        let usdc_usdt: Span<ContractAddress> = array![*quote_tokens[1], *quote_tokens[2]].span();
-        let dai_usdt: Span<ContractAddress> = array![*quote_tokens[0], *quote_tokens[2]].span();
-        set_next_ekubo_prices_for_period(
-            mock_ekubo, eth, usdc_usdt, array![2 * ETH_USDC_X128, 3 * ETH_USDT_X128].span(), SPOT_TWAP_DURATION,
-        );
-        set_next_ekubo_prices_for_period(
-            mock_ekubo, eth, dai_usdt, array![4 * ETH_DAI_X128, 5 * ETH_USDT_X128].span(), LONG_TWAP_DURATION,
-        );
-
-        let expected: Wad = converted(2 * ETH_USDC_X128, constants::USDC_DECIMALS);
-        assert_eq!(state.ekubo_oracle_adapter.get_pessimistic_median_quote(eth), expected, "wrong cross-zero median");
-    }
-
-    #[test]
-    fn test_get_pessimistic_median_quote_all_zero() {
-        let mut state = state();
-        let (_, _, eth) = pessimistic_setup(ref state);
-
-        assert_eq!(state.ekubo_oracle_adapter.get_pessimistic_median_quote(eth), Zero::zero(), "wrong empty median");
     }
 }

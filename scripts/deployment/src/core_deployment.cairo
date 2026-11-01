@@ -339,9 +339,8 @@ pub fn deploy_ekubo(
     let declare_ekubo = declare("ekubo", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed ekubo declare');
 
-    let mut calldata: Array<felt252> = array![admin.into(), oracle_extension.into()];
+    let mut calldata: Array<felt252> = array![admin.into(), oracle_extension.into(), EKUBO_TWAP_DURATION.into()];
     quote_tokens.serialize(ref calldata);
-    calldata.append(EKUBO_TWAP_DURATION.into());
 
     let deploy_ekubo = deploy(
         *declare_ekubo.class_hash(), calldata, Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,

@@ -1,5 +1,6 @@
 mod test_native_oracle {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::native_oracle::native_oracle::OBS_PERIOD;
     use opus::external::native_oracle::{
         INativeOracleDispatcher, INativeOracleDispatcherTrait, native_oracle as native_contract,
@@ -11,7 +12,6 @@ mod test_native_oracle {
     use opus::tests::external::utils::{ekubo_utils, native_utils};
     use opus::types::ekubo::PoolKey;
     use opus::types::{BoundDirective, ReferencePoolState};
-    use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use snforge_std::{EventSpyAssertionsTrait, spy_events, start_cheat_block_timestamp_global};
     use starknet::get_block_timestamp;
     use wadray::WAD_ONE;

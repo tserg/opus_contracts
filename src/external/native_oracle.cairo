@@ -24,6 +24,7 @@ pub mod native_oracle {
     use core::cmp::min;
     use core::integer::u512;
     use core::num::traits::{WideMul, Zero};
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::interfaces::{IEkuboCoreDispatcher, IEkuboCoreDispatcherTrait};
     use opus::external::roles::native_oracle_roles;
     use opus::interfaces::IClassOracle::IClassOracle;
@@ -32,7 +33,6 @@ pub mod native_oracle {
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::types::ekubo::{PoolKey, PoolPrice};
     use opus::types::{BoundDirective, ReferencePoolState};
-    use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds};
     use starknet::storage::{

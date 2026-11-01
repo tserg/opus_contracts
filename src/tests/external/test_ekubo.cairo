@@ -2,13 +2,13 @@ mod test_ekubo {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
     use opus::external::ekubo::ekubo as ekubo_contract;
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::roles::ekubo_roles;
     use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
     use opus::tests::external::utils::ekubo_utils::EkuboTestConfig;
-    use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use opus::utils::ekubo_oracle_adapter::{
         IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait, ekubo_oracle_adapter_component,
     };
@@ -126,6 +126,39 @@ mod test_ekubo {
         assert_eq!(result.unwrap(), (1000 * WAD_ONE).into(), "wrong zero-leg median");
     }
 
+    // Dead pairs in different durations do not compound: a missing spot quote only dents
+    // the spot median and a missing long quote only dents the long median
+    #[test]
+    fn test_fetch_price_cross_zero_quotes() {
+        let token_class = common::declare_token();
+        let EkuboTestConfig {
+            ekubo, mock_ekubo, quote_tokens,
+        } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
+        let oracle = IOracleDispatcher { contract_address: ekubo };
+
+        let eth = common::eth_token_deploy(Option::Some(token_class));
+
+        // spot: DAI unset, USDC 2000, USDT 3000 -> median = min of the non-zero pair = 2000
+        ekubo_utils::set_pair_wad_price_for_period(
+            mock_ekubo, eth, *quote_tokens.at(1), SPOT_TWAP_DURATION, (2000 * WAD_ONE).into(),
+        );
+        ekubo_utils::set_pair_wad_price_for_period(
+            mock_ekubo, eth, *quote_tokens.at(2), SPOT_TWAP_DURATION, (3000 * WAD_ONE).into(),
+        );
+        // long: USDC unset, DAI 4000, USDT 5000 -> median = min of the non-zero pair = 4000
+        ekubo_utils::set_pair_wad_price_for_period(
+            mock_ekubo, eth, *quote_tokens.at(0), ekubo_utils::EKUBO_TWAP_DURATION, (4000 * WAD_ONE).into(),
+        );
+        ekubo_utils::set_pair_wad_price_for_period(
+            mock_ekubo, eth, *quote_tokens.at(2), ekubo_utils::EKUBO_TWAP_DURATION, (5000 * WAD_ONE).into(),
+        );
+
+        let result: Result<Wad, felt252> = oracle.fetch_price(eth);
+        assert(result.is_ok(), 'fetch price failed');
+        // min(median(0, 2000, 3000), median(4000, 0, 5000)) = min(2000, 4000) = 2000
+        assert_eq!(result.unwrap(), (2000 * WAD_ONE).into(), "wrong cross-zero median");
+    }
+
     #[test]
     fn test_fetch_price_all_zero_legs_fail() {
         let token_class = common::declare_token();
@@ -147,7 +180,9 @@ mod test_ekubo {
                         ekubo,
                         ekubo_contract::Event::InvalidPriceUpdate(
                             ekubo_contract::InvalidPriceUpdate {
-                                yang: eth, quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
+                                yang: eth,
+                                spot_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
+                                long_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
                             },
                         ),
                     ),

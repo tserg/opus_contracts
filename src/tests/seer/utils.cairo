@@ -134,9 +134,10 @@ pub mod seer_utils {
         );
         let quote_tokens: Span<ContractAddress> = common::quote_tokens(token_class);
 
-        let mut ekubo_calldata: Array<felt252> = array![common::EKUBO_ADMIN.into(), mock_ext.contract_address.into()];
+        let mut ekubo_calldata: Array<felt252> = array![
+            common::EKUBO_ADMIN.into(), mock_ext.contract_address.into(), EKUBO_TWAP_DURATION.into(),
+        ];
         quote_tokens.serialize(ref ekubo_calldata);
-        ekubo_calldata.append(EKUBO_TWAP_DURATION.into());
         let ekubo_class = ekubo_class.unwrap_or(*declare("ekubo").unwrap().contract_class());
         let (ekubo, _) = ekubo_class.deploy(@ekubo_calldata).expect('ekubo deploy failed');
 

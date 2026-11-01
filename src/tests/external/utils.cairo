@@ -76,12 +76,12 @@ pub mod pragma_utils {
 
 pub mod ekubo_utils {
     use core::num::traits::Pow;
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::{
         IMockEkuboOracleExtensionDispatcher, IMockEkuboOracleExtensionDispatcherTrait,
     };
     use opus::tests::common;
-    use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use snforge_std::{ContractClass, ContractClassTrait, DeclareResultTrait, declare};
     use starknet::ContractAddress;
     use wadray::{WAD_SCALE, Wad};
@@ -112,9 +112,10 @@ pub mod ekubo_utils {
             mock_ekubo_oracle_extension_class,
         );
         let quote_tokens: Span<ContractAddress> = common::quote_tokens(token_class);
-        let mut calldata: Array<felt252> = array![common::EKUBO_ADMIN.into(), mock_ekubo.contract_address.into()];
+        let mut calldata: Array<felt252> = array![
+            common::EKUBO_ADMIN.into(), mock_ekubo.contract_address.into(), EKUBO_TWAP_DURATION.into(),
+        ];
         quote_tokens.serialize(ref calldata);
-        calldata.append(EKUBO_TWAP_DURATION.into());
 
         let ekubo_class = *declare("ekubo").unwrap().contract_class();
         let (ekubo, _) = ekubo_class.deploy(@calldata).expect('ekubo deploy failed');
@@ -285,6 +286,7 @@ pub mod independent_utils {
 }
 
 pub mod native_utils {
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::native_oracle::native_oracle::OBS_PERIOD;
     use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
     use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
@@ -294,7 +296,6 @@ pub mod native_utils {
     use opus::tests::external::utils::ekubo_utils;
     use opus::types::BoundDirective;
     use opus::types::ekubo::PoolKey;
-    use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use snforge_std::{
         CheatSpan, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare,
         start_cheat_block_timestamp_global,
