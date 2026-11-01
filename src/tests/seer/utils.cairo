@@ -32,10 +32,8 @@ pub mod seer_utils {
 
     pub const UPDATE_FREQUENCY: u64 = 30 * 60; // 30 minutes
     pub const FRESHNESS: u64 = 30 * 60; // 30 minutes
-    pub const EPSILON: u128 = 4 * RAY_PERCENT; // 4% (ray)
+    pub const EPSILON: u128 = 3 * RAY_PERCENT; // 3% (ray)
     pub const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours
-    // Canonical oracle-pool tick spacing (MAX_TICK_SPACING in the Ekubo oracle extension)
-    pub const ORACLE_POOL_TICK_SPACING: u128 = 354892;
     // Arbitrary non-oracle pool parameters for reference pools
     pub const REF_POOL_TICK_SPACING: u128 = 200;
     pub const REF_POOL_EXTENSION: ContractAddress = 'ref pool ext'.try_into().unwrap();
@@ -251,11 +249,7 @@ pub mod seer_utils {
         );
         let native_class = *declare("native_oracle").unwrap().contract_class();
         let native_calldata: Array<felt252> = array![
-            common::SEER_ADMIN.into(),
-            mock_core_addr.into(),
-            ekubo.into(),
-            ekubo_token.into(),
-            ORACLE_POOL_TICK_SPACING.into(),
+            common::SEER_ADMIN.into(), mock_core_addr.into(), ekubo.into(), ekubo_token.into(),
         ];
         let (native, _) = native_class.deploy(@native_calldata).expect('native deploy failed');
 
@@ -280,19 +274,20 @@ pub mod seer_utils {
             classes,
         };
 
-        // Native per-asset config: LORDS/DAI reference pool (DAI is the first quote token)
+        // Market init: extension prices agreeing with Pragma for the Independents, and a
+        // live, agreeing LORDS market
+        set_ekubo_prices(cfg, eth, ETH_INIT_PRICE.into());
+        set_ekubo_prices(cfg, wbtc, WBTC_INIT_PRICE.into());
+        set_lords_market(cfg, LORDS_INIT_PRICE.into());
+        mock_core.set_pool_liquidity(lords_ref_pool(cfg), REF_POOL_LIQUIDITY);
+
+        // Native per-asset config: LORDS/DAI reference pool (DAI is the first quote token),
+        // configured after market init — set_reference_pool probes pool liquidity and price
         let native_oracle = INativeOracleDispatcher { contract_address: native };
         cheat_caller_address(native, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         native_oracle.set_reference_pool(lords, lords_ref_pool(cfg));
 
-        // Market init: extension legs agreeing with Pragma for the Independents, and a
-        // live, agreeing LORDS market
-        set_ekubo_legs(cfg, eth, ETH_INIT_PRICE.into());
-        set_ekubo_legs(cfg, wbtc, WBTC_INIT_PRICE.into());
-        set_lords_market(cfg, LORDS_INIT_PRICE.into());
-        mock_core.set_pool_liquidity(lords_ref_pool(cfg), REF_POOL_LIQUIDITY);
-
-        // Bootstrap sustained liveness for LORDS: four gated live observations, 6h apart
+        // Bootstrap sustained liveness for LORDS: four periodic live observations, 6h apart
         bootstrap_native_liveness(cfg, lords);
 
         cfg
@@ -332,7 +327,7 @@ pub mod seer_utils {
 
     // Sets the same wad price for `asset` against all three quote tokens in the extension
     // mock's period-less map (read by every TWAP duration)
-    pub fn set_ekubo_legs(cfg: SeerTestConfig, asset: ContractAddress, price: Wad) {
+    pub fn set_ekubo_prices(cfg: SeerTestConfig, asset: ContractAddress, price: Wad) {
         let base_decimals: u8 = common::erc20(asset).decimals();
         let mut prices: Array<u256> = Default::default();
         for quote in cfg.quote_tokens {
@@ -363,20 +358,20 @@ pub mod seer_utils {
         cfg.mock_core.set_pool_price(pool, sqrt_ratio_from_x128(ratio_x128));
     }
 
-    // Extension legs + reference pool agree at `price`
+    // Extension prices + reference pool agree at `price`
     pub fn set_lords_market(cfg: SeerTestConfig, price: Wad) {
-        set_ekubo_legs(cfg, cfg.lords, price);
+        set_ekubo_prices(cfg, cfg.lords, price);
         set_ref_pool_price(cfg, price);
     }
 
     // Refreshes the Pragma mock for `yang` at the current timestamp and aligns the
-    // extension legs, so the Independent adapter sees agreeing sources
+    // extension prices, so the Independent adapter sees agreeing sources
     pub fn refresh_independent(cfg: SeerTestConfig, yang: ContractAddress, price: Wad) {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, yang, price, get_block_timestamp());
-        set_ekubo_legs(cfg, yang, price);
+        set_ekubo_prices(cfg, yang, price);
     }
 
-    // Four gated live observations, 6h (12 intervals) apart; leaves the asset's
+    // Four periodic live observations, 6h (12 intervals) apart; leaves the asset's
     // live-market check sustained
     pub fn bootstrap_native_liveness(cfg: SeerTestConfig, asset: ContractAddress) {
         let native = IClassOracleDispatcher { contract_address: cfg.native };

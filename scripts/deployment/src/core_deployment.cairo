@@ -31,9 +31,6 @@ const GUARD_DOWN_RATE_OF_CHANGE_CAP: u128 = 25 * RAY_PERCENT; // 25% / interval,
 const GUARD_CORRIDOR_FLOOR: u128 = 80 * RAY_PERCENT; // -80%, both classes (ray)
 const GUARD_MINIMUM_MEMORY_INTERVALS: u64 = 96; // 2 days of 30-min intervals
 const GUARD_MAX_TAIL_WALK: u64 = 48;
-// Canonical tick spacing of Ekubo oracle-extension pools (fee 0, max tick spacing):
-// EkuboProtocol/starknet-contracts src/extensions/oracle.cairo `MAX_TICK_SPACING`
-pub const ORACLE_POOL_TICK_SPACING: u128 = 354892;
 
 //
 // Deployment helpers
@@ -406,20 +403,13 @@ pub fn deploy_independent_oracle(
 
 // `core` is Ekubo Core (addresses::mainnet::EKUBO_CORE on mainnet — NOT the Opus `EKUBO`
 // deployment, which is the v1 ekubo oracle contract); `oracle_token` is the extension's
-// oracle token (addresses::mainnet::EKUBO_TOKEN); `oracle_pool_tick_spacing` is
-// ORACLE_POOL_TICK_SPACING on any network with the canonical oracle extension.
+// oracle token (addresses::mainnet::EKUBO_TOKEN).
 pub fn deploy_native_oracle(
-    admin: ContractAddress,
-    core: ContractAddress,
-    ekubo_oracle: ContractAddress,
-    oracle_token: ContractAddress,
-    oracle_pool_tick_spacing: u128,
+    admin: ContractAddress, core: ContractAddress, ekubo_oracle: ContractAddress, oracle_token: ContractAddress,
 ) -> ContractAddress {
     let declare_native = declare("native_oracle", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed native declare');
-    let calldata: Array<felt252> = array![
-        admin.into(), core.into(), ekubo_oracle.into(), oracle_token.into(), oracle_pool_tick_spacing.into(),
-    ];
+    let calldata: Array<felt252> = array![admin.into(), core.into(), ekubo_oracle.into(), oracle_token.into()];
 
     let deploy_native = deploy(
         *declare_native.class_hash(), calldata, Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,

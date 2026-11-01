@@ -1,5 +1,5 @@
 use core::num::traits::Bounded;
-use opus::types::{DistributionInfo, Health, HealthTrait, LivenessState, Provision, Request, Trove, YangBalance};
+use opus::types::{DistributionInfo, Health, HealthTrait, Provision, ReferencePoolState, Request, Trove, YangBalance};
 use starknet::storage_access::StorePacking;
 use wadray::Wad;
 
@@ -102,18 +102,18 @@ fn test_request_packing() {
 }
 
 #[test]
-fn test_liveness_state_packing() {
-    let state = LivenessState {
-        consecutive_live: Bounded::<u8>::MAX, last_obs_ts: Bounded::<u64>::MAX, was_degraded: true,
+fn test_reference_pool_state_packing() {
+    let state = ReferencePoolState {
+        consecutive_live_obs: Bounded::<u8>::MAX, last_obs_ts: Bounded::<u64>::MAX, was_degraded: true,
     };
-    let unpacked: LivenessState = StorePacking::unpack(StorePacking::pack(state));
-    assert_eq!(state, unpacked, "liveness state packing failed #1");
+    let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
+    assert_eq!(state, unpacked, "ref pool state packing failed #1");
 
-    let state = LivenessState { consecutive_live: 0, last_obs_ts: 0, was_degraded: false };
-    let unpacked: LivenessState = StorePacking::unpack(StorePacking::pack(state));
-    assert_eq!(state, unpacked, "liveness state packing failed #2");
+    let state = ReferencePoolState { consecutive_live_obs: 0, last_obs_ts: 0, was_degraded: false };
+    let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
+    assert_eq!(state, unpacked, "ref pool state packing failed #2");
 
-    let state = LivenessState { consecutive_live: 3, last_obs_ts: 1735689600, was_degraded: true };
-    let unpacked: LivenessState = StorePacking::unpack(StorePacking::pack(state));
-    assert_eq!(state, unpacked, "liveness state packing failed #3");
+    let state = ReferencePoolState { consecutive_live_obs: 3, last_obs_ts: 1735689600, was_degraded: true };
+    let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
+    assert_eq!(state, unpacked, "ref pool state packing failed #3");
 }

@@ -17,7 +17,6 @@ pub mod independent_oracle_roles {
 
 pub mod native_oracle_roles {
     pub const SET_REFERENCE_POOL: u128 = 1;
-    pub const SET_EKUBO_ORACLE: u128 = 2;
 
-    pub const ADMIN: u128 = SET_REFERENCE_POOL + SET_EKUBO_ORACLE;
+    pub const ADMIN: u128 = SET_REFERENCE_POOL;
 }

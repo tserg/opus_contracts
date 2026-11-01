@@ -4,7 +4,6 @@ use opus::types::pragma::PairSettings;
 use scripts::constants::MAX_FEE;
 use sncast_std::{DisplayContractAddress, FeeSettingsTrait, invoke};
 use starknet::ContractAddress;
-use wadray::Ray;
 
 pub fn grant_role(target: ContractAddress, account: ContractAddress, role: u128, msg: ByteArray) {
     let _grant_role = invoke(

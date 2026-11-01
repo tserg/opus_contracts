@@ -96,7 +96,7 @@ mod test_independent_oracle {
         let class = IClassOracleDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
-        // 2% above Pragma, within the 4% epsilon
+        // 2% above Pragma, within the 3% epsilon
         let ekubo_price: Wad = (2040 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);

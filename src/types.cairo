@@ -281,7 +281,7 @@ pub enum YangOracleClass {
 // - `Exempt`: corroborated — the guard is bypassed (uncapped accept; clamp counters reset).
 // - `Standard`: the configured rate-of-change caps and corridor, unmodified
 //   (uncorroborated or dissenting sources).
-// - `DownDoubling`: as `Standard`, but consecutive down-clamps double the down step and
+// - `DownAccelerated`: as `Standard`, but consecutive down-clamps double the down step and
 //   the corridor floor (2^doublings, saturating at 100%) — the fast lane for
 //   source-confirmed collapses.
 // - `UpFrozen`: as `Standard`, but the upper bound is frozen at the last stored price —
@@ -291,7 +291,7 @@ pub enum YangOracleClass {
 pub enum BoundDirective {
     Exempt,
     Standard,
-    DownDoubling,
+    DownAccelerated,
     UpFrozen,
 }
 
@@ -314,10 +314,10 @@ pub enum ClampTrigger {
 
 // PER-CLASS configuration: one GuardParams set for all Independent yangs, one for all Native
 // yangs (guard targets order-of-magnitude errors with class-appropriate margins).
-// Adapter-side per-asset config shrinks to: PairSettings (Independent — epsilon and the stale
-// tolerance are global) and the reference PoolKey (Native); delta_pool / required live
-// observations / observation period are NativeOracle contract constants, and the oracle-token
-// special case is address-matched, not flagged.
+// Adapter-side per-asset config shrinks to: PairSettings (Independent — epsilon is global)
+// and the reference PoolKey (Native); epsilon / required live observations / observation
+// period are NativeOracle contract constants, and the oracle-token special case is
+// address-matched, not flagged.
 #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
 pub struct GuardParams {
     pub up_rate_of_change_cap: Ray, // per-interval upward rate-of-change cap
@@ -329,30 +329,30 @@ pub struct GuardParams {
 }
 
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
-pub struct LivenessState {
-    pub consecutive_live: u8,
+pub struct ReferencePoolState {
+    pub consecutive_live_obs: u8,
     pub last_obs_ts: u64,
-    pub was_degraded: bool // previous gate outcome, for DegradedModeEntered/Exited edges
+    pub was_degraded: bool // previous market-check outcome, for DegradedModeEntered/Exited edges
 }
 
-impl LivenessStateStorePacking of StorePacking<LivenessState, felt252> {
-    fn pack(value: LivenessState) -> felt252 {
+impl ReferencePoolStateStorePacking of StorePacking<ReferencePoolState, felt252> {
+    fn pack(value: ReferencePoolState) -> felt252 {
         value.last_obs_ts.into()
-            + (value.consecutive_live.into() * TWO_POW_64)
+            + (value.consecutive_live_obs.into() * TWO_POW_64)
             + (value.was_degraded.into() * TWO_POW_72)
     }
 
-    fn unpack(value: felt252) -> LivenessState {
+    fn unpack(value: felt252) -> ReferencePoolState {
         let value: u256 = value.into();
         let shift: u256 = TWO_POW_64.into();
         let shift: NonZero<u256> = shift.try_into().unwrap();
         let (rest, last_obs_ts) = DivRem::div_rem(value, shift);
         let shift: u256 = TWO_POW_8.into();
         let shift: NonZero<u256> = shift.try_into().unwrap();
-        let (was_degraded, consecutive_live) = DivRem::div_rem(rest, shift);
+        let (was_degraded, consecutive_live_obs) = DivRem::div_rem(rest, shift);
 
-        LivenessState {
-            consecutive_live: consecutive_live.try_into().unwrap(),
+        ReferencePoolState {
+            consecutive_live_obs: consecutive_live_obs.try_into().unwrap(),
             last_obs_ts: last_obs_ts.try_into().unwrap(),
             was_degraded: was_degraded == 1,
         }

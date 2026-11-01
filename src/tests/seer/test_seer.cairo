@@ -166,7 +166,7 @@ mod test_seer {
         let eth_candidate: Wad = (eth_last.into() * 10_u128).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, eth_candidate, get_block_timestamp());
 
-        // LORDS: both venues agree at 10x -> BoundDownDoubling (never Exempt), clamped by
+        // LORDS: both venues agree at 10x -> DownAccelerated (never Exempt), clamped by
         // the NATIVE set
         let lords_candidate: Wad = (lords_last.into() * 10_u128).into();
         seer_utils::set_lords_market(cfg, lords_candidate);
@@ -367,9 +367,9 @@ mod test_seer {
         let lords_last: Wad = current_price(cfg, cfg.lords);
         let crash_price: Wad = WAD_ONE.into();
 
-        // extension legs crash but the reference pool disagrees: every update degrades,
+        // extension prices crash but the reference pool disagrees: every update degrades,
         // and the downside stays at walking pace with no doubling
-        seer_utils::set_ekubo_legs(cfg, cfg.lords, crash_price);
+        seer_utils::set_ekubo_prices(cfg, cfg.lords, crash_price);
 
         let mut expected: Wad = lords_last;
         let mut i: u8 = 0;

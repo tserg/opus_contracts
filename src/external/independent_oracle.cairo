@@ -6,10 +6,10 @@ use wadray::Ray;
 pub trait IIndependentOracle<TContractState> {
     // getters
     fn get_ekubo_oracle(self: @TContractState) -> ContractAddress;
+    fn get_epsilon(self: @TContractState) -> Ray;
     fn get_freshness(self: @TContractState) -> u64;
     fn get_pair_settings(self: @TContractState, asset: ContractAddress) -> PairSettings;
     fn get_spot_oracle(self: @TContractState) -> ContractAddress;
-    fn get_epsilon(self: @TContractState) -> Ray;
     fn get_twap_oracle(self: @TContractState) -> ContractAddress;
     // setters
     fn set_ekubo_oracle(ref self: TContractState, ekubo_oracle: ContractAddress);
@@ -107,15 +107,14 @@ pub mod independent_oracle {
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub enum Event {
         AccessControlEvent: access_control_component::Event,
-        PairSettingsUpdated: PairSettingsUpdated,
-        EpsilonUpdated: EpsilonUpdated,
         EkuboOracleErrored: EkuboOracleErrored,
         EkuboOracleUpdated: EkuboOracleUpdated,
         EpsilonExceeded: EpsilonExceeded,
+        EpsilonUpdated: EpsilonUpdated,
         FreshnessUpdated: FreshnessUpdated,
         InvalidSpotPriceUpdate: InvalidSpotPriceUpdate,
+        PairSettingsUpdated: PairSettingsUpdated,
     }
-
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct PairSettingsUpdated {

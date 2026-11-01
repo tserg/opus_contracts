@@ -1,6 +1,5 @@
 mod test_native_oracle {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
-    use core::num::traits::Zero;
     use opus::external::native_oracle::native_oracle::OBS_PERIOD;
     use opus::external::native_oracle::{
         INativeOracleDispatcher, INativeOracleDispatcherTrait, native_oracle as native_contract,
@@ -11,7 +10,7 @@ mod test_native_oracle {
     use opus::tests::external::utils::native_utils::NativeTestConfig;
     use opus::tests::external::utils::{ekubo_utils, native_utils};
     use opus::types::ekubo::PoolKey;
-    use opus::types::{BoundDirective, LivenessState};
+    use opus::types::{BoundDirective, ReferencePoolState};
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::SPOT_TWAP_DURATION;
     use snforge_std::{EventSpyAssertionsTrait, spy_events, start_cheat_block_timestamp_global};
     use starknet::get_block_timestamp;
@@ -32,7 +31,6 @@ mod test_native_oracle {
         assert(native_ac.get_roles(native_utils::NAT_ADMIN) == native_oracle_roles::ADMIN, 'wrong admin role');
 
         assert(class.get_name() == 'Native', 'wrong name');
-        assert(native.get_oracle_token() == cfg.oracle_token, 'wrong oracle token');
 
         let pool: PoolKey = native_utils::setup_eth(cfg);
         assert(native.get_reference_pool(cfg.eth) == pool, 'wrong reference pool');
@@ -70,6 +68,28 @@ mod test_native_oracle {
         native_utils::set_reference_pool(cfg, cfg.oracle_token, pool);
     }
 
+    // Config-time existence probe: a pool with no liquidity on Ekubo Core is rejected
+    #[test]
+    #[should_panic(expected: 'NAT: Zero pool liquidity')]
+    fn test_set_reference_pool_zero_liquidity_fail() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+
+        let pool: PoolKey = native_utils::eth_ref_pool(cfg);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool);
+    }
+
+    // Config-time existence probe: an uninitialized pool (zero sqrt_ratio) is rejected
+    #[test]
+    #[should_panic(expected: 'NAT: Zero pool price')]
+    fn test_set_reference_pool_zero_price_fail() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+
+        let pool: PoolKey = native_utils::eth_ref_pool(cfg);
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool);
+    }
+
     // Loop safety: an unconfigured non-oracle asset errors instead of panicking
     #[test]
     fn test_fetch_unknown_asset() {
@@ -85,7 +105,7 @@ mod test_native_oracle {
     // Tests - liveness
     //
 
-    // Just-in-time liquidity: add liquidity, observe, remove — the next gated observation
+    // Just-in-time liquidity: add liquidity, observe, remove — the next periodic observation
     // zeroes the counter
     #[test]
     fn test_jit_liveness() {
@@ -100,11 +120,11 @@ mod test_native_oracle {
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
 
-        let state: LivenessState = native.get_liveness(cfg.eth);
-        assert(state.consecutive_live == 1, 'wrong live count #1');
+        let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
+        assert(state.consecutive_live_obs == 1, 'wrong live count #1');
         assert(state.last_obs_ts == start_ts, 'wrong obs ts #1');
 
-        // liquidity vanishes; the next gated observation catches it
+        // liquidity vanishes; the next periodic observation catches it
         cfg.mock_core.set_pool_liquidity(pool, 0);
         start_cheat_block_timestamp_global(start_ts + OBS_PERIOD);
 
@@ -113,8 +133,8 @@ mod test_native_oracle {
         let (_, directive) = class.fetch(cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
 
-        let state: LivenessState = native.get_liveness(cfg.eth);
-        assert(state.consecutive_live == 0, 'wrong live count #2');
+        let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
+        assert(state.consecutive_live_obs == 0, 'wrong live count #2');
         assert(state.last_obs_ts == start_ts + OBS_PERIOD, 'wrong obs ts #2');
 
         spy
@@ -122,8 +142,8 @@ mod test_native_oracle {
                 @array![
                     (
                         cfg.native,
-                        native_contract::Event::LivenessBreached(
-                            native_contract::LivenessBreached { asset: cfg.eth, pool },
+                        native_contract::Event::ReferencePoolNoLiquidity(
+                            native_contract::ReferencePoolNoLiquidity { asset: cfg.eth, pool },
                         ),
                     ),
                 ],
@@ -131,7 +151,7 @@ mod test_native_oracle {
     }
 
     // Fail-safe bootstrap: a freshly configured asset starts degraded and needs
-    // REQUIRED_LIVE_OBS consecutive live gated observations before confirmation
+    // REQUIRED_LIVE_OBS consecutive periodic live observations before confirmation
     #[test]
     fn test_bootstrap_requires_sustained_liveness() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
@@ -164,11 +184,11 @@ mod test_native_oracle {
         let (_, directive) = class.fetch(cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #3');
 
-        // the 4th consecutive live gated observation confirms
+        // the 4th consecutive periodic live observation confirms
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
         let (price, directive) = class.fetch(cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
-        assert(directive == BoundDirective::DownDoubling, 'wrong directive #4');
+        assert(directive == BoundDirective::DownAccelerated, 'wrong directive #4');
         spy
             .assert_emitted(
                 @array![
@@ -182,9 +202,9 @@ mod test_native_oracle {
             );
     }
 
-    // Time gate: two fetches within one OBS_PERIOD record a single observation
+    // Observation rate limit: two fetches within one OBS_PERIOD record a single observation
     #[test]
-    fn test_observation_time_gate() {
+    fn test_observation_rate_limit() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeOracleDispatcher { contract_address: cfg.native };
         let class = IClassOracleDispatcher { contract_address: cfg.native };
@@ -197,8 +217,8 @@ mod test_native_oracle {
         start_cheat_block_timestamp_global(start_ts + OBS_PERIOD - 1);
         class.fetch(cfg.eth).unwrap();
 
-        let state: LivenessState = native.get_liveness(cfg.eth);
-        assert(state.consecutive_live == 1, 'second obs within period');
+        let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
+        assert(state.consecutive_live_obs == 1, 'second obs within period');
         assert(state.last_obs_ts == start_ts, 'obs ts should not move');
     }
 
@@ -206,8 +226,8 @@ mod test_native_oracle {
     // Tests - agreement
     //
 
-    // Single-divergence degrade (no strike state): the same fetch that detects the deviation
-    // emits ReferenceDiverged and returns UpFrozen; restoring agreement exits
+    // The agreement check keeps no memory of past divergences: the same fetch that detects
+    // one emits ReferencePriceDiverged and returns UpFrozen; restoring agreement exits
     #[test]
     fn test_reference_divergence_and_recovery() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
@@ -215,12 +235,12 @@ mod test_native_oracle {
 
         native_utils::setup_eth(cfg);
 
-        let (_, directive) = native_utils::gated_fetches(cfg, cfg.eth, 4).unwrap();
-        assert(directive == BoundDirective::DownDoubling, 'setup not confirmed');
+        let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, 4).unwrap();
+        assert(directive == BoundDirective::DownAccelerated, 'setup not confirmed');
 
-        // extension spot leg moves 5% off the reference pool spot (1 wad), beyond DELTA_POOL (3%)
+        // extension spot leg moves 8.3% off the reference pool spot (1 wad), beyond EPSILON (5%)
         ekubo_utils::set_pair_wad_price_for_period(
-            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + WAD_ONE / 20).into(),
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + WAD_ONE / 12).into(),
         );
 
         let mut spy = spy_events();
@@ -233,8 +253,12 @@ mod test_native_oracle {
                 @array![
                     (
                         cfg.native,
-                        native_contract::Event::ReferenceDiverged(
-                            native_contract::ReferenceDiverged { asset: cfg.eth, deviation: (WAD_ONE / 20).into() },
+                        native_contract::Event::ReferencePriceDiverged(
+                            native_contract::ReferencePriceDiverged {
+                                asset: cfg.eth,
+                                extension_price: (WAD_ONE + WAD_ONE / 12).into(),
+                                reference_price: WAD_ONE.into(),
+                            },
                         ),
                     ),
                     (
@@ -254,7 +278,7 @@ mod test_native_oracle {
         let mut spy = spy_events();
 
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == BoundDirective::DownDoubling, 'should recover');
+        assert(directive == BoundDirective::DownAccelerated, 'should recover');
 
         spy
             .assert_emitted(
@@ -270,7 +294,7 @@ mod test_native_oracle {
     }
 
     // Token1 orientation: with the asset as token1 and sqrt_ratio = 2^128 at equal decimals,
-    // the inverted reference spot is exactly 1 wad — proven by the 3% agreement boundary
+    // the inverted reference spot is exactly 1 wad — proven by the 5% agreement boundary
     #[test]
     fn test_token1_orientation() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
@@ -284,28 +308,28 @@ mod test_native_oracle {
             tick_spacing: native_utils::TICK_SPACING,
             extension: native_utils::REF_EXTENSION,
         };
-        native_utils::set_reference_pool(cfg, cfg.eth, pool);
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
         // the agreement leg quotes the asset in the pool's other token (token0)
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, WAD_ONE.into(),
         );
 
-        let (_, directive) = native_utils::gated_fetches(cfg, cfg.eth, 4).unwrap();
-        assert(directive == BoundDirective::DownDoubling, 'wrong directive #1');
+        let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, 4).unwrap();
+        assert(directive == BoundDirective::DownAccelerated, 'wrong directive #1');
 
-        // exactly at the 3% tolerance of a 1-wad reference: not exceeded
+        // exactly at the 5% tolerance of a 1-wad reference: not exceeded
         ekubo_utils::set_pair_wad_price_for_period(
-            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 3 * WAD_ONE / 100).into(),
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 5 * WAD_ONE / 100).into(),
         );
         let (_, directive) = class.fetch(cfg.eth).unwrap();
-        assert(directive == BoundDirective::DownDoubling, 'boundary should agree');
+        assert(directive == BoundDirective::DownAccelerated, 'boundary should agree');
 
-        // 5% off: exceeded
+        // 6% off: exceeded
         ekubo_utils::set_pair_wad_price_for_period(
-            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + WAD_ONE / 20).into(),
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 3 * WAD_ONE / 50).into(),
         );
         let (_, directive) = class.fetch(cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should degrade');
@@ -315,72 +339,24 @@ mod test_native_oracle {
     // Tests - oracle token (zero per-asset config)
     //
 
-    // The oracle token prices without any reference-pool config; liveness runs over its
-    // canonical quote pools with MIN_LIVE_ORACLE_POOLS = 2
+    // The oracle token prices without any reference-pool config and without a market
+    // check — the first fetch prices and confirms, and no observation state is written
     #[test]
-    fn test_oracle_token_liveness() {
+    fn test_oracle_token_zero_config() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeOracleDispatcher { contract_address: cfg.native };
         let class = IClassOracleDispatcher { contract_address: cfg.native };
 
-        // 2 of 3 quote pools live passes the liveness observation
-        native_utils::setup_oracle_token(cfg, 2);
-
-        let (price, directive) = native_utils::gated_fetches(cfg, cfg.oracle_token, 4).unwrap();
-        assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
-        assert(directive == BoundDirective::DownDoubling, 'wrong directive #1');
-
-        // only 1 of 3 live: the next gated observation breaches
-        cfg
-            .mock_core
-            .set_pool_liquidity(native_utils::canonical_quote_pool(cfg, cfg.oracle_token, *cfg.quote_tokens.at(0)), 0);
-        start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
-
-        let mut spy = spy_events();
-
-        let (_, directive) = class.fetch(cfg.oracle_token).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
-
-        let state: LivenessState = native.get_liveness(cfg.oracle_token);
-        assert(state.consecutive_live == 0, 'wrong live count');
-
-        let zero_pool = PoolKey {
-            token0: Zero::zero(), token1: Zero::zero(), fee: 0, tick_spacing: 0, extension: Zero::zero(),
-        };
-        spy
-            .assert_emitted(
-                @array![
-                    (
-                        cfg.native,
-                        native_contract::Event::LivenessBreached(
-                            native_contract::LivenessBreached { asset: cfg.oracle_token, pool: zero_pool },
-                        ),
-                    ),
-                ],
-            );
-    }
-
-    // Agreement for the oracle token is pairwise over the non-zero 60s legs: one leg moving
-    // beyond 3% degrades, while the pessimistic median still prices
-    #[test]
-    fn test_oracle_token_leg_disagreement() {
-        let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.native };
-
-        native_utils::setup_oracle_token(cfg, 3);
-
-        let (_, directive) = native_utils::gated_fetches(cfg, cfg.oracle_token, 4).unwrap();
-        assert(directive == BoundDirective::DownDoubling, 'setup not confirmed');
-
-        // one 60s leg moves to 5.5 (10% off the other two legs at 5)
-        ekubo_utils::set_pair_wad_price_for_period(
-            cfg.mock_ekubo, cfg.oracle_token, *cfg.quote_tokens.at(0), SPOT_TWAP_DURATION, (11 * WAD_ONE / 2).into(),
-        );
+        native_utils::setup_oracle_token(cfg);
 
         let (price, directive) = class.fetch(cfg.oracle_token).unwrap();
-        // pricing still works: the spot median filters the single moved leg
         assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
-        assert(directive == BoundDirective::UpFrozen, 'wrong directive');
+        assert(directive == BoundDirective::DownAccelerated, 'wrong directive');
+
+        // no liveness observations are recorded for the oracle token
+        let state: ReferencePoolState = native.get_reference_pool_state(cfg.oracle_token);
+        assert(state.consecutive_live_obs == 0, 'wrong live count');
+        assert(state.last_obs_ts == 0, 'wrong obs ts');
     }
 
     //
@@ -393,8 +369,10 @@ mod test_native_oracle {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let class = IClassOracleDispatcher { contract_address: cfg.native };
 
-        // configured reference pool, but no extension quotes at all
+        // configured live reference pool, but no extension quotes at all
         let pool: PoolKey = native_utils::eth_ref_pool(cfg);
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
         native_utils::set_reference_pool(cfg, cfg.eth, pool);
 
         let result = class.fetch(cfg.eth);

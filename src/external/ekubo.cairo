@@ -143,23 +143,21 @@ pub mod ekubo {
     }
 
     //
-    // External leg views
+    // External reference view
     //
 
     #[abi(embed_v0)]
     impl IEkuboReferencePoolImpl of IEkuboReferencePool<ContractState> {
-        fn get_leg(self: @ContractState, asset: ContractAddress, quote_token: ContractAddress, duration: u64) -> Wad {
-            let quote: u256 = self
+        fn get_pair_price(
+            self: @ContractState, asset: ContractAddress, counterpart: ContractAddress, duration: u64,
+        ) -> Wad {
+            let price_x128: u256 = self
                 .ekubo_oracle_adapter
                 .get_oracle_extension()
-                .get_price_x128_over_last(asset, quote_token, duration);
-            let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
-            let quote_decimals: u8 = IERC20Dispatcher { contract_address: quote_token }.decimals();
-            convert_ekubo_oracle_price_to_wad(quote, base_decimals, quote_decimals)
-        }
-
-        fn get_legs(self: @ContractState, asset: ContractAddress, duration: u64) -> Span<Wad> {
-            self.ekubo_oracle_adapter.get_quotes_for_duration(asset, duration)
+                .get_price_x128_over_last(asset, counterpart, duration);
+            let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
+            let counterpart_decimals: u8 = IERC20Dispatcher { contract_address: counterpart }.decimals();
+            convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals)
         }
     }
 }

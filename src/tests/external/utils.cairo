@@ -217,7 +217,7 @@ pub mod independent_utils {
 
     pub const IND_ADMIN: ContractAddress = 'independent admin'.try_into().unwrap();
     pub const FRESHNESS: u64 = 30 * 60; // 30 minutes
-    pub const EPSILON: u128 = 4 * RAY_PERCENT; // ray
+    pub const EPSILON: u128 = 3 * RAY_PERCENT; // ray
     pub const ETH_INIT_PRICE: u128 = 2000 * WAD_ONE;
 
     //
@@ -354,7 +354,7 @@ pub mod native_utils {
         );
 
         let calldata: Array<felt252> = array![
-            NAT_ADMIN.into(), mock_core_addr.into(), ekubo_cfg.ekubo.into(), oracle_token.into(), TICK_SPACING.into(),
+            NAT_ADMIN.into(), mock_core_addr.into(), ekubo_cfg.ekubo.into(), oracle_token.into(),
         ];
         let native_class = *declare("native_oracle").unwrap().contract_class();
         let (native, _) = native_class.deploy(@calldata).expect('native deploy failed');
@@ -389,9 +389,9 @@ pub mod native_utils {
     // extension spot leg vs the reference counterpart token
     pub fn setup_eth(cfg: NativeTestConfig) -> PoolKey {
         let pool: PoolKey = eth_ref_pool(cfg);
-        set_reference_pool(cfg, cfg.eth, pool);
         cfg.mock_core.set_pool_liquidity(pool, REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        set_reference_pool(cfg, cfg.eth, pool);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ETH_PRICE.into());
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, REF_PRICE.into(),
@@ -399,40 +399,16 @@ pub mod native_utils {
         pool
     }
 
-    // Reconstructs the canonical oracle-extension quote pool key the way the contract does:
-    // tokens sorted ascending, extension = the mock oracle extension (the mock core ignores
-    // fee and tick spacing when keying storage)
-    pub fn canonical_quote_pool(cfg: NativeTestConfig, token: ContractAddress, quote: ContractAddress) -> PoolKey {
-        let token_val: u256 = Into::<ContractAddress, felt252>::into(token).into();
-        let quote_val: u256 = Into::<ContractAddress, felt252>::into(quote).into();
-        let (token0, token1) = if token_val < quote_val {
-            (token, quote)
-        } else {
-            (quote, token)
-        };
-        PoolKey { token0, token1, fee: 0, tick_spacing: TICK_SPACING, extension: cfg.mock_ekubo.contract_address }
-    }
-
-    // Configures the oracle token: uniform pricing/agreement legs vs the stables, and the
-    // first `live_pools` canonical quote pools seeded with liquidity
-    pub fn setup_oracle_token(cfg: NativeTestConfig, live_pools: u32) {
+    // Configures the oracle token: uniform pricing legs vs the stables
+    pub fn setup_oracle_token(cfg: NativeTestConfig) {
         ekubo_utils::set_uniform_wad_price(
             cfg.mock_ekubo, cfg.oracle_token, cfg.quote_tokens, ORACLE_TOKEN_PRICE.into(),
         );
-        let mut i: u32 = 0;
-        for quote_token in cfg.quote_tokens {
-            if i < live_pools {
-                cfg
-                    .mock_core
-                    .set_pool_liquidity(canonical_quote_pool(cfg, cfg.oracle_token, *quote_token), REF_POOL_LIQUIDITY);
-            }
-            i += 1;
-        }
     }
 
-    // Performs `count` fetches spaced OBS_PERIOD apart (one gated liveness observation each),
+    // Performs `count` fetches spaced OBS_PERIOD apart (one periodic liveness observation each),
     // returning the result of the last fetch
-    pub fn gated_fetches(
+    pub fn periodic_fetches(
         cfg: NativeTestConfig, asset: ContractAddress, count: u32,
     ) -> Result<(Wad, BoundDirective), felt252> {
         let class = IClassOracleDispatcher { contract_address: cfg.native };

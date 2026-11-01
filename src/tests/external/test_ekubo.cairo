@@ -156,12 +156,12 @@ mod test_ekubo {
     }
 
     #[test]
-    fn test_leg_views() {
+    fn test_pair_price_view() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
         } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let legs_view = IEkuboReferencePoolDispatcher { contract_address: ekubo };
+        let pair_price_view = IEkuboReferencePoolDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
@@ -169,16 +169,12 @@ mod test_ekubo {
             .span();
         ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
 
-        // a single converted quote
-        let usdc_leg: Wad = legs_view.get_leg(eth, *quote_tokens.at(1), SPOT_TWAP_DURATION);
-        assert_eq!(usdc_leg, (1001 * WAD_ONE).into(), "wrong single leg");
+        // a single converted pair price, against any counterpart token
+        let usdc_price: Wad = pair_price_view.get_pair_price(eth, *quote_tokens.at(1), SPOT_TWAP_DURATION);
+        assert_eq!(usdc_price, (1001 * WAD_ONE).into(), "wrong pair price");
 
-        // all three legs, in quote-token order
-        let legs: Span<Wad> = legs_view.get_legs(eth, SPOT_TWAP_DURATION);
-        assert(legs == spot_prices, 'wrong legs');
-
-        // an unset pair returns a zero leg
-        let unset_leg: Wad = legs_view.get_leg(eth, *quote_tokens.at(0), 120);
-        assert(unset_leg.is_zero(), 'leg should be zero');
+        // an unset pair returns zero
+        let unset_price: Wad = pair_price_view.get_pair_price(eth, *quote_tokens.at(0), 120);
+        assert(unset_price.is_zero(), 'price should be zero');
     }
 }
