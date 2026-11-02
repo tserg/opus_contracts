@@ -146,8 +146,13 @@ pub mod ekubo {
             // duration's median unchanged (median of {0, a, b} = min(a, b)), so a single dead
             // pair cannot poison the other duration; a zero result means at least two quotes
             // of one duration are missing — no usable quote.
-            let spot_quotes: Span<Wad> = self.ekubo_oracle_adapter.get_quotes_for_duration(yang, SPOT_TWAP_DURATION);
-            let long_quotes: Span<Wad> = self.ekubo_oracle_adapter.get_quotes(yang);
+            let quotes_per_duration: Span<Span<Wad>> = self
+                .ekubo_oracle_adapter
+                .get_quotes_for_durations(
+                    yang, array![SPOT_TWAP_DURATION, self.ekubo_oracle_adapter.get_twap_duration()].span(),
+                );
+            let spot_quotes: Span<Wad> = *quotes_per_duration.at(0);
+            let long_quotes: Span<Wad> = *quotes_per_duration.at(1);
             let median_price: Wad = min(median_of_three(spot_quotes), median_of_three(long_quotes));
 
             if median_price.is_zero() {

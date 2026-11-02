@@ -223,7 +223,7 @@ mod test_ekubo_oracle_adapter {
     }
 
     #[test]
-    fn test_get_quotes_for_duration() {
+    fn test_get_quotes_for_durations() {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
 
@@ -246,16 +246,12 @@ mod test_ekubo_oracle_adapter {
         ]
             .span();
 
-        assert_eq!(
-            state.ekubo_oracle_adapter.get_quotes_for_duration(eth, SPOT_TWAP_DURATION),
-            expected_spot,
-            "wrong spot quotes",
-        );
-        assert_eq!(
-            state.ekubo_oracle_adapter.get_quotes_for_duration(eth, LONG_TWAP_DURATION),
-            expected_long,
-            "wrong long quotes",
-        );
+        // batched: both durations in one call, in input order
+        let quotes_per_duration: Span<Span<Wad>> = state
+            .ekubo_oracle_adapter
+            .get_quotes_for_durations(eth, array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
+        assert_eq!(*quotes_per_duration.at(0), expected_spot, "wrong batched spot quotes");
+        assert_eq!(*quotes_per_duration.at(1), expected_long, "wrong batched long quotes");
         // `get_quotes` uses the stored TWAP duration
         assert_eq!(state.ekubo_oracle_adapter.get_quotes(eth), expected_long, "wrong stored duration quotes");
     }
