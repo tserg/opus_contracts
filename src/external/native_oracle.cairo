@@ -90,7 +90,7 @@ pub mod native_oracle {
         oracle_token: ContractAddress,
         // Mapping of each asset to its reference pool key
         reference_pool: Map<ContractAddress, PoolKey>,
-        // Mapping of each asset to its reference pool state 
+        // Mapping of each asset to its reference pool state
         reference_pool_state: Map<ContractAddress, ReferencePoolState>,
     }
 
@@ -269,9 +269,7 @@ pub mod native_oracle {
             } else {
                 pool.token0
             };
-            let extension_price: Wad = IEkuboReferencePoolDispatcher {
-                contract_address: ekubo_oracle.contract_address,
-            }
+            let extension_price: Wad = IEkuboReferencePoolDispatcher { contract_address: ekubo_oracle.contract_address }
                 .get_pair_price(asset, counterpart, SPOT_TWAP_DURATION);
 
             // a zero extension price (no data for the pair) deviates from any positive
@@ -311,7 +309,9 @@ pub mod native_oracle {
         // Ekubo Core's `sqrt_ratio` is sqrt(token1/token0) in raw units as a Q64.128-style
         // value (< 2^192); squaring and shifting right by 128 yields the x128 raw ratio the
         // shared converter expects. Returns 0 for an uninitialized pool or a zero intermediate.
-        fn reference_pool_spot_wad(self: @ContractState, ekubo_core: IEkuboCoreDispatcher, pool: PoolKey, asset: ContractAddress) -> Wad {
+        fn reference_pool_spot_wad(
+            self: @ContractState, ekubo_core: IEkuboCoreDispatcher, pool: PoolKey, asset: ContractAddress,
+        ) -> Wad {
             let pool_price: PoolPrice = ekubo_core.get_pool_price(pool);
             if pool_price.sqrt_ratio.is_zero() {
                 return Zero::zero();

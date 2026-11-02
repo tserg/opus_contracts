@@ -312,6 +312,8 @@ pub mod seer {
         fn update_prices_internal(ref self: ContractState) {
             let shrine: IShrineDispatcher = self.shrine.read();
             let sentinel: ISentinelDispatcher = self.sentinel.read();
+            let independent_adapter: IClassOracleDispatcher = self.independent_adapter.read();
+            let native_adapter: IClassOracleDispatcher = self.native_adapter.read();
 
             // loop through all yangs; for each, dispatch to the single adapter of the
             // yang's class, guard the candidate, then call shrine.advance().
@@ -336,8 +338,8 @@ pub mod seer {
                         self.emit(YangNotConfigured { yang: *yang });
                         continue;
                     },
-                    YangOracleClass::Independent => self.independent_adapter.read(),
-                    YangOracleClass::Native => self.native_adapter.read(),
+                    YangOracleClass::Independent => independent_adapter,
+                    YangOracleClass::Native => native_adapter,
                 };
 
                 let price_type: InternalPriceType = self.yang_price_types.read(*yang);

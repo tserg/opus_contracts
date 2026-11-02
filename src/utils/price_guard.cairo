@@ -248,11 +248,12 @@ pub mod price_guard_component {
 
             // Lower bound — two speeds: walking pace by default; under `DownAccelerated`,
             // consecutive down-clamps double the effective down step (the acceleration)
-            let acceleration_doublings: u32 = if directive == BoundDirective::DownAccelerated {
-                min(self.consecutive_down_clamps.read(yang), MAX_ACCELERATION_DOUBLINGS)
+            let consecutive_down_clamps_prior: u32 = if directive == BoundDirective::DownAccelerated {
+                self.consecutive_down_clamps.read(yang)
             } else {
                 0
             };
+            let acceleration_doublings: u32 = min(consecutive_down_clamps_prior, MAX_ACCELERATION_DOUBLINGS);
             let acceleration_multiplier: Ray = (2_u128.pow(acceleration_doublings) * RAY_ONE).into();
             let down_rate_of_change_eff: Ray = min(
                 params.down_rate_of_change_cap * acceleration_multiplier * (n.into() * RAY_ONE).into(), RAY_ONE.into(),
@@ -301,7 +302,7 @@ pub mod price_guard_component {
                 let final_price: Wad = lower;
 
                 let consecutive_down_clamps: u32 = if directive == BoundDirective::DownAccelerated {
-                    self.consecutive_down_clamps.read(yang) + 1
+                    consecutive_down_clamps_prior + 1
                 } else {
                     0
                 };

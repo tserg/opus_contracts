@@ -91,11 +91,15 @@ mod test_native_oracle {
         native_utils::set_reference_pool(cfg, cfg.eth, pool);
     }
 
-    // Loop safety: an unconfigured non-oracle asset errors instead of panicking
+    // Loop safety: a priceable but unconfigured non-oracle asset errors instead of
+    // panicking. (Pricing runs before the reference-pool lookup, so an asset with no
+    // extension data at all surfaces the ekubo error first — hence the seeded quotes.)
     #[test]
     fn test_fetch_unknown_asset() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let class = IClassOracleDispatcher { contract_address: cfg.native };
+
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
 
         let result = class.fetch(cfg.eth);
         assert(result.is_err(), 'fetch should fail');
