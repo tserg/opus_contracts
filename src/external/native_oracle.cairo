@@ -88,9 +88,9 @@ pub mod native_oracle {
         // the oracle extension's oracle token (EKUBO); constructor-fixed, NO setter —
         // its quote pools are the venues, so it needs no reference-pool config
         oracle_token: ContractAddress,
-        // (asset) -> (reference PoolKey) — a pool NOT drawn on by the oracle extension
+        // Mapping of each asset to its reference pool key
         reference_pool: Map<ContractAddress, PoolKey>,
-        // (asset) -> (packed reference-pool state)
+        // Mapping of each asset to its reference pool state 
         reference_pool_state: Map<ContractAddress, ReferencePoolState>,
     }
 
@@ -217,11 +217,14 @@ pub mod native_oracle {
         }
 
         fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
+            let ekubo_oracle: IOracleDispatcher = self.ekubo_oracle.read();
+            // pricing: propagate the pessimistic oracle's error unchanged ('EKB: ...')
+            let price: Wad = ekubo_oracle.fetch_price(asset)?;
+
             // The oracle token needs no reference pool and no market check: arbitrage across
             // its quote pools (the pricing venues) is assumed, pricing is already the
             // pessimistic min-of-medians over them, and the guard bounds every move
             if asset == self.oracle_token.read() {
-                let price: Wad = self.ekubo_oracle.read().fetch_price(asset)?;
                 return Result::Ok((price, BoundDirective::DownAccelerated));
             }
 
@@ -231,17 +234,15 @@ pub mod native_oracle {
                 return Result::Err('NAT: Unknown asset');
             }
 
-            // pricing: propagate the pessimistic oracle's error unchanged ('EKB: ...')
-            let price: Wad = self.ekubo_oracle.read().fetch_price(asset)?;
-
             // (1) live-market observation — rate-limited: at most one state write per
             // OBS_PERIOD; reading liquidity just-in-time at periodic updates makes
             // add-liquidity/observe/remove round trips cost the attacker the full period
             // per observation
+            let ekubo_core: IEkuboCoreDispatcher = self.core.read();
             let mut state: ReferencePoolState = self.reference_pool_state.read(asset);
             let now_ts: u64 = get_block_timestamp();
             if now_ts >= state.last_obs_ts + OBS_PERIOD {
-                let live: bool = self.core.read().get_pool_liquidity(pool).is_non_zero();
+                let live: bool = ekubo_core.get_pool_liquidity(pool).is_non_zero();
                 if !live {
                     self.emit(ReferencePoolNoLiquidity { asset, pool });
                 }
@@ -259,7 +260,7 @@ pub mod native_oracle {
             // (2) agreement — compared fresh every call; a single divergence degrades
             // immediately (unlike liveness, which requires REQUIRED_LIVE_OBS consecutive
             // live observations to confirm)
-            let reference_price: Wad = self.reference_pool_spot_wad(pool, asset);
+            let reference_price: Wad = self.reference_pool_spot_wad(ekubo_core, pool, asset);
             if reference_price.is_zero() {
                 return Result::Err('NAT: Invalid reference price');
             }
@@ -269,7 +270,7 @@ pub mod native_oracle {
                 pool.token0
             };
             let extension_price: Wad = IEkuboReferencePoolDispatcher {
-                contract_address: self.ekubo_oracle.read().contract_address,
+                contract_address: ekubo_oracle.contract_address,
             }
                 .get_pair_price(asset, counterpart, SPOT_TWAP_DURATION);
 
@@ -310,8 +311,8 @@ pub mod native_oracle {
         // Ekubo Core's `sqrt_ratio` is sqrt(token1/token0) in raw units as a Q64.128-style
         // value (< 2^192); squaring and shifting right by 128 yields the x128 raw ratio the
         // shared converter expects. Returns 0 for an uninitialized pool or a zero intermediate.
-        fn reference_pool_spot_wad(self: @ContractState, pool: PoolKey, asset: ContractAddress) -> Wad {
-            let pool_price: PoolPrice = self.core.read().get_pool_price(pool);
+        fn reference_pool_spot_wad(self: @ContractState, ekubo_core: IEkuboCoreDispatcher, pool: PoolKey, asset: ContractAddress) -> Wad {
+            let pool_price: PoolPrice = ekubo_core.get_pool_price(pool);
             if pool_price.sqrt_ratio.is_zero() {
                 return Zero::zero();
             }
