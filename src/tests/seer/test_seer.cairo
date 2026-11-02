@@ -361,7 +361,7 @@ mod test_seer {
         let lords_last: Wad = current_price(cfg, cfg.lords);
         let crash_price: Wad = WAD_ONE.into();
 
-        // both venues agree at the crash price: the doubling escalates per clamp
+        // both venues agree at the crash price: the acceleration escalates per clamp
         seer_utils::set_lords_market(cfg, crash_price);
 
         // step 1: base step 25%
@@ -391,7 +391,7 @@ mod test_seer {
         let crash_price: Wad = WAD_ONE.into();
 
         // extension prices crash but the reference pool disagrees: every update degrades,
-        // and the downside stays at walking pace with no doubling
+        // and the downside stays at walking pace with no acceleration
         seer_utils::set_ekubo_prices(cfg, cfg.lords, crash_price);
 
         let mut expected: Wad = lords_last;

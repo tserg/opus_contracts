@@ -281,9 +281,9 @@ pub enum YangOracleClass {
 // - `Exempt`: corroborated — the guard is bypassed (uncapped accept; clamp counters reset).
 // - `Standard`: the configured rate-of-change caps and corridor, unmodified
 //   (uncorroborated or dissenting sources).
-// - `DownAccelerated`: as `Standard`, but consecutive down-clamps double the down step and
-//   the corridor floor (2^doublings, saturating at 100%) — the fast lane for
-//   source-confirmed collapses.
+// - `DownAccelerated`: as `Standard`, but consecutive down-clamps accelerate the downside —
+//   the down step and the corridor floor double per clamp (saturating at 100%) — the fast
+//   lane for source-confirmed collapses.
 // - `UpFrozen`: as `Standard`, but the upper bound is frozen at the last stored price —
 //   an unverified candidate (degraded venue, or a failed or impossible sanity check)
 //   cannot push the price up.

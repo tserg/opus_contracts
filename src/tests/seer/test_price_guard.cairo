@@ -158,16 +158,16 @@ mod test_price_guard {
 
         // down_rate_of_change_cap 25% binds (75e18); the corridor floor (20e18) does not
         assert(bounded == (75 * WAD_ONE).into(), 'wrong dissent walk');
-        // dissent never escalates the doubling
+        // `Standard` never escalates the acceleration
         assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts');
     }
 
     //
-    // Case 3: confirmed fast-lane doubling
+    // Case 3: the DownAccelerated fast lane doubles the down step per consecutive clamp
     //
 
     #[test]
-    fn test_confirmed_collapse_doubling() {
+    fn test_down_accelerated_collapse() {
         let (shrine, guard, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         let candidate: Wad = WAD_ONE.into();
@@ -175,31 +175,31 @@ mod test_price_guard {
         // k = 0: base step 25%
         common::advance_intervals(1);
         let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
-        assert(bounded == (75 * WAD_ONE).into(), 'wrong doubling step 1');
+        assert(bounded == (75 * WAD_ONE).into(), 'wrong accelerated step 1');
         assert(guard.get_consecutive_clamps(yang) == (0, 1), 'wrong clamp counts #1');
         store(shrine, yang, bounded);
 
         // k = 1: step doubles to 50%; the floor fully opens (80% x 2 capped at 100%)
         common::advance_intervals(1);
         let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
-        assert(bounded == 37500000000000000000_u128.into(), 'wrong doubling step 2');
+        assert(bounded == 37500000000000000000_u128.into(), 'wrong accelerated step 2');
         assert(guard.get_consecutive_clamps(yang) == (0, 2), 'wrong clamp counts #2');
         store(shrine, yang, bounded);
 
         // k = 2: step 100% -> lower bound 0; the candidate is accepted and counters reset —
-        // a confirmed -99% collapse fully priced in 3 updates (~90 min)
+        // an accelerated -99% collapse fully priced in 3 updates (~90 min)
         common::advance_intervals(1);
         let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
-        assert(bounded == candidate, 'wrong doubling step 3');
+        assert(bounded == candidate, 'wrong accelerated step 3');
         assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts #3');
     }
 
     //
-    // Case 4: a dissenting update resets the doubling streak
+    // Case 4: a `Standard` update resets the acceleration streak
     //
 
     #[test]
-    fn test_dissent_resets_doubling() {
+    fn test_standard_resets_acceleration() {
         let (shrine, guard, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         let candidate: Wad = (10 * WAD_ONE).into();
