@@ -9,7 +9,7 @@ pub trait IMockEkuboCore<TContractState> {
 #[starknet::contract]
 pub mod mock_ekubo_core {
     use opus::external::interfaces::IEkuboCore;
-    use opus::types::ekubo::{I129, PoolKey, PoolPrice};
+    use opus::types::ekubo::{PoolKey, PoolPrice, i129};
     use starknet::ContractAddress;
     use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
     use super::IMockEkuboCore;
@@ -42,7 +42,7 @@ pub mod mock_ekubo_core {
         fn get_pool_price(self: @ContractState, pool_key: PoolKey) -> PoolPrice {
             PoolPrice {
                 sqrt_ratio: self.sqrt_ratio.read((pool_key.token0, pool_key.token1, pool_key.extension)),
-                tick: I129 { mag: 0, sign: false },
+                tick: i129 { mag: 0, sign: false },
             }
         }
     }

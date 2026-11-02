@@ -273,8 +273,9 @@ pub mod native_oracle {
             }
                 .get_pair_price(asset, counterpart, SPOT_TWAP_DURATION);
 
-            let agree: bool = extension_price.is_non_zero()
-                && !deviation_exceeds(extension_price, reference_price, EPSILON.into());
+            // a zero extension price (no data for the pair) deviates from any positive
+            // reference by 100% of it > EPSILON, so it needs no separate zero check
+            let agree: bool = !deviation_exceeds(extension_price, reference_price, EPSILON.into());
             if !agree {
                 self.emit(ReferencePriceDiverged { asset, extension_price, reference_price });
             }

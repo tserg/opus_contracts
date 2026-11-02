@@ -13,6 +13,10 @@ const TWO_POW_72: felt252 = 0x1000000000000000000;
 const TWO_POW_123: felt252 = 0x8000000000000000000000000000000;
 const TWO_POW_128: felt252 = 0x100000000000000000000000000000000;
 
+const TWO_POW_8_U128: u128 = 0x100;
+const TWO_POW_64_U128: u128 = 0x10000000000000000;
+const TWO_POW_72_U128: u128 = 0x1000000000000000000;
+
 pub impl DislayUsingDebug<T, impl TDebug: Debug<T>> of Display<T> {
     fn fmt(self: @T, ref f: Formatter) -> Result<(), Error> {
         TDebug::fmt(self, ref f)
@@ -335,21 +339,21 @@ pub struct ReferencePoolState {
     pub was_degraded: bool // previous market-check outcome, for DegradedModeEntered/Exited edges
 }
 
-impl ReferencePoolStateStorePacking of StorePacking<ReferencePoolState, felt252> {
-    fn pack(value: ReferencePoolState) -> felt252 {
-        value.last_obs_ts.into()
-            + (value.consecutive_live_obs.into() * TWO_POW_64)
-            + (value.was_degraded.into() * TWO_POW_72)
+// Packed into u128 rather than felt252: the layout is 73 bits, and unpacking a u128 uses
+// native u128 DivRem instead of a felt-to-u256 detour
+impl ReferencePoolStateStorePacking of StorePacking<ReferencePoolState, u128> {
+    fn pack(value: ReferencePoolState) -> u128 {
+        let was_degraded: u128 = if value.was_degraded {
+            TWO_POW_72_U128
+        } else {
+            0
+        };
+        value.last_obs_ts.into() + value.consecutive_live_obs.into() * TWO_POW_64_U128 + was_degraded
     }
 
-    fn unpack(value: felt252) -> ReferencePoolState {
-        let value: u256 = value.into();
-        let shift: u256 = TWO_POW_64.into();
-        let shift: NonZero<u256> = shift.try_into().unwrap();
-        let (rest, last_obs_ts) = DivRem::div_rem(value, shift);
-        let shift: u256 = TWO_POW_8.into();
-        let shift: NonZero<u256> = shift.try_into().unwrap();
-        let (was_degraded, consecutive_live_obs) = DivRem::div_rem(rest, shift);
+    fn unpack(value: u128) -> ReferencePoolState {
+        let (rest, last_obs_ts) = DivRem::div_rem(value, TWO_POW_64_U128.try_into().unwrap());
+        let (was_degraded, consecutive_live_obs) = DivRem::div_rem(rest, TWO_POW_8_U128.try_into().unwrap());
 
         ReferencePoolState {
             consecutive_live_obs: consecutive_live_obs.try_into().unwrap(),
@@ -374,7 +378,7 @@ pub mod ekubo {
     }
 
     #[derive(Copy, Drop, Debug, PartialEq, Serde)]
-    pub struct I129 {
+    pub struct i129 {
         pub mag: u128,
         pub sign: bool,
     }
@@ -382,6 +386,6 @@ pub mod ekubo {
     #[derive(Copy, Drop, Debug, PartialEq, Serde)]
     pub struct PoolPrice {
         pub sqrt_ratio: u256, // token1/token0, Q64.128-style; < 2^192
-        pub tick: I129,
+        pub tick: i129,
     }
 }

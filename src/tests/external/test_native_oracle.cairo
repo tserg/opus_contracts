@@ -1,5 +1,6 @@
 mod test_native_oracle {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
+    use core::num::traits::Zero;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::native_oracle::native_oracle::OBS_PERIOD;
     use opus::external::native_oracle::{
@@ -287,6 +288,31 @@ mod test_native_oracle {
                         cfg.native,
                         native_contract::Event::DegradedModeExited(
                             native_contract::DegradedModeExited { asset: cfg.eth },
+                        ),
+                    ),
+                ],
+            );
+
+        // a zero extension price (no data for the pair) disagrees on its own: it deviates
+        // from the positive reference by 100% of it, beyond EPSILON
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, Zero::zero(),
+        );
+
+        let mut spy = spy_events();
+
+        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        assert(directive == BoundDirective::UpFrozen, 'zero leg should degrade');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.native,
+                        native_contract::Event::ReferencePriceDiverged(
+                            native_contract::ReferencePriceDiverged {
+                                asset: cfg.eth, extension_price: Zero::zero(), reference_price: WAD_ONE.into(),
+                            },
                         ),
                     ),
                 ],
