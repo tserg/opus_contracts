@@ -93,6 +93,7 @@ pub mod seer {
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct ClassAdapterSet {
+        #[key]
         pub class: YangOracleClass,
         pub adapter: ContractAddress,
     }
@@ -100,6 +101,7 @@ pub mod seer {
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct PriceUpdate {
         pub oracle: ContractAddress,
+        #[key]
         pub yang: ContractAddress,
         pub price: Wad,
         pub candidate: Wad,
@@ -108,6 +110,7 @@ pub mod seer {
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct PriceUpdateMissed {
+        #[key]
         pub yang: ContractAddress,
     }
 
@@ -122,6 +125,7 @@ pub mod seer {
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct YangNotConfigured {
+        #[key]
         pub yang: ContractAddress,
     }
 
@@ -156,13 +160,15 @@ pub mod seer {
         native_guard_params: GuardParams,
     ) {
         self.access_control.initializer(admin, Option::Some(seer_roles::ADMIN));
+        assert(shrine.is_non_zero(), 'SEER: Zero address');
+        assert(sentinel.is_non_zero(), 'SEER: Zero address');
+
         self.shrine.write(IShrineDispatcher { contract_address: shrine });
         self.sentinel.write(ISentinelDispatcher { contract_address: sentinel });
         self.set_class_adapter_internal(YangOracleClass::Independent, independent_adapter);
         self.set_class_adapter_internal(YangOracleClass::Native, native_adapter);
 
-        self.update_frequency.write(update_frequency);
-        self.emit(UpdateFrequencyUpdated { old_frequency: 0, new_frequency: update_frequency });
+        self.set_update_frequency_internal(update_frequency);
 
         self.price_guard.set_params(YangOracleClass::Independent, independent_guard_params);
         self.price_guard.set_params(YangOracleClass::Native, native_guard_params);
@@ -228,14 +234,8 @@ pub mod seer {
 
         fn set_update_frequency(ref self: ContractState, new_frequency: u64) {
             self.access_control.assert_has_role(seer_roles::SET_UPDATE_FREQUENCY);
-            assert(
-                UPDATE_FREQUENCY_LOWER_BOUND <= new_frequency && new_frequency <= UPDATE_FREQUENCY_UPPER_BOUND,
-                'SEER: Frequency out of bounds',
-            );
 
-            let old_frequency: u64 = self.update_frequency.read();
-            self.update_frequency.write(new_frequency);
-            self.emit(UpdateFrequencyUpdated { old_frequency, new_frequency });
+            self.set_update_frequency_internal(new_frequency);
         }
 
         fn set_yang_price_type(ref self: ContractState, yang: ContractAddress, price_type: PriceType) {
@@ -293,6 +293,17 @@ pub mod seer {
 
     #[generate_trait]
     impl SeerInternalFunctions of SeerInternalFunctionsTrait {
+        fn set_update_frequency_internal(ref self: ContractState, new_frequency: u64) {
+            assert(
+                UPDATE_FREQUENCY_LOWER_BOUND <= new_frequency && new_frequency <= UPDATE_FREQUENCY_UPPER_BOUND,
+                'SEER: Frequency out of bounds',
+            );
+
+            let old_frequency: u64 = self.update_frequency.read();
+            self.update_frequency.write(new_frequency);
+            self.emit(UpdateFrequencyUpdated { old_frequency, new_frequency });
+        }
+
         fn set_class_adapter_internal(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
             assert(adapter.is_non_zero(), 'SEER: Zero address');
 
