@@ -185,8 +185,11 @@ pub mod native_oracle {
         fn set_reference_pool(ref self: ContractState, asset: ContractAddress, reference_pool: ReferencePool) {
             self.access_control.assert_has_role(native_oracle_roles::SET_REFERENCE_POOL);
 
-            // the oracle token needs no config: its quote pools are the venues
             assert(asset != self.oracle_token.read(), 'NAT: Oracle token');
+            assert(
+                reference_pool.pool_key.token0 == asset || reference_pool.pool_key.token1 == asset,
+                'NAT: Pool missing asset',
+            );
             assert(reference_pool.minimum_liquidity.is_non_zero(), 'NAT: Zero minimum liquidity');
 
             // Distinctness invariant: the reference pool must not be a pool the oracle
