@@ -2,6 +2,7 @@ pub mod seer_utils {
     use core::num::traits::{Pow, Sqrt};
     use opus::core::roles::shrine_roles;
     use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
+    use opus::external::native_oracle::native_oracle::REQUIRED_LIVE_OBS;
     use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
     use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
     use opus::interfaces::IERC20::IERC20DispatcherTrait;
@@ -16,10 +17,10 @@ pub mod seer_utils {
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::ekubo::PoolKey;
     use opus::types::pragma::{AggregationMode, PairSettings};
-    use opus::types::{GuardParams, YangOracleClass};
+    use opus::types::{GuardParams, ReferencePool, YangOracleClass};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use snforge_std::{CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare};
-    use starknet::{ContractAddress, get_block_timestamp};
+    use starknet::{ContractAddress, get_block_timestamp, get_contract_address};
     use wadray::{RAY_PERCENT, WAD_ONE, Wad};
 
     //
@@ -50,7 +51,7 @@ pub mod seer_utils {
         GuardParams {
             up_rate_of_change_cap: (25 * RAY_PERCENT).into(),
             down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
-            corridor_ceiling: (50 * RAY_PERCENT).into(),
+            corridor_ceiling: (36 * RAY_PERCENT).into(),
             corridor_floor: (80 * RAY_PERCENT).into(),
             minimum_memory_intervals: 96,
             max_tail_walk: 48,
@@ -61,9 +62,9 @@ pub mod seer_utils {
         GuardParams {
             up_rate_of_change_cap: (50 * RAY_PERCENT).into(),
             down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
-            corridor_ceiling: (100 * RAY_PERCENT).into(),
+            corridor_ceiling: (38 * RAY_PERCENT).into(),
             corridor_floor: (80 * RAY_PERCENT).into(),
-            minimum_memory_intervals: 96,
+            minimum_memory_intervals: 192,
             max_tail_walk: 48,
         }
     }
@@ -203,6 +204,11 @@ pub mod seer_utils {
         ];
         let (native, _) = native_class.deploy(@native_calldata).expect('native deploy failed');
 
+        // fetch is role-gated: bootstrap_native_liveness drives it directly as the Seer would
+        common::grant_role_for_address(
+            native, opus::external::roles::native_oracle_roles::FETCH, get_contract_address(),
+        );
+
         (native, IMockEkuboCoreDispatcher { contract_address: mock_core_addr })
     }
 
@@ -271,6 +277,9 @@ pub mod seer_utils {
         let seer: ISeerDispatcher = deploy_seer(
             Option::None, shrine.contract_address, sentinel.contract_address, independent, native,
         );
+        common::grant_role_for_address(
+            native, opus::external::roles::native_oracle_roles::FETCH, seer.contract_address,
+        );
 
         classify_independent(seer, array![eth, wbtc].span());
         cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
@@ -304,9 +313,12 @@ pub mod seer_utils {
         // configured after market init — set_reference_pool probes pool liquidity and price
         let native_oracle = INativeOracleDispatcher { contract_address: native };
         cheat_caller_address(native, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        native_oracle.set_reference_pool(lords, lords_ref_pool(cfg));
+        native_oracle
+            .set_reference_pool(
+                lords, ReferencePool { pool_key: lords_ref_pool(cfg), minimum_liquidity: REF_POOL_LIQUIDITY },
+            );
 
-        // Bootstrap sustained liveness for LORDS: four periodic live observations, 6h apart
+        // Bootstrap sustained liveness for LORDS: eight periodic live observations, 6h apart
         bootstrap_native_liveness(cfg, lords);
 
         cfg
@@ -390,12 +402,12 @@ pub mod seer_utils {
         set_ekubo_prices(cfg, yang, price);
     }
 
-    // Four periodic live observations, 6h (12 intervals) apart; leaves the asset's
+    // Eight periodic live observations, 6h (12 intervals) apart; leaves the asset's
     // live-market check sustained
     pub fn bootstrap_native_liveness(cfg: SeerTestConfig, asset: ContractAddress) {
         let native = IClassOracleDispatcher { contract_address: cfg.native };
         let mut i: u8 = 0;
-        while i != 4 {
+        while i != REQUIRED_LIVE_OBS {
             common::advance_intervals(12);
             let result = native.fetch(asset);
             assert(result.is_ok(), 'liveness bootstrap fetch');

@@ -308,7 +308,7 @@ pub enum ClampDirection {
 // The constraint that triggered a clamp and set its bound: the per-interval rate-of-change
 // cap, the corridor's edge (the ceiling on an Up clamp, the floor on a Down clamp — a
 // candidate inside the corridor is simply accepted), or the up-freeze (upward moves frozen
-// at the last stored price under `BoundUpFrozen`).
+// at the last stored price under `UpFrozen`).
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub enum ClampTrigger {
     RateOfChangeCap,
@@ -330,6 +330,15 @@ pub struct GuardParams {
     pub corridor_floor: Ray, // fractional corridor floor below the memory (static under dissent)
     pub minimum_memory_intervals: u64, // minimum intervals the trailing-average memory anchor covers
     pub max_tail_walk: u64 // tail-walk cap, in intervals
+}
+
+// Per-asset pinned reference market: the Ekubo pool the live-market check reads (which
+// must be distinct from every pool the oracle extension draws on) and the minimum
+// in-range liquidity it must show at each periodic observation to count as live
+#[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
+pub struct ReferencePool {
+    pub pool_key: ekubo::PoolKey,
+    pub minimum_liquidity: u128,
 }
 
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
@@ -368,7 +377,7 @@ pub mod ekubo {
 
     // Mirrors EkuboProtocol/starknet-contracts src/types/keys.cairo and pool_price.cairo
     // (field order matters for Serde ABI compatibility).
-    #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
+    #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store, Hash)]
     pub struct PoolKey {
         pub token0: ContractAddress,
         pub token1: ContractAddress,

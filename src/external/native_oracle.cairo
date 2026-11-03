@@ -1,14 +1,14 @@
-use opus::types::ReferencePoolState;
 use opus::types::ekubo::PoolKey;
+use opus::types::{ReferencePool, ReferencePoolState};
 use starknet::ContractAddress;
 
 #[starknet::interface]
 pub trait INativeOracle<TContractState> {
     // getters
-    fn get_reference_pool(self: @TContractState, asset: ContractAddress) -> PoolKey;
+    fn get_reference_pool(self: @TContractState, asset: ContractAddress) -> ReferencePool;
     fn get_reference_pool_state(self: @TContractState, asset: ContractAddress) -> ReferencePoolState;
     // setters
-    fn set_reference_pool(ref self: TContractState, asset: ContractAddress, pool: PoolKey);
+    fn set_reference_pool(ref self: TContractState, asset: ContractAddress, reference_pool: ReferencePool);
 }
 
 // Class adapter for Native yangs: assets priced by Ekubo alone (no off-chain feed), screened by
@@ -32,7 +32,7 @@ pub mod native_oracle {
     use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::types::ekubo::{PoolKey, PoolPrice};
-    use opus::types::{BoundDirective, ReferencePoolState};
+    use opus::types::{BoundDirective, ReferencePool, ReferencePoolState};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds};
     use starknet::storage::{
@@ -54,11 +54,13 @@ pub mod native_oracle {
     // and the independent reference pool spot — the Native counterpart of the Independent
     // adapter's epsilon, hardcoded by design
     pub const EPSILON: u128 = 5 * RAY_PERCENT;
+
     // K_b in the design doc: consecutive periodic live observations required before the
-    // live-market check counts as sustained (DownAccelerated)
-    pub const REQUIRED_LIVE_OBS: u8 = 4;
+    // live-market check counts as sustained
+    pub const REQUIRED_LIVE_OBS: u8 = 8;
+
     // Seconds between periodic liveness observations;
-    // REQUIRED_LIVE_OBS x OBS_PERIOD = 24h = half the guard's minimum memory (96 intervals = 2d)
+    // REQUIRED_LIVE_OBS x OBS_PERIOD = 48h of sustained liveness
     pub const OBS_PERIOD: u64 = 6 * 60 * 60;
 
     //
@@ -80,16 +82,14 @@ pub mod native_oracle {
         // components
         #[substorage(v0)]
         access_control: access_control_component::Storage,
-        // the standalone pessimistic Ekubo oracle, by one address: fetch_price pricing,
-        // the get_pair_price view, and the oracle-extension getter
+        // Ekubo oracle adapter
         ekubo_oracle: IOracleDispatcher,
         // Ekubo Core, for reference-pool liquidity and spot price reads
         core: IEkuboCoreDispatcher,
-        // the oracle extension's oracle token (EKUBO); constructor-fixed, NO setter —
-        // its quote pools are the venues, so it needs no reference-pool config
+        // The oracle token used by Ekubo, and which does not need a reference pool
         oracle_token: ContractAddress,
-        // Mapping of each asset to its reference pool key
-        reference_pool: Map<ContractAddress, PoolKey>,
+        // Mapping of each asset to its pinned reference market (pool key + minimum liquidity)
+        reference_pool: Map<ContractAddress, ReferencePool>,
         // Mapping of each asset to its reference pool state
         reference_pool_state: Map<ContractAddress, ReferencePoolState>,
     }
@@ -104,7 +104,7 @@ pub mod native_oracle {
         AccessControlEvent: access_control_component::Event,
         DegradedModeEntered: DegradedModeEntered,
         DegradedModeExited: DegradedModeExited,
-        ReferencePoolNoLiquidity: ReferencePoolNoLiquidity,
+        ReferencePoolLiquidityBelowMinimum: ReferencePoolLiquidityBelowMinimum,
         ReferencePoolUpdated: ReferencePoolUpdated,
         ReferencePriceDiverged: ReferencePriceDiverged,
     }
@@ -122,16 +122,19 @@ pub mod native_oracle {
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct ReferencePoolNoLiquidity {
+    pub struct ReferencePoolLiquidityBelowMinimum {
         #[key]
         pub asset: ContractAddress,
-        pub pool: PoolKey,
+        pub pool_key: PoolKey,
+        pub minimum_liquidity: u128,
+        pub liquidity: u128,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct ReferencePoolUpdated {
+        #[key]
         pub asset: ContractAddress,
-        pub pool: PoolKey,
+        pub reference_pool: ReferencePool,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -171,7 +174,7 @@ pub mod native_oracle {
 
     #[abi(embed_v0)]
     impl INativeOracleImpl of INativeOracle<ContractState> {
-        fn get_reference_pool(self: @ContractState, asset: ContractAddress) -> PoolKey {
+        fn get_reference_pool(self: @ContractState, asset: ContractAddress) -> ReferencePool {
             self.reference_pool.read(asset)
         }
 
@@ -179,12 +182,12 @@ pub mod native_oracle {
             self.reference_pool_state.read(asset)
         }
 
-        fn set_reference_pool(ref self: ContractState, asset: ContractAddress, pool: PoolKey) {
+        fn set_reference_pool(ref self: ContractState, asset: ContractAddress, reference_pool: ReferencePool) {
             self.access_control.assert_has_role(native_oracle_roles::SET_REFERENCE_POOL);
 
             // the oracle token needs no config: its quote pools are the venues
             assert(asset != self.oracle_token.read(), 'NAT: Oracle token');
-            assert(pool.token0 == asset || pool.token1 == asset, 'NAT: Pool missing asset');
+            assert(reference_pool.minimum_liquidity.is_non_zero(), 'NAT: Zero minimum liquidity');
 
             // Distinctness invariant: the reference pool must not be a pool the oracle
             // extension draws on
@@ -192,17 +195,25 @@ pub mod native_oracle {
                 contract_address: self.ekubo_oracle.read().contract_address,
             }
                 .get_oracle_extension();
-            assert(pool.extension != oracle_extension, 'NAT: Pool is oracle pool');
+            assert(reference_pool.pool_key.extension != oracle_extension, 'NAT: Pool is oracle pool');
 
             // Config-time existence probe: an unknown or mistyped PoolKey reads as zero
-            // liquidity and zero price on Ekubo Core
+            // liquidity and zero price on Ekubo Core, and the standing liquidity must
+            // already clear the configured minimum
             let core: IEkuboCoreDispatcher = self.core.read();
-            assert(core.get_pool_liquidity(pool).is_non_zero(), 'NAT: Zero pool liquidity');
-            assert(core.get_pool_price(pool).sqrt_ratio.is_non_zero(), 'NAT: Zero pool price');
+            let liquidity: u128 = core.get_pool_liquidity(reference_pool.pool_key);
+            assert(liquidity >= reference_pool.minimum_liquidity, 'NAT: Liquidity below minimum');
+            assert(core.get_pool_price(reference_pool.pool_key).sqrt_ratio.is_non_zero(), 'NAT: Zero pool price');
 
-            self.reference_pool.write(asset, pool);
+            self.reference_pool.write(asset, reference_pool);
 
-            self.emit(ReferencePoolUpdated { asset, pool });
+            // A swapped-in venue starts with no liveness attested: zeroing the state blocks
+            // a new pool from inheriting the previous pool's sustained-observation streak
+            self
+                .reference_pool_state
+                .write(asset, ReferencePoolState { consecutive_live_obs: 0, last_obs_ts: 0, was_degraded: false });
+
+            self.emit(ReferencePoolUpdated { asset, reference_pool });
         }
     }
 
@@ -217,19 +228,24 @@ pub mod native_oracle {
         }
 
         fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
+            // Only the Seer can call this function to update liveness. An unrestricted
+            // entry point would let anyone schedule the periodic observations around
+            // their own liquidity
+            self.access_control.assert_has_role(native_oracle_roles::FETCH);
+
             let ekubo_oracle: IOracleDispatcher = self.ekubo_oracle.read();
+
             // pricing: propagate the pessimistic oracle's error unchanged ('EKB: ...')
             let price: Wad = ekubo_oracle.fetch_price(asset)?;
 
             // The oracle token needs no reference pool and no market check: arbitrage across
-            // its quote pools (the pricing venues) is assumed, pricing is already the
-            // pessimistic min-of-medians over them, and the guard bounds every move
+            // its quote pools (the pricing venues) is assumed.
             if asset == self.oracle_token.read() {
                 return Result::Ok((price, BoundDirective::DownAccelerated));
             }
 
-            let pool: PoolKey = self.reference_pool.read(asset);
-            if pool.token0.is_zero() {
+            let ReferencePool { pool_key, minimum_liquidity } = self.reference_pool.read(asset);
+            if pool_key.token0.is_zero() {
                 // loop-safe: an unknown asset is the Seer's cue to skip, not a panic
                 return Result::Err('NAT: Unknown asset');
             }
@@ -237,14 +253,15 @@ pub mod native_oracle {
             // (1) live-market observation — rate-limited: at most one state write per
             // OBS_PERIOD; reading liquidity just-in-time at periodic updates makes
             // add-liquidity/observe/remove round trips cost the attacker the full period
-            // per observation
+            // per observation, and only liquidity clearing the configured minimum counts.
             let ekubo_core: IEkuboCoreDispatcher = self.core.read();
             let mut state: ReferencePoolState = self.reference_pool_state.read(asset);
             let now_ts: u64 = get_block_timestamp();
             if now_ts >= state.last_obs_ts + OBS_PERIOD {
-                let live: bool = ekubo_core.get_pool_liquidity(pool).is_non_zero();
+                let liquidity: u128 = ekubo_core.get_pool_liquidity(pool_key);
+                let live: bool = liquidity >= minimum_liquidity;
                 if !live {
-                    self.emit(ReferencePoolNoLiquidity { asset, pool });
+                    self.emit(ReferencePoolLiquidityBelowMinimum { asset, pool_key, minimum_liquidity, liquidity });
                 }
                 state
                     .consecutive_live_obs =
@@ -260,14 +277,14 @@ pub mod native_oracle {
             // (2) agreement — compared fresh every call; a single divergence degrades
             // immediately (unlike liveness, which requires REQUIRED_LIVE_OBS consecutive
             // live observations to confirm)
-            let reference_price: Wad = self.reference_pool_spot_wad(ekubo_core, pool, asset);
+            let reference_price: Wad = self.reference_pool_spot_wad(ekubo_core, pool_key, asset);
             if reference_price.is_zero() {
                 return Result::Err('NAT: Invalid reference price');
             }
-            let counterpart: ContractAddress = if pool.token0 == asset {
-                pool.token1
+            let counterpart: ContractAddress = if pool_key.token0 == asset {
+                pool_key.token1
             } else {
-                pool.token0
+                pool_key.token0
             };
             let extension_price: Wad = IEkuboReferencePoolDispatcher { contract_address: ekubo_oracle.contract_address }
                 .get_pair_price(asset, counterpart, SPOT_TWAP_DURATION);

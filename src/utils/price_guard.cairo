@@ -119,6 +119,7 @@ pub mod price_guard_component {
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct GuardParamsUpdated {
+        #[key]
         pub class: YangOracleClass,
         pub params: GuardParams,
     }

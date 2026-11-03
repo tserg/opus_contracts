@@ -289,18 +289,19 @@ pub mod native_utils {
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::native_oracle::native_oracle::OBS_PERIOD;
     use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
+    use opus::external::roles::native_oracle_roles;
     use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
     use opus::mock::mock_ekubo_core::{IMockEkuboCoreDispatcher, IMockEkuboCoreDispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
-    use opus::types::BoundDirective;
     use opus::types::ekubo::PoolKey;
+    use opus::types::{BoundDirective, ReferencePool};
     use snforge_std::{
         CheatSpan, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare,
         start_cheat_block_timestamp_global,
     };
-    use starknet::{ContractAddress, get_block_timestamp};
+    use starknet::{ContractAddress, get_block_timestamp, get_contract_address};
     use wadray::{WAD_ONE, Wad};
 
     #[derive(Copy, Drop)]
@@ -360,6 +361,9 @@ pub mod native_utils {
         let native_class = *declare("native_oracle").unwrap().contract_class();
         let (native, _) = native_class.deploy(@calldata).expect('native deploy failed');
 
+        // fetch is role-gated: the tests drive it directly as the Seer would
+        common::grant_role_for_address(native, native_oracle_roles::FETCH, get_contract_address());
+
         NativeTestConfig {
             native,
             mock_core,
@@ -380,9 +384,10 @@ pub mod native_utils {
         PoolKey { token0: cfg.eth, token1: cfg.ref_quote, fee: 0, tick_spacing: TICK_SPACING, extension: REF_EXTENSION }
     }
 
-    pub fn set_reference_pool(cfg: NativeTestConfig, asset: ContractAddress, pool: PoolKey) {
+    pub fn set_reference_pool(cfg: NativeTestConfig, asset: ContractAddress, pool: PoolKey, minimum_liquidity: u128) {
         cheat_caller_address(cfg.native, NAT_ADMIN, CheatSpan::TargetCalls(1));
-        INativeOracleDispatcher { contract_address: cfg.native }.set_reference_pool(asset, pool);
+        INativeOracleDispatcher { contract_address: cfg.native }
+            .set_reference_pool(asset, ReferencePool { pool_key: pool, minimum_liquidity });
     }
 
     // Configures ETH end-to-end: reference pool (live, spot exactly 1 wad via sqrt_ratio =
@@ -392,7 +397,7 @@ pub mod native_utils {
         let pool: PoolKey = eth_ref_pool(cfg);
         cfg.mock_core.set_pool_liquidity(pool, REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
-        set_reference_pool(cfg, cfg.eth, pool);
+        set_reference_pool(cfg, cfg.eth, pool, REF_POOL_LIQUIDITY);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ETH_PRICE.into());
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, REF_PRICE.into(),

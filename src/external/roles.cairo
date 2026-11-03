@@ -17,6 +17,7 @@ pub mod independent_oracle_roles {
 
 pub mod native_oracle_roles {
     pub const SET_REFERENCE_POOL: u128 = 1;
+    pub const FETCH: u128 = 2;
 
     pub const ADMIN: u128 = SET_REFERENCE_POOL;
 }
