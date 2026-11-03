@@ -195,6 +195,39 @@ mod test_independent_oracle {
             );
     }
 
+    // Valid Pragma with dead Ekubo legs (the listing invariant — every Independent yang
+    // has an extension pool — violated): the price is Pragma's pessimistic min, never
+    // exempt from the guard, and the dead leg is reported
+    #[test]
+    fn test_fetch_valid_pragma_dead_ekubo_legs() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+
+        let pragma_price: Wad = (2000 * WAD_ONE).into();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp());
+        // ekubo legs left unset: the extension mock returns zero for the pair
+
+        let mut spy = spy_events();
+
+        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        assert_eq!(price, pragma_price, "wrong price");
+        assert(directive == BoundDirective::Standard, 'wrong directive');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::EkuboOracleErrored(
+                            independent_contract::EkuboOracleErrored {
+                                asset: cfg.eth, error: 'EKB: Invalid price update',
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
     // NSTR regression, now also the freeze proof: a sub-floor (too few sources) reading with
     // the pool nudged within epsilon of it must NEVER produce an agreement exemption — the
     // invalid reading is no verification baseline, so the upside freezes outright

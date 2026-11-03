@@ -3,6 +3,7 @@ mod test_seer {
     use core::num::traits::Zero;
     use opus::core::roles::seer_roles;
     use opus::core::seer::seer as seer_contract;
+    use opus::core::shrine::shrine::TIME_INTERVAL as SHRINE_INTERVAL;
     use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20DispatcherTrait, IMintableDispatcher, IMintableDispatcherTrait};
@@ -19,7 +20,7 @@ mod test_seer {
     use opus::tests::seer::utils::seer_utils::SeerTestConfig;
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::pragma::PragmaPricesResponse;
-    use opus::types::{BoundDirective, PriceType, YangOracleClass};
+    use opus::types::{BoundDirective, PriceType, YangOracleClass, YangSuspensionStatus};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
@@ -448,6 +449,43 @@ mod test_seer {
         spy.assert_not_emitted(@array![price_update_missed_event(cfg, cfg.wbtc)]);
     }
 
+    // A permanently suspended yang is skipped entirely — neither PriceUpdate nor
+    // PriceUpdateMissed, and its stored price is untouched — while the others keep updating
+    #[test]
+    fn test_permanently_suspended_yang_skipped() {
+        let cfg = setup_synced();
+
+        cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.shrine.suspend_yang(cfg.wbtc);
+
+        // the suspension turns permanent after SUSPENSION_GRACE_PERIOD
+        start_cheat_block_timestamp_global(
+            get_block_timestamp() + opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD + 1,
+        );
+        assert(cfg.shrine.get_yang_suspension_status(cfg.wbtc) == YangSuspensionStatus::Permanent, 'wrong status');
+
+        let eth_price: Wad = seer_utils::ETH_INIT_PRICE.into();
+        seer_utils::refresh_independent(cfg, cfg.eth, eth_price);
+        let mut spy = spy_events();
+        update_prices(cfg);
+
+        spy
+            .assert_emitted(
+                @array![
+                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price, eth_price, BoundDirective::Exempt),
+                ],
+            );
+        spy.assert_not_emitted(@array![price_update_missed_event(cfg, cfg.wbtc)]);
+
+        // no shrine slot is written for the suspended yang this interval (price reads are
+        // zeroed for Permanent yangs, so the exact slot is the observable)
+        let interval_now: u64 = get_block_timestamp() / SHRINE_INTERVAL;
+        let (slot_price, _) = cfg.shrine.get_yang_price(cfg.wbtc, interval_now);
+        assert(slot_price.is_zero(), 'suspended yang advanced');
+        let (eth_slot, _) = cfg.shrine.get_yang_price(cfg.eth, interval_now);
+        assert(eth_slot == eth_price, 'active yang not advanced');
+    }
+
 
     //
     // Task / frequency behavior
@@ -487,6 +525,30 @@ mod test_seer {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
         cfg.seer.update_prices();
+    }
+
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_set_class_adapter_unauthorized() {
+        let cfg = seer_utils::deploy_full();
+        cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        cfg.seer.set_class_adapter(YangOracleClass::Independent, cfg.independent);
+    }
+
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_set_yang_oracle_class_unauthorized() {
+        let cfg = seer_utils::deploy_full();
+        cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_oracle_class(cfg.eth, YangOracleClass::None);
+    }
+
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_set_yang_price_type_unauthorized() {
+        let cfg = seer_utils::deploy_full();
+        cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_price_type(cfg.eth, PriceType::Direct);
     }
 
     #[test]

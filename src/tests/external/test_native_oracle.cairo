@@ -77,6 +77,19 @@ mod test_native_oracle {
         native_utils::set_reference_pool(cfg, cfg.oracle_token, pool, native_utils::REF_POOL_LIQUIDITY);
     }
 
+    // The pinned pool must contain the asset as one of its tokens
+    #[test]
+    #[should_panic(expected: 'NAT: Pool missing asset')]
+    fn test_set_reference_pool_missing_asset_fail() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+
+        // a well-formed pool of the counterpart token against an unrelated token
+        let pool: PoolKey = PoolKey {
+            token0: cfg.ref_quote, token1: cfg.oracle_token, ..native_utils::eth_ref_pool(cfg),
+        };
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+    }
+
     // Config-time existence probe: a pool with no liquidity on Ekubo Core is rejected
     #[test]
     #[should_panic(expected: 'NAT: Liquidity below minimum')]
@@ -157,7 +170,10 @@ mod test_native_oracle {
                         cfg.native,
                         native_contract::Event::ReferencePoolLiquidityBelowMinimum(
                             native_contract::ReferencePoolLiquidityBelowMinimum {
-                                asset: cfg.eth, pool, minimum_liquidity: native_utils::REF_POOL_LIQUIDITY, liquidity: 0,
+                                asset: cfg.eth,
+                                pool_key: pool,
+                                minimum_liquidity: native_utils::REF_POOL_LIQUIDITY,
+                                liquidity: 0,
                             },
                         ),
                     ),
@@ -399,6 +415,24 @@ mod test_native_oracle {
         assert(state.last_obs_ts == 0, 'wrong obs ts');
     }
 
+    // A reference pool drained (or uninitialized) after pinning: a zero sqrt_ratio read
+    // makes the fetch a missed update, not a panic
+    #[test]
+    fn test_fetch_zero_reference_price_err() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let class = IClassOracleDispatcher { contract_address: cfg.native };
+        let pool: PoolKey = native_utils::setup_eth(cfg);
+
+        let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
+        assert(directive == BoundDirective::DownAccelerated, 'setup not sustained');
+
+        cfg.mock_core.set_pool_price(pool, Zero::zero());
+
+        let result = class.fetch(cfg.eth);
+        assert(result.is_err(), 'fetch should fail');
+        assert(result.unwrap_err() == 'NAT: Invalid reference price', 'wrong err');
+    }
+
     //
     // Tests - pricing error propagation
     //
@@ -480,7 +514,7 @@ mod test_native_oracle {
                         native_contract::Event::ReferencePoolLiquidityBelowMinimum(
                             native_contract::ReferencePoolLiquidityBelowMinimum {
                                 asset: cfg.eth,
-                                pool,
+                                pool_key: pool,
                                 minimum_liquidity: native_utils::REF_POOL_LIQUIDITY,
                                 liquidity: native_utils::REF_POOL_LIQUIDITY - 1,
                             },
