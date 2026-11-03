@@ -63,6 +63,7 @@ pub mod ekubo {
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct InvalidPriceUpdate {
+        #[key]
         pub yang: ContractAddress,
         pub spot_quotes: Span<Wad>,
         pub long_quotes: Span<Wad>,
