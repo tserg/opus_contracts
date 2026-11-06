@@ -117,3 +117,11 @@ fn test_reference_pool_state_packing() {
     let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
     assert_eq!(state, unpacked, "ref pool state packing failed #3");
 }
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261105)]
+fn test_reference_pool_state_packing_round_trip(consecutive_live_obs: u8, last_obs_ts: u64, was_degraded: u8) {
+    let state = ReferencePoolState { consecutive_live_obs, last_obs_ts, was_degraded: was_degraded % 2 == 1 };
+    let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
+    assert_eq!(state, unpacked, "ref pool state round trip failed");
+}

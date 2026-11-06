@@ -20,8 +20,9 @@ mod test_seer {
     use opus::tests::seer::utils::seer_utils::SeerTestConfig;
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::pragma::PragmaPricesResponse;
-    use opus::types::{BoundDirective, PriceType, YangOracleClass, YangSuspensionStatus};
+    use opus::types::{BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangOracleClass, YangSuspensionStatus};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
+    use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
         start_cheat_caller_address, stop_cheat_caller_address,
@@ -52,6 +53,19 @@ mod test_seer {
     fn current_price(cfg: SeerTestConfig, yang: ContractAddress) -> Wad {
         let (price, _, _) = cfg.shrine.get_current_yang_price(yang);
         price
+    }
+
+    // Stores `price` for `yang` in each of the next `intervals` intervals, so the guard's
+    // memory is a true trailing average rather than the bookmark
+    fn seed_flat_history(cfg: SeerTestConfig, yang: ContractAddress, price: Wad, intervals: u64) {
+        start_cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN);
+        let mut seeded: u64 = 0;
+        while seeded != intervals {
+            common::advance_intervals(1);
+            cfg.shrine.advance(yang, price);
+            seeded += 1;
+        }
+        stop_cheat_caller_address(cfg.shrine.contract_address);
     }
 
     fn price_update_event(
@@ -93,15 +107,180 @@ mod test_seer {
 
         let expected_cap: wadray::Ray = (25 * RAY_PERCENT).into();
         assert(
-            cfg.seer.get_guard_params(YangOracleClass::Independent).up_rate_of_change_cap == expected_cap,
+            cfg.guard.get_guard_params(YangOracleClass::Independent).up_speed_limit == expected_cap,
             'wrong independent guard',
         );
         let expected_cap: wadray::Ray = (50 * RAY_PERCENT).into();
         assert(
-            cfg.seer.get_guard_params(YangOracleClass::Native).up_rate_of_change_cap == expected_cap,
-            'wrong native guard',
+            cfg.guard.get_guard_params(YangOracleClass::Native).up_speed_limit == expected_cap, 'wrong native guard',
         );
         assert(cfg.seer.get_update_frequency() == seer_utils::UPDATE_FREQUENCY, 'wrong frequency');
+    }
+
+    #[test]
+    #[should_panic(expected: 'SEER: Invalid class')]
+    fn test_get_class_adapter_invalid_class() {
+        let cfg = seer_utils::deploy_full();
+        cfg.seer.get_class_adapter(YangOracleClass::None);
+    }
+
+    #[test]
+    fn test_set_class_adapter() {
+        let cfg = seer_utils::deploy_full();
+        let mut spy = spy_events();
+
+        // any non-zero address is accepted as the new adapter
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_class_adapter(YangOracleClass::Native, common::NON_ZERO_ADDR);
+
+        assert(cfg.seer.get_class_adapter(YangOracleClass::Native) == common::NON_ZERO_ADDR, 'adapter not set');
+        assert(cfg.seer.get_class_adapter(YangOracleClass::Independent) == cfg.independent, 'wrong slot written');
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::ClassAdapterSet(
+                            seer_contract::ClassAdapterSet {
+                                class: YangOracleClass::Native, adapter: common::NON_ZERO_ADDR,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    #[test]
+    fn test_set_yang_oracle_class() {
+        let cfg = seer_utils::deploy_full();
+        let mut spy = spy_events();
+
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_oracle_class(cfg.eth, YangOracleClass::Native);
+
+        assert(cfg.seer.get_yang_oracle_class(cfg.eth) == YangOracleClass::Native, 'class not set');
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::YangOracleClassSet(
+                            seer_contract::YangOracleClassSet { yang: cfg.eth, class: YangOracleClass::Native },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    #[test]
+    fn test_set_guard_params() {
+        let cfg = seer_utils::deploy_full();
+        let mut spy = spy_events();
+
+        let params = GuardParams {
+            depth_band_ceiling: (50 * RAY_PERCENT).into(),
+            minimum_depth_band_intervals: 48,
+            ..seer_utils::std_native_guard(),
+        };
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.guard.set_guard_params(YangOracleClass::Native, params);
+
+        assert(cfg.guard.get_guard_params(YangOracleClass::Native) == params, 'native params not set');
+        assert(
+            cfg.guard.get_guard_params(YangOracleClass::Independent) == seer_utils::std_independent_guard(),
+            'wrong class written',
+        );
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::PriceGuardEvent(
+                            price_guard_component::Event::GuardParamsUpdated(
+                                price_guard_component::GuardParamsUpdated { class: YangOracleClass::Native, params },
+                            ),
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    //
+    // Yang price type
+    //
+
+    #[test]
+    fn test_set_yang_price_type() {
+        let cfg = seer_utils::deploy_full();
+        let (vaults, _) = sentinel_utils::add_vaults_to_sentinel(
+            cfg.shrine, cfg.sentinel, cfg.classes.gate.expect('gate class'), Option::None, cfg.eth, cfg.wbtc,
+        );
+        let eth_vault: ContractAddress = *vaults.at(0);
+        assert(cfg.seer.get_yang_price_type(eth_vault) == PriceType::Direct, 'default should be direct');
+
+        let mut spy = spy_events();
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_price_type(eth_vault, PriceType::Vault);
+        assert(cfg.seer.get_yang_price_type(eth_vault) == PriceType::Vault, 'not toggled to vault');
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_price_type(eth_vault, PriceType::Direct);
+        assert(cfg.seer.get_yang_price_type(eth_vault) == PriceType::Direct, 'not toggled back to direct');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::YangPriceTypeUpdated(
+                            seer_contract::YangPriceTypeUpdated { yang: eth_vault, price_type: PriceType::Vault },
+                        ),
+                    ),
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::YangPriceTypeUpdated(
+                            seer_contract::YangPriceTypeUpdated { yang: eth_vault, price_type: PriceType::Direct },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    #[test]
+    #[should_panic(expected: 'SEER: Not wad scale')]
+    fn test_set_yang_price_type_not_wad_scale_fail() {
+        let cfg = seer_utils::deploy_full();
+
+        // WBTC has 8 decimals
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_price_type(cfg.wbtc, PriceType::Vault);
+    }
+
+    #[test]
+    #[should_panic(expected: 'SEER: Zero conversion rate')]
+    fn test_set_yang_price_type_zero_conversion_rate_fail() {
+        let cfg = seer_utils::deploy_full();
+        let vault: ContractAddress = common::deploy_vault(
+            'Vault', 'VLT', 18, WAD_ONE.into(), common::ADMIN, cfg.eth, Option::None,
+        );
+        IMockERC4626Dispatcher { contract_address: vault }.set_convert_to_assets_per_wad_scale(0);
+
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_price_type(vault, PriceType::Vault);
+    }
+
+    #[test]
+    #[should_panic(expected: 'SEER: Too many decimals')]
+    fn test_set_yang_price_type_too_many_decimals_fail() {
+        let cfg = seer_utils::deploy_full();
+        let asset: ContractAddress = common::deploy_token(
+            'Asset', 'AST', 19, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        let vault: ContractAddress = common::deploy_vault(
+            'Vault', 'VLT', 18, WAD_ONE.into(), common::ADMIN, asset, Option::None,
+        );
+
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_price_type(vault, PriceType::Vault);
     }
 
     //
@@ -196,7 +375,7 @@ mod test_seer {
 
         let expected_eth: Wad = eth_last + wadray::rmul_rw((25 * RAY_PERCENT).into(), eth_last);
         // the native history is shorter than the native memory window, so the memory is
-        // the bookmark (the last stored price) and the 1.38x corridor ceiling binds under
+        // the bookmark (the last stored price) and the 1.38x depth band ceiling binds under
         // the 50% rate-of-change step
         let expected_lords: Wad = lords_last + wadray::rmul_rw((38 * RAY_PERCENT).into(), lords_last);
         assert(current_price(cfg, cfg.eth) == expected_eth, 'wrong independent clamp');
@@ -228,7 +407,7 @@ mod test_seer {
         let eth_candidate: Wad = (eth_last.into() * 10_u128).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, eth_candidate, get_block_timestamp());
         update_prices(cfg);
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (1, 0), 'wrong counts after clamp');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(1), 'wrong counts after clamp');
 
         // agreement at 10x: stored uncapped and counters reset
         common::advance_intervals(1);
@@ -236,7 +415,7 @@ mod test_seer {
         update_prices(cfg);
 
         assert(current_price(cfg, cfg.eth) == eth_candidate, 'exempt price was capped');
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (0, 0), 'clamp counters not reset');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::None, 'clamp counters not reset');
     }
 
     //
@@ -273,6 +452,10 @@ mod test_seer {
                 @array![
                     price_update_missed_event(cfg, cfg.wbtc),
                     price_update_event(cfg, cfg.independent, cfg.eth, eth_price, eth_price, BoundDirective::Exempt),
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::UpdatePricesDone(seer_contract::UpdatePricesDone {}),
+                    ),
                 ],
             );
     }
@@ -294,7 +477,7 @@ mod test_seer {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, dissent_price, get_block_timestamp());
         update_prices(cfg);
         assert(current_price(cfg, cfg.eth) == eth_stored, 'guarded repeat moved price');
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (0, 0), 'repeat should not clamp');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::None, 'repeat should not clamp');
 
         // exempt repeat: agreeing sources at a new price re-advance in the same interval
         let flip_price: Wad = (2500 * WAD_ONE).into();
@@ -556,7 +739,7 @@ mod test_seer {
     fn test_set_guard_params_unauthorized() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        cfg.seer.set_guard_params(YangOracleClass::Native, seer_utils::std_native_guard());
+        cfg.guard.set_guard_params(YangOracleClass::Native, seer_utils::std_native_guard());
     }
 
     #[test]
@@ -599,22 +782,15 @@ mod test_seer {
         let market: Wad = seer_utils::ETH_INIT_PRICE.into();
         let doubled: Wad = market * (2 * WAD_ONE).into();
 
-        // a full memory window of flat history, so the corridor (not the bookmark) anchors
+        // a full memory window of flat history, so the depth band (not the bookmark) anchors
         // the bound — the property that must survive the redeploy
-        start_cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN);
-        let mut seeded: u64 = 0;
-        while seeded != 96 {
-            common::advance_intervals(1);
-            cfg.shrine.advance(cfg.eth, market);
-            seeded += 1;
-        }
-        stop_cheat_caller_address(cfg.shrine.contract_address);
+        seed_flat_history(cfg, cfg.eth, market, 96);
 
         // two clamps on the original deployment: streak (2, 0), stored at 1.25x then the
-        // corridor-raised second step
+        // depth-band-raised second step
         drive_standard_clamp(cfg, cfg.eth, doubled);
         drive_standard_clamp(cfg, cfg.eth, doubled);
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (2, 0), 'setup clamps');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(2), 'setup clamps');
 
         // redeploy the Seer against the same Shrine/Sentinel/adapters
         let seer2 = seer_utils::deploy_seer(
@@ -630,6 +806,7 @@ mod test_seer {
         let last: Wad = current_price(cfg, cfg.eth);
         let mut cfg2 = cfg;
         cfg2.seer = seer2;
+        cfg2.guard = IPriceGuardDispatcher { contract_address: seer2.contract_address };
 
         // re-apply the per-yang configuration a real redeploy performs (§11): classes and
         // price types live in the Seer's own storage and do not carry over
@@ -644,9 +821,9 @@ mod test_seer {
         update_prices(cfg2);
 
         // fresh clamp counters on the redeployment...
-        assert(seer2.get_consecutive_clamps(cfg.eth) == (1, 0), 'clamps not reset by redeploy');
+        assert(cfg2.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(1), 'clamps not reset by redeploy');
         // ...but the bound still anchors to the pre-redeploy Shrine memory: the ceiling
-        // keeps the stored price at the corridor edge — a lost memory (bookmark fallback)
+        // keeps the stored price at the depth band edge — a lost memory (bookmark fallback)
         // would instead admit the full 25% rate-of-change step above `last`
         let stored: Wad = current_price(cfg, cfg.eth);
         let tolerance: Wad = wadray::rmul_rw((2 * RAY_PERCENT).into(), last);
@@ -660,7 +837,7 @@ mod test_seer {
         let market: Wad = seer_utils::ETH_INIT_PRICE.into();
         let doubled: Wad = market * (2 * WAD_ONE).into();
         drive_standard_clamp(cfg, cfg.eth, doubled);
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (1, 0), 'setup clamp');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(1), 'setup clamp');
         let last: Wad = current_price(cfg, cfg.eth);
 
         // a second Independent stack with fresh mocks, swapped in as the class adapter
@@ -698,9 +875,9 @@ mod test_seer {
         common::advance_intervals(1);
         update_prices(cfg);
 
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (2, 0), 'clamp streak not continuous');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(2), 'clamp streak not continuous');
 
-        // the second consecutive up-clamp is corridor-bound: the ceiling over the true
+        // the second consecutive up-clamp is depth-band-bound: the ceiling over the true
         // Shrine memory (~entry price, lagging the first clamp's 1.25x step) sits below
         // the 1.25x rate step. A swap that lost the memory would fall back to the
         // bookmark (= last) and admit the full rate step — a strictly higher price
@@ -711,7 +888,7 @@ mod test_seer {
     }
 
     //
-    // Raw scaling parity: the ClampApplied raw is the post-scaling candidate (§2.3, §12)
+    // Raw scaling parity: the CandidateBounded candidate is the post-scaling candidate (§2.3, §12)
     //
 
     #[test]
@@ -796,7 +973,7 @@ mod test_seer {
     //
     // Derived cadence (Vesu lesson): a wrapper and its underlying guard only their own
     // final prices — diverging trajectories in the same update never cross-trigger each
-    // other's corridors (§12)
+    // other's depth bands (§12)
     //
 
     #[test]
@@ -821,8 +998,8 @@ mod test_seer {
         seer_utils::set_ekubo_prices(cfg, cfg.eth, doubled - wadray::rmul_rw((50 * RAY_PERCENT).into(), doubled));
         common::advance_intervals(1);
         update_prices(cfg);
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (1, 0), 'underlying clamp');
-        assert(cfg.seer.get_consecutive_clamps(eth_vault) == (1, 0), 'wrapper clamp');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(1), 'underlying clamp');
+        assert(cfg.guard.get_consecutive_clamps(eth_vault) == ConsecutiveClamps::Up(1), 'wrapper clamp');
 
         let underlying_step: Wad = current_price(cfg, cfg.eth);
         let wrapper_step: Wad = current_price(cfg, eth_vault);
@@ -838,14 +1015,42 @@ mod test_seer {
         common::advance_intervals(1);
         update_prices(cfg);
 
-        assert(cfg.seer.get_consecutive_clamps(cfg.eth) == (2, 0), 'underlying streak');
+        assert(cfg.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(2), 'underlying streak');
         let expected_underlying: Wad = underlying_step + wadray::rmul_rw((25 * RAY_PERCENT).into(), underlying_step);
         assert(current_price(cfg, cfg.eth) == expected_underlying, 'underlying cross-triggered');
 
         // the wrapper's Standard down-clamp resets its streak (the exponent resets under
         // dissent, §4.3) while the underlying's up-streak continues: independent machines
-        assert(cfg.seer.get_consecutive_clamps(eth_vault) == (0, 0), 'wrapper down clamp');
+        assert(cfg.guard.get_consecutive_clamps(eth_vault) == ConsecutiveClamps::Down(1), 'wrapper down clamp');
         let expected_wrapper: Wad = wrapper_step - wadray::rmul_rw((25 * RAY_PERCENT).into(), wrapper_step);
         assert(current_price(cfg, eth_vault) == expected_wrapper, 'wrapper cross-triggered');
+    }
+
+    // Depeg exploit regression: an agreed crash is stored uncapped (Exempt), leaving the
+    // price far below the two-day memory. The next update, with the Ekubo leg lagging beyond
+    // epsilon (Standard), must not pull the price back up to the stale depth band floor, which
+    // would value the collateral at ~2x the market both sources report
+    #[test]
+    fn test_agreed_crash_not_reinflated_by_dissent() {
+        let cfg = setup_synced();
+        seed_flat_history(cfg, cfg.eth, seer_utils::ETH_INIT_PRICE.into(), 96);
+
+        let crashed: Wad = (seer_utils::ETH_INIT_PRICE / 10).into();
+        common::advance_intervals(1);
+        seer_utils::refresh_independent(cfg, cfg.eth, crashed);
+        update_prices(cfg);
+        assert(current_price(cfg, cfg.eth) == crashed, 'agreed crash not stored');
+
+        common::advance_intervals(1);
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, crashed, get_block_timestamp());
+        seer_utils::set_ekubo_prices(cfg, cfg.eth, crashed + wadray::rmul_rw((10 * RAY_PERCENT).into(), crashed));
+        let mut spy = spy_events();
+        update_prices(cfg);
+
+        assert(current_price(cfg, cfg.eth) == crashed, 'dissent re-inflated the price');
+        spy
+            .assert_emitted(
+                @array![price_update_event(cfg, cfg.independent, cfg.eth, crashed, crashed, BoundDirective::Standard)],
+            );
     }
 }

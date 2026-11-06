@@ -9,6 +9,7 @@ mod test_native_oracle {
     use opus::external::roles::native_oracle_roles;
     use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
     use opus::mock::mock_ekubo_core::IMockEkuboCoreDispatcherTrait;
+    use opus::tests::common;
     use opus::tests::external::utils::native_utils::NativeTestConfig;
     use opus::tests::external::utils::{ekubo_utils, native_utils};
     use opus::types::ekubo::PoolKey;
@@ -35,14 +36,37 @@ mod test_native_oracle {
 
         assert(class.get_name() == 'Native', 'wrong name');
 
+        let mut spy = spy_events();
         let pool: PoolKey = native_utils::setup_eth(cfg);
-        assert(
-            native
-                .get_reference_pool(
-                    cfg.eth,
-                ) == ReferencePool { pool_key: pool, minimum_liquidity: native_utils::REF_POOL_LIQUIDITY },
-            'wrong reference pool',
-        );
+        let reference_pool = ReferencePool { pool_key: pool, minimum_liquidity: native_utils::REF_POOL_LIQUIDITY };
+        assert(native.get_reference_pool(cfg.eth) == reference_pool, 'wrong reference pool');
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.native,
+                        native_contract::Event::ReferencePoolUpdated(
+                            native_contract::ReferencePoolUpdated { asset: cfg.eth, reference_pool },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_set_reference_pool_unauthorized() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+
+        let pool: PoolKey = native_utils::eth_ref_pool(cfg);
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+
+        cheat_caller_address(cfg.native, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        INativeOracleDispatcher { contract_address: cfg.native }
+            .set_reference_pool(
+                cfg.eth, ReferencePool { pool_key: pool, minimum_liquidity: native_utils::REF_POOL_LIQUIDITY },
+            );
     }
 
     // Distinctness invariant: the reference pool must not be drawn on by the oracle extension
@@ -559,5 +583,53 @@ mod test_native_oracle {
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'no re-arm after bootstrap');
+    }
+
+    // Re-pinning an asset that is already degraded zeroes its liveness counters but keeps its
+    // degraded flag (the flag tracks the asset, not the pool): no second DegradedModeEntered
+    // without an Exited in between, and the exit fires once the new pool is sustained
+    #[test]
+    fn test_repin_degraded_asset_keeps_degraded_stream() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let class = IClassOracleDispatcher { contract_address: cfg.native };
+        let pool_a: PoolKey = native_utils::setup_eth(cfg);
+
+        // a fresh listing degrades on its first fetch
+        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        assert(directive == BoundDirective::UpFrozen, 'setup should degrade');
+
+        let pool_b: PoolKey = PoolKey { tick_spacing: native_utils::TICK_SPACING + 1, ..pool_a };
+        cfg.mock_core.set_pool_liquidity(pool_b, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool_b, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool_b, native_utils::REF_POOL_LIQUIDITY);
+
+        let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
+        let expected_state = ReferencePoolState { consecutive_live_obs: 0, last_obs_ts: 0, was_degraded: true };
+        assert(state == expected_state, 'wrong re-pinned state');
+
+        let entered = (
+            cfg.native,
+            native_contract::Event::DegradedModeEntered(native_contract::DegradedModeEntered { asset: cfg.eth }),
+        );
+        let mut spy = spy_events();
+
+        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        assert(directive == BoundDirective::UpFrozen, 'should stay degraded');
+        spy.assert_not_emitted(@array![entered]);
+
+        let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
+        assert(directive == BoundDirective::DownAccelerated, 'no exit after bootstrap');
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.native,
+                        native_contract::Event::DegradedModeExited(
+                            native_contract::DegradedModeExited { asset: cfg.eth },
+                        ),
+                    ),
+                ],
+            );
     }
 }

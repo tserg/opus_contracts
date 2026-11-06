@@ -283,10 +283,10 @@ pub enum YangOracleClass {
 
 // The adapter's verdict on a candidate price, named for how it changes the guard's bounds:
 // - `Exempt`: corroborated — the guard is bypassed (uncapped accept; clamp counters reset).
-// - `Standard`: the configured rate-of-change caps and corridor, unmodified
+// - `Standard`: the configured speed band and depth band, unmodified
 //   (uncorroborated or dissenting sources).
 // - `DownAccelerated`: as `Standard`, but consecutive down-clamps accelerate the downside —
-//   the down step and the corridor floor double per clamp (saturating at 100%) — the fast
+//   the down step and the depth band's floor double per clamp (saturating at 100%) — the fast
 //   lane for source-confirmed collapses.
 // - `UpFrozen`: as `Standard`, but the upper bound is frozen at the last stored price —
 //   an unverified candidate (degraded venue, or a failed or impossible sanity check)
@@ -299,21 +299,32 @@ pub enum BoundDirective {
     UpFrozen,
 }
 
-#[derive(Copy, Drop, Debug, PartialEq, Serde)]
-pub enum ClampDirection {
-    Up,
-    Down,
+// The guard's per-yang clamp streak: the kind of the latest clamp and how many consecutive
+// clamps of that kind it has made (holds included); an accepted candidate or a clamp of
+// another kind ends the streak. Only the `DownAccelerated` count feeds the acceleration
+// multiplier — `Down` counts walking-pace falls (`Standard`, `UpFrozen`), so a disputed fall
+// never arms the acceleration and resets it.
+#[derive(Copy, Default, Drop, Debug, PartialEq, Serde, starknet::Store)]
+pub enum ConsecutiveClamps {
+    #[default]
+    None,
+    Up: u32,
+    Down: u32,
+    DownAccelerated: u32,
 }
 
-// The constraint that triggered a clamp and set its bound: the per-interval rate-of-change
-// cap, the corridor's edge (the ceiling on an Up clamp, the floor on a Down clamp — a
-// candidate inside the corridor is simply accepted), or the up-freeze (upward moves frozen
-// at the last stored price under `UpFrozen`).
+// The value stored in place of a bounded candidate: the speed band's edge (the per-interval
+// rate-of-change cap around the last stored price), the depth band's edge (the ceiling on an
+// Up bound, the floor on a Down bound, around the trailing-average memory — a candidate inside
+// the depth band is simply accepted), or the last stored price — under `UpFrozen`, which
+// freezes upward moves, or when the depth band's edge already lies beyond it, since the bounds
+// always contain the last stored price and so hold a move rather than reversing it. An edge
+// exactly at the last stored price reports the edge.
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
-pub enum ClampTrigger {
-    RateOfChangeCap,
-    CorridorEdge,
-    UpFreeze,
+pub enum Bound {
+    SpeedBandEdge,
+    DepthBandEdge,
+    LastPrice,
 }
 
 // PER-CLASS configuration: one GuardParams set for all Independent yangs, one for all Native
@@ -324,12 +335,12 @@ pub enum ClampTrigger {
 // address-matched, not flagged.
 #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
 pub struct GuardParams {
-    pub up_rate_of_change_cap: Ray, // per-interval upward rate-of-change cap
-    pub down_rate_of_change_cap: Ray, // per-interval downward rate-of-change cap (walking pace)
-    pub corridor_ceiling: Ray, // fractional corridor ceiling above the trailing-average memory
-    pub corridor_floor: Ray, // fractional corridor floor below the memory (static under dissent)
-    pub minimum_memory_intervals: u64, // minimum intervals the trailing-average memory anchor covers
-    pub max_tail_walk: u64 // tail-walk cap, in intervals
+    pub up_speed_limit: Ray, // speed band: per-interval % increase
+    pub down_speed_limit: Ray, // speed band: per-interval % decrease
+    pub depth_band_ceiling: Ray, // depth band: % above the trailing-average memory
+    pub depth_band_floor: Ray, // depth band: % below the memory
+    pub minimum_depth_band_intervals: u64, // depth band: minimum intervals the trailing-average covers
+    pub max_lookback_intervals: u64 // depth band: maximum number of intervals to lookback for price history
 }
 
 // Per-asset pinned reference market: the Ekubo pool the live-market check reads (which

@@ -1,4 +1,3 @@
-use opus::types::ekubo::PoolKey;
 use opus::types::{ReferencePool, ReferencePoolState};
 use starknet::ContractAddress;
 
@@ -60,7 +59,8 @@ pub mod native_oracle {
     pub const REQUIRED_LIVE_OBS: u8 = 8;
 
     // Seconds between periodic liveness observations;
-    // REQUIRED_LIVE_OBS x OBS_PERIOD = 48h of sustained liveness
+    // REQUIRED_LIVE_OBS x OBS_PERIOD of sustained liveness; the first observation after a pin is
+    // immediate, so the earliest pass is 7 periods (42h) after pinning
     pub const OBS_PERIOD: u64 = 6 * 60 * 60;
 
     //
@@ -210,11 +210,19 @@ pub mod native_oracle {
 
             self.reference_pool.write(asset, reference_pool);
 
-            // A swapped-in venue starts with no liveness attested: zeroing the state blocks
-            // a new pool from inheriting the previous pool's sustained-observation streak
+            // A swapped-in venue starts with no liveness attested: zeroing the counters blocks a
+            // new pool from inheriting the previous pool's sustained-observation streak. The
+            // degraded flag carries over because it tracks the asset, not the pool, which keeps
+            // the DegradedModeEntered/Exited stream alternating across a re-pin
+            let previous_state: ReferencePoolState = self.reference_pool_state.read(asset);
             self
                 .reference_pool_state
-                .write(asset, ReferencePoolState { consecutive_live_obs: 0, last_obs_ts: 0, was_degraded: false });
+                .write(
+                    asset,
+                    ReferencePoolState {
+                        consecutive_live_obs: 0, last_obs_ts: 0, was_degraded: previous_state.was_degraded,
+                    },
+                );
 
             self.emit(ReferencePoolUpdated { asset, reference_pool });
         }

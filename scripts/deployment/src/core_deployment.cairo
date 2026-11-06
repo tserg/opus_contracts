@@ -22,15 +22,19 @@ const RECEPTOR_TWAP_DURATION: u64 = 10800; // 3 hours
 // Constants for Seer
 const SEER_UPDATE_FREQUENCY: u64 = 1000;
 
-// Standardized per-class guard params for the Seer's price guard
-const INDEPENDENT_GUARD_UP_RATE_OF_CHANGE_CAP: u128 = 25 * RAY_PERCENT; // 25% / interval (ray)
-const INDEPENDENT_GUARD_CORRIDOR_CEILING: u128 = 50 * RAY_PERCENT; // +50% (ray)
-const NATIVE_GUARD_UP_RATE_OF_CHANGE_CAP: u128 = 50 * RAY_PERCENT; // 50% / interval (ray)
-const NATIVE_GUARD_CORRIDOR_CEILING: u128 = 100 * RAY_PERCENT; // +100% (ray)
-const GUARD_DOWN_RATE_OF_CHANGE_CAP: u128 = 25 * RAY_PERCENT; // 25% / interval, both classes (ray)
-const GUARD_CORRIDOR_FLOOR: u128 = 80 * RAY_PERCENT; // -80%, both classes (ray)
-const GUARD_MINIMUM_MEMORY_INTERVALS: u64 = 96; // 2 days of 30-min intervals
-const GUARD_MAX_TAIL_WALK: u64 = 48;
+// Standardized per-class guard params for the Seer's price guard. The depth band windows set
+// the ceiling-pinned drift of the trailing average: per window it grows by e^x with
+// x = (1 + ceiling) x (1 - e^-x), i.e. x1.38/day at 96 intervals for +36% and x1.19/day at
+// 192 intervals for +38% once the window holds the ramp (verified against the guard)
+const INDEPENDENT_GUARD_UP_SPEED_LIMIT: u128 = 25 * RAY_PERCENT; // 25% / interval (ray)
+const INDEPENDENT_GUARD_DEPTH_BAND_CEILING: u128 = 36 * RAY_PERCENT; // +36% (ray)
+const INDEPENDENT_GUARD_MINIMUM_DEPTH_BAND_INTERVALS: u64 = 96; // 2 days of 30-min intervals
+const NATIVE_GUARD_UP_SPEED_LIMIT: u128 = 50 * RAY_PERCENT; // 50% / interval (ray)
+const NATIVE_GUARD_DEPTH_BAND_CEILING: u128 = 38 * RAY_PERCENT; // +38% (ray)
+const NATIVE_GUARD_MINIMUM_DEPTH_BAND_INTERVALS: u64 = 192; // 4 days of 30-min intervals
+const GUARD_DOWN_SPEED_LIMIT: u128 = 25 * RAY_PERCENT; // 25% / interval, both classes (ray)
+const GUARD_DEPTH_BAND_FLOOR: u128 = 80 * RAY_PERCENT; // -80%, both classes (ray)
+const GUARD_MAX_LOOKBACK_INTERVALS: u64 = 48;
 
 //
 // Deployment helpers
@@ -99,8 +103,8 @@ pub fn deploy_seer(
     let declare_seer = declare("seer", FeeSettingsTrait::max_fee(MAX_FEE), Option::None).expect('failed seer declare');
 
     // each GuardParams flattens to 6 felts in struct order:
-    // up_rate_of_change_cap, down_rate_of_change_cap, corridor_ceiling, corridor_floor,
-    // minimum_memory_intervals, max_tail_walk
+    // up_speed_limit, down_speed_limit, depth_band_ceiling, depth_band_floor,
+    // minimum_depth_band_intervals, max_lookback_intervals
     let seer_calldata: Array<felt252> = array![
         admin.into(),
         shrine.into(),
@@ -109,19 +113,19 @@ pub fn deploy_seer(
         native_adapter.into(),
         SEER_UPDATE_FREQUENCY.into(),
         // Independent guard params
-        INDEPENDENT_GUARD_UP_RATE_OF_CHANGE_CAP.into(),
-        GUARD_DOWN_RATE_OF_CHANGE_CAP.into(),
-        INDEPENDENT_GUARD_CORRIDOR_CEILING.into(),
-        GUARD_CORRIDOR_FLOOR.into(),
-        GUARD_MINIMUM_MEMORY_INTERVALS.into(),
-        GUARD_MAX_TAIL_WALK.into(),
+        INDEPENDENT_GUARD_UP_SPEED_LIMIT.into(),
+        GUARD_DOWN_SPEED_LIMIT.into(),
+        INDEPENDENT_GUARD_DEPTH_BAND_CEILING.into(),
+        GUARD_DEPTH_BAND_FLOOR.into(),
+        INDEPENDENT_GUARD_MINIMUM_DEPTH_BAND_INTERVALS.into(),
+        GUARD_MAX_LOOKBACK_INTERVALS.into(),
         // Native guard params
-        NATIVE_GUARD_UP_RATE_OF_CHANGE_CAP.into(),
-        GUARD_DOWN_RATE_OF_CHANGE_CAP.into(),
-        NATIVE_GUARD_CORRIDOR_CEILING.into(),
-        GUARD_CORRIDOR_FLOOR.into(),
-        GUARD_MINIMUM_MEMORY_INTERVALS.into(),
-        GUARD_MAX_TAIL_WALK.into(),
+        NATIVE_GUARD_UP_SPEED_LIMIT.into(),
+        GUARD_DOWN_SPEED_LIMIT.into(),
+        NATIVE_GUARD_DEPTH_BAND_CEILING.into(),
+        GUARD_DEPTH_BAND_FLOOR.into(),
+        NATIVE_GUARD_MINIMUM_DEPTH_BAND_INTERVALS.into(),
+        GUARD_MAX_LOOKBACK_INTERVALS.into(),
     ];
     let deploy_seer = deploy(
         *declare_seer.class_hash(), seer_calldata, Option::None, true, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,

@@ -11,10 +11,10 @@ pub mod seer {
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{
-        BoundDirective, ConversionRateInfo, GuardParams, InternalPriceType, PriceType, YangOracleClass,
-        YangSuspensionStatus,
+        BoundDirective, ConsecutiveClamps, ConversionRateInfo, GuardParams, InternalPriceType, PriceType,
+        YangOracleClass, YangSuspensionStatus,
     };
-    use opus::utils::price_guard::price_guard_component;
+    use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
@@ -203,14 +203,6 @@ pub mod seer {
             }
         }
 
-        fn get_guard_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
-            self.price_guard.get_params(class)
-        }
-
-        fn get_consecutive_clamps(self: @ContractState, yang: ContractAddress) -> (u32, u32) {
-            self.price_guard.get_consecutive_clamps(yang)
-        }
-
         fn set_class_adapter(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
             self.access_control.assert_has_role(seer_roles::SET_CLASS_ADAPTER);
 
@@ -224,12 +216,6 @@ pub mod seer {
             self.yang_oracle_classes.write(yang, class);
 
             self.emit(YangOracleClassSet { yang, class });
-        }
-
-        fn set_guard_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
-            self.access_control.assert_has_role(seer_roles::SET_GUARD_PARAMS);
-
-            self.price_guard.set_params(class, params);
         }
 
         fn set_update_frequency(ref self: ContractState, new_frequency: u64) {
@@ -271,6 +257,23 @@ pub mod seer {
         fn update_prices(ref self: ContractState) {
             self.access_control.assert_has_role(seer_roles::UPDATE_PRICES);
             self.update_prices_internal();
+        }
+    }
+
+    #[abi(embed_v0)]
+    impl IPriceGuardImpl of IPriceGuard<ContractState> {
+        fn get_guard_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
+            self.price_guard.get_params(class)
+        }
+
+        fn get_consecutive_clamps(self: @ContractState, yang: ContractAddress) -> ConsecutiveClamps {
+            self.price_guard.get_consecutive_clamps(yang)
+        }
+
+        fn set_guard_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
+            self.access_control.assert_has_role(seer_roles::SET_GUARD_PARAMS);
+
+            self.price_guard.set_params(class, params);
         }
     }
 

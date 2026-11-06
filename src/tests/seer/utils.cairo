@@ -19,6 +19,7 @@ pub mod seer_utils {
     use opus::types::pragma::{AggregationMode, PairSettings};
     use opus::types::{GuardParams, ReferencePool, YangOracleClass};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
+    use opus::utils::price_guard::IPriceGuardDispatcher;
     use snforge_std::{CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare};
     use starknet::{ContractAddress, get_block_timestamp, get_contract_address};
     use wadray::{RAY_PERCENT, WAD_ONE, Wad};
@@ -44,28 +45,28 @@ pub mod seer_utils {
     pub const TWO_POW_64: u256 = 0x10000000000000000;
 
     //
-    // Standardized per-class guard parameter sets
+    // Standardized per-class guard parameter sets (the shipped values, `core_deployment`)
     //
 
     pub fn std_independent_guard() -> GuardParams {
         GuardParams {
-            up_rate_of_change_cap: (25 * RAY_PERCENT).into(),
-            down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
-            corridor_ceiling: (36 * RAY_PERCENT).into(),
-            corridor_floor: (80 * RAY_PERCENT).into(),
-            minimum_memory_intervals: 96,
-            max_tail_walk: 48,
+            up_speed_limit: (25 * RAY_PERCENT).into(),
+            down_speed_limit: (25 * RAY_PERCENT).into(),
+            depth_band_ceiling: (36 * RAY_PERCENT).into(),
+            depth_band_floor: (80 * RAY_PERCENT).into(),
+            minimum_depth_band_intervals: 96,
+            max_lookback_intervals: 48,
         }
     }
 
     pub fn std_native_guard() -> GuardParams {
         GuardParams {
-            up_rate_of_change_cap: (50 * RAY_PERCENT).into(),
-            down_rate_of_change_cap: (25 * RAY_PERCENT).into(),
-            corridor_ceiling: (38 * RAY_PERCENT).into(),
-            corridor_floor: (80 * RAY_PERCENT).into(),
-            minimum_memory_intervals: 192,
-            max_tail_walk: 48,
+            up_speed_limit: (50 * RAY_PERCENT).into(),
+            down_speed_limit: (25 * RAY_PERCENT).into(),
+            depth_band_ceiling: (38 * RAY_PERCENT).into(),
+            depth_band_floor: (80 * RAY_PERCENT).into(),
+            minimum_depth_band_intervals: 192,
+            max_lookback_intervals: 48,
         }
     }
 
@@ -78,6 +79,8 @@ pub mod seer_utils {
         pub shrine: IShrineDispatcher,
         pub sentinel: ISentinelDispatcher,
         pub seer: ISeerDispatcher,
+        // The Seer's embedded `IPriceGuard` surface
+        pub guard: IPriceGuardDispatcher,
         pub ekubo: ContractAddress,
         pub independent: ContractAddress,
         pub native: ContractAddress,
@@ -289,6 +292,7 @@ pub mod seer_utils {
             shrine,
             sentinel,
             seer,
+            guard: IPriceGuardDispatcher { contract_address: seer.contract_address },
             ekubo,
             independent,
             native,

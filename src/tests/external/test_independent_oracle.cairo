@@ -1,5 +1,6 @@
 mod test_independent_oracle {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
+    use core::num::traits::Zero;
     use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS};
     use opus::external::independent_oracle::{
         IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait, independent_oracle as independent_contract,
@@ -11,11 +12,15 @@ mod test_independent_oracle {
     use opus::tests::external::utils::independent_utils::IndependentTestConfig;
     use opus::tests::external::utils::{ekubo_utils, independent_utils, pragma_utils};
     use opus::types::BoundDirective;
+    use opus::types::pragma::{AggregationMode, PairSettings, PragmaPricesResponse};
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
     };
-    use starknet::get_block_timestamp;
+    use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{WAD_ONE, Wad};
+
+    // An unconfigured pair, so probe tests control every Pragma response
+    const TEST_PAIR_ID: felt252 = 'TST/USD';
 
     //
     // Tests - Deployment and setters
@@ -162,9 +167,50 @@ mod test_independent_oracle {
 
         start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS + 60);
 
+        let mut spy = spy_events();
+
         let (price, directive) = class.fetch(cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
         assert(directive == BoundDirective::UpFrozen, 'wrong directive');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::InvalidSpotPriceUpdate(
+                            independent_contract::InvalidSpotPriceUpdate {
+                                pair_id: ETH_USD_PAIR_ID,
+                                aggregation_mode: AggregationMode::Median,
+                                price: spot_price,
+                                pragma_last_updated_ts: update_ts,
+                                pragma_num_sources: pragma_utils::DEFAULT_NUM_SOURCES,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    // Freshness is inclusive: a reading exactly `freshness` old is still valid (agreement
+    // exempts it), and one second older is stale (single source, upside frozen)
+    #[test]
+    fn test_fetch_freshness_boundary() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+
+        let price: Wad = (2000 * WAD_ONE).into();
+        let update_ts: u64 = get_block_timestamp();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, price, update_ts);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
+
+        start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS);
+        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        assert(directive == BoundDirective::Exempt, 'edge reading should be valid');
+
+        start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS + 1);
+        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        assert(directive == BoundDirective::UpFrozen, 'stale reading should freeze');
     }
 
     // Invalid Pragma + all Ekubo legs zero: no usable price at all
@@ -264,10 +310,163 @@ mod test_independent_oracle {
     // Tests - configuration validation (ported from the retired standalone Pragma adapter)
     //
 
-    fn config_with(sources: u32) -> opus::types::pragma::PairSettings {
+    fn config_with(sources: u32) -> PairSettings {
         let mut settings = independent_utils::eth_pair_settings();
         settings.sources = sources;
         settings
+    }
+
+    fn set_pair_settings(cfg: IndependentTestConfig, asset: ContractAddress, settings: PairSettings) {
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        IIndependentOracleDispatcher { contract_address: cfg.independent }.set_pair_settings(asset, settings);
+    }
+
+    fn test_pair_settings() -> PairSettings {
+        PairSettings { pair_id: TEST_PAIR_ID, ..independent_utils::eth_pair_settings() }
+    }
+
+    // A spot reading for the test pair with the given decimals
+    fn mock_test_pair_spot(cfg: IndependentTestConfig, decimals: u32) {
+        let response = PragmaPricesResponse {
+            price: 1,
+            decimals,
+            last_updated_timestamp: get_block_timestamp(),
+            num_sources_aggregated: pragma_utils::DEFAULT_NUM_SOURCES,
+            expiration_timestamp: Option::None,
+        };
+        cfg.mock_pragma.next_get_data(TEST_PAIR_ID, response);
+    }
+
+    #[test]
+    fn test_set_pair_settings() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let mut spy = spy_events();
+
+        let settings = independent_utils::eth_pair_settings();
+        set_pair_settings(cfg, common::NON_ZERO_ADDR, settings);
+
+        assert(independent.get_pair_settings(common::NON_ZERO_ADDR) == settings, 'settings not stored');
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::PairSettingsUpdated(
+                            independent_contract::PairSettingsUpdated {
+                                asset: common::NON_ZERO_ADDR, pair_settings: settings,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Invalid asset address')]
+    fn test_set_pair_settings_zero_asset_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        set_pair_settings(cfg, Zero::zero(), independent_utils::eth_pair_settings());
+    }
+
+    // Pragma reports zero decimals for a pair it does not serve
+    #[test]
+    #[should_panic(expected: 'IND: Spot unknown pair ID')]
+    fn test_set_pair_settings_spot_unknown_pair_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        set_pair_settings(cfg, cfg.eth, test_pair_settings());
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Spot too many decimals')]
+    fn test_set_pair_settings_spot_too_many_decimals_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        mock_test_pair_spot(cfg, 19);
+        set_pair_settings(cfg, cfg.eth, test_pair_settings());
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: TWAP unknown pair ID')]
+    fn test_set_pair_settings_twap_unknown_pair_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        mock_test_pair_spot(cfg, PRAGMA_DECIMALS.into());
+        set_pair_settings(cfg, cfg.eth, test_pair_settings());
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: TWAP too many decimals')]
+    fn test_set_pair_settings_twap_too_many_decimals_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        mock_test_pair_spot(cfg, PRAGMA_DECIMALS.into());
+        cfg.mock_pragma.next_calculate_twap(TEST_PAIR_ID, (1, 19));
+        set_pair_settings(cfg, cfg.eth, test_pair_settings());
+    }
+
+    #[test]
+    fn test_set_ekubo_oracle() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let mut spy = spy_events();
+
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_ekubo_oracle(common::NON_ZERO_ADDR);
+
+        assert(independent.get_ekubo_oracle() == common::NON_ZERO_ADDR, 'ekubo oracle not set');
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::EkuboOracleUpdated(
+                            independent_contract::EkuboOracleUpdated { old: cfg.ekubo, new: common::NON_ZERO_ADDR },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Zero ekubo oracle')]
+    fn test_set_ekubo_oracle_zero_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        IIndependentOracleDispatcher { contract_address: cfg.independent }.set_ekubo_oracle(Zero::zero());
+    }
+
+    // epsilon at both inclusive bounds is accepted
+    #[test]
+    fn test_set_epsilon_boundary_pass() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let mut spy = spy_events();
+
+        let lower: wadray::Ray = independent_contract::EPSILON_LOWER_BOUND.into();
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_epsilon(lower);
+        assert(independent.get_epsilon() == lower, 'wrong lower boundary');
+
+        let upper: wadray::Ray = independent_contract::EPSILON_UPPER_BOUND.into();
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_epsilon(upper);
+        assert(independent.get_epsilon() == upper, 'wrong upper boundary');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::EpsilonUpdated(
+                            independent_contract::EpsilonUpdated { epsilon: lower },
+                        ),
+                    ),
+                    (
+                        cfg.independent,
+                        independent_contract::Event::EpsilonUpdated(
+                            independent_contract::EpsilonUpdated { epsilon: upper },
+                        ),
+                    ),
+                ],
+            );
     }
 
     #[test]
@@ -350,11 +549,26 @@ mod test_independent_oracle {
     fn test_set_freshness_pass() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let mut spy = spy_events();
 
         let new_freshness: u64 = 5 * 60;
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_freshness(new_freshness);
         assert(independent.get_freshness() == new_freshness, 'wrong freshness');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::FreshnessUpdated(
+                            independent_contract::FreshnessUpdated {
+                                old_freshness: independent_utils::FRESHNESS, new_freshness,
+                            },
+                        ),
+                    ),
+                ],
+            );
     }
 
     #[test]

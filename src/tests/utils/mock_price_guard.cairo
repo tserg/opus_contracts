@@ -1,12 +1,10 @@
-use opus::types::{BoundDirective, GuardParams, YangOracleClass};
+use opus::types::{BoundDirective, YangOracleClass};
 use starknet::ContractAddress;
 use wadray::Wad;
 
+// Test-only entrypoints; the guard's own surface is embedded as `IPriceGuard`, as in the Seer
 #[starknet::interface]
 pub trait IMockPriceGuard<TContractState> {
-    fn get_params(self: @TContractState, class: YangOracleClass) -> GuardParams;
-    fn get_consecutive_clamps(self: @TContractState, yang: ContractAddress) -> (u32, u32);
-    fn set_params(ref self: TContractState, class: YangOracleClass, params: GuardParams);
     fn reset_consecutive_clamps(ref self: TContractState, yang: ContractAddress);
     fn bound(
         ref self: TContractState,
@@ -22,8 +20,8 @@ pub trait IMockPriceGuard<TContractState> {
 #[starknet::contract]
 pub mod mock_price_guard {
     use opus::interfaces::IShrine::IShrineDispatcher;
-    use opus::types::{BoundDirective, GuardParams, YangOracleClass};
-    use opus::utils::price_guard::price_guard_component;
+    use opus::types::{BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
+    use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::ContractAddress;
     use starknet::storage::{StoragePointerReadAccess, StoragePointerWriteAccess};
     use wadray::Wad;
@@ -56,19 +54,22 @@ pub mod mock_price_guard {
     }
 
     #[abi(embed_v0)]
-    impl IMockPriceGuardImpl of IMockPriceGuard<ContractState> {
-        fn get_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
+    impl IPriceGuardImpl of IPriceGuard<ContractState> {
+        fn get_guard_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
             self.price_guard.get_params(class)
         }
 
-        fn get_consecutive_clamps(self: @ContractState, yang: ContractAddress) -> (u32, u32) {
+        fn get_consecutive_clamps(self: @ContractState, yang: ContractAddress) -> ConsecutiveClamps {
             self.price_guard.get_consecutive_clamps(yang)
         }
 
-        fn set_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
+        fn set_guard_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
             self.price_guard.set_params(class, params);
         }
+    }
 
+    #[abi(embed_v0)]
+    impl IMockPriceGuardImpl of IMockPriceGuard<ContractState> {
         fn reset_consecutive_clamps(ref self: ContractState, yang: ContractAddress) {
             self.price_guard.reset_consecutive_clamps(yang);
         }

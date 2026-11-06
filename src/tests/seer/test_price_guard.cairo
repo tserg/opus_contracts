@@ -1,4 +1,5 @@
 mod test_price_guard {
+    use core::cmp::{max, min};
     use core::num::traits::Zero;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::tests::common;
@@ -7,8 +8,8 @@ mod test_price_guard {
     use opus::tests::utils::mock_price_guard::{
         IMockPriceGuardDispatcher, IMockPriceGuardDispatcherTrait, mock_price_guard,
     };
-    use opus::types::{BoundDirective, ClampDirection, ClampTrigger, GuardParams, YangOracleClass};
-    use opus::utils::price_guard::price_guard_component;
+    use opus::types::{Bound, BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
+    use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
         CheatSpan, ContractClassTrait, DeclareResultTrait, EventSpyAssertionsTrait, cheat_caller_address, declare,
         spy_events, start_cheat_caller_address, stop_cheat_caller_address,
@@ -22,7 +23,9 @@ mod test_price_guard {
     // Setup helpers
     //
 
-    fn setup() -> (IShrineDispatcher, IMockPriceGuardDispatcher, ContractAddress) {
+    // Deploys the mock host and returns its two surfaces: the guard's embedded `IPriceGuard`
+    // (`guard`) and the test-only `bound`/`reset_consecutive_clamps` entrypoints (`host`)
+    fn setup() -> (IShrineDispatcher, IPriceGuardDispatcher, IMockPriceGuardDispatcher, ContractAddress) {
         let shrine: IShrineDispatcher = shrine_utils::shrine_deploy_and_setup(Option::None);
         let yang: ContractAddress = common::YANG1_ADDR;
 
@@ -38,7 +41,12 @@ mod test_price_guard {
         let guard_class = *declare("mock_price_guard").unwrap().contract_class();
         let (guard_addr, _) = guard_class.deploy(@calldata).expect('guard deploy failed');
 
-        (shrine, IMockPriceGuardDispatcher { contract_address: guard_addr }, yang)
+        (
+            shrine,
+            IPriceGuardDispatcher { contract_address: guard_addr },
+            IMockPriceGuardDispatcher { contract_address: guard_addr },
+            yang,
+        )
     }
 
     // Advances one interval at a time, storing `price` for `yang` each interval
@@ -59,57 +67,94 @@ mod test_price_guard {
         shrine.advance(yang, price);
     }
 
-    fn clamp_applied_event(
-        guard: IMockPriceGuardDispatcher,
+    fn candidate_bounded_event(
+        guard: IPriceGuardDispatcher,
         yang: ContractAddress,
-        raw: Wad,
+        candidate: Wad,
         bounded: Wad,
-        direction: ClampDirection,
-        memory: Wad,
-        trigger: ClampTrigger,
-        consecutive_clamps: u32,
+        trailing_avg_price: Wad,
+        bound: Bound,
+        consecutive_clamps: ConsecutiveClamps,
     ) -> (ContractAddress, mock_price_guard::Event) {
         (
             guard.contract_address,
             mock_price_guard::Event::PriceGuardEvent(
-                price_guard_component::Event::ClampApplied(
-                    price_guard_component::ClampApplied {
-                        yang, raw, bounded, direction, memory, trigger, consecutive_clamps,
+                price_guard_component::Event::CandidateBounded(
+                    price_guard_component::CandidateBounded {
+                        yang, candidate, bounded, trailing_avg_price, bound, consecutive_clamps,
                     },
                 ),
             ),
         )
     }
 
+    fn guard_params_updated_event(
+        guard: IPriceGuardDispatcher, class: YangOracleClass, params: GuardParams,
+    ) -> (ContractAddress, mock_price_guard::Event) {
+        (
+            guard.contract_address,
+            mock_price_guard::Event::PriceGuardEvent(
+                price_guard_component::Event::GuardParamsUpdated(
+                    price_guard_component::GuardParamsUpdated { class, params },
+                ),
+            ),
+        )
+    }
+
     //
-    // Case 1: upward clamp — rate-of-change cap binds first, then the corridor ceiling
+    // Case 1: upward clamp — the speed band binds first, then the depth band's ceiling
     //
 
     #[test]
-    fn test_up_clamp_rate_of_change_cap_then_corridor() {
-        let (shrine, guard, yang) = setup();
+    fn test_up_clamp_speed_band_then_depth_band() {
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         common::advance_intervals(1);
 
+        let mut spy = spy_events();
         let candidate: Wad = (150 * WAD_ONE).into();
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
 
-        // rate-of-change cap x1.25 binds under the corridor ceiling (1.36 x 100e18)
+        // the speed band's x1.25 edge binds under the depth band's ceiling (1.36 x 100e18)
         let expected_first: Wad = (125 * WAD_ONE).into();
         assert(bounded == expected_first, 'wrong first clamp');
-        assert(guard.get_consecutive_clamps(yang) == (1, 0), 'wrong clamp counts #1');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(1), 'wrong clamp counts #1');
 
         // next interval: the rate-of-change cap allows x1.25 again (156.25e18), but the
-        // corridor ceiling anchored to the trailing average now binds
+        // the depth band's ceiling anchored to the trailing average now binds
         store(shrine, yang, bounded);
         common::advance_intervals(1);
 
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
         // memory = (cum_now - cum_tail) / span = 9525e18 / 95 = 100263157894736842105
-        // (floor); corridor ceiling = 1.36 x memory
+        // (floor); depth band ceiling = 1.36 x memory
         let expected_second: Wad = 136357894736842105262_u128.into();
         assert(bounded == expected_second, 'wrong second clamp');
-        assert(guard.get_consecutive_clamps(yang) == (2, 0), 'wrong clamp counts #2');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(2), 'wrong clamp counts #2');
+
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard,
+                        yang,
+                        candidate,
+                        expected_first,
+                        START_PRICE.into(),
+                        Bound::SpeedBandEdge,
+                        ConsecutiveClamps::Up(1),
+                    ),
+                    candidate_bounded_event(
+                        guard,
+                        yang,
+                        candidate,
+                        expected_second,
+                        100263157894736842105_u128.into(),
+                        Bound::DepthBandEdge,
+                        ConsecutiveClamps::Up(2),
+                    ),
+                ],
+            );
     }
 
     //
@@ -118,16 +163,32 @@ mod test_price_guard {
 
     #[test]
     fn test_walking_pace_dissent() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         common::advance_intervals(1);
 
-        let bounded: Wad = guard.bound(yang, (10 * WAD_ONE).into(), BoundDirective::Standard, YangOracleClass::Native);
+        let mut spy = spy_events();
+        let candidate: Wad = (10 * WAD_ONE).into();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
 
-        // down_rate_of_change_cap 25% binds (75e18); the corridor floor (20e18) does not
+        // down_speed_limit 25% binds (75e18); the depth band's floor (20e18) does not
         assert(bounded == (75 * WAD_ONE).into(), 'wrong dissent walk');
         // `Standard` never escalates the acceleration
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Down(1), 'wrong clamp counts');
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard,
+                        yang,
+                        candidate,
+                        bounded,
+                        START_PRICE.into(),
+                        Bound::SpeedBandEdge,
+                        ConsecutiveClamps::Down(1),
+                    ),
+                ],
+            );
     }
 
     //
@@ -136,30 +197,30 @@ mod test_price_guard {
 
     #[test]
     fn test_down_accelerated_collapse() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         let candidate: Wad = WAD_ONE.into();
 
         // k = 0: base step 25%
         common::advance_intervals(1);
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == (75 * WAD_ONE).into(), 'wrong accelerated step 1');
-        assert(guard.get_consecutive_clamps(yang) == (0, 1), 'wrong clamp counts #1');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'wrong clamp counts #1');
         store(shrine, yang, bounded);
 
         // k = 1: step doubles to 50%; the floor fully opens (80% x 2 capped at 100%)
         common::advance_intervals(1);
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == 37500000000000000000_u128.into(), 'wrong accelerated step 2');
-        assert(guard.get_consecutive_clamps(yang) == (0, 2), 'wrong clamp counts #2');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(2), 'wrong clamp counts #2');
         store(shrine, yang, bounded);
 
         // k = 2: step 100% -> lower bound 0; the candidate is accepted and counters reset —
         // an accelerated -99% collapse fully priced in 3 updates (~90 min)
         common::advance_intervals(1);
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == candidate, 'wrong accelerated step 3');
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts #3');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'wrong clamp counts #3');
     }
 
     //
@@ -168,28 +229,28 @@ mod test_price_guard {
 
     #[test]
     fn test_standard_resets_acceleration() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         let candidate: Wad = (10 * WAD_ONE).into();
 
         common::advance_intervals(1);
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == (75 * WAD_ONE).into(), 'wrong step 1');
-        assert(guard.get_consecutive_clamps(yang) == (0, 1), 'wrong clamp counts #1');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'wrong clamp counts #1');
         store(shrine, yang, bounded);
 
         // dissent down-clamp: base 25% step off 75e18, and the streak zeroes
         common::advance_intervals(1);
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
         assert(bounded == 56250000000000000000_u128.into(), 'wrong step 2');
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts #2');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Down(1), 'wrong clamp counts #2');
         store(shrine, yang, bounded);
 
         // confirmed again: k restarts at 0 (base step)
         common::advance_intervals(1);
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == 42187500000000000000_u128.into(), 'wrong step 3');
-        assert(guard.get_consecutive_clamps(yang) == (0, 1), 'wrong clamp counts #3');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'wrong clamp counts #3');
     }
 
     //
@@ -198,36 +259,35 @@ mod test_price_guard {
 
     #[test]
     fn test_degraded_freezes_up() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
 
         common::advance_intervals(1);
         let mut spy = spy_events();
         let candidate: Wad = (300 * WAD_ONE).into();
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::UpFrozen, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangOracleClass::Native);
         // stores the last price exactly
         assert(bounded == START_PRICE.into(), 'wrong degraded freeze');
         spy
             .assert_emitted(
                 @array![
-                    clamp_applied_event(
+                    candidate_bounded_event(
                         guard,
                         yang,
                         candidate,
                         START_PRICE.into(),
-                        ClampDirection::Up,
                         START_PRICE.into(),
-                        ClampTrigger::UpFreeze,
-                        1,
+                        Bound::LastPrice,
+                        ConsecutiveClamps::Up(1),
                     ),
                 ],
             );
         // downward drift is allowed, at walking pace (no store in between: the same
         // 100e18 baseline serves all three directive outcomes)
-        let bounded: Wad = guard.bound(yang, (70 * WAD_ONE).into(), BoundDirective::UpFrozen, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, (70 * WAD_ONE).into(), BoundDirective::UpFrozen, YangOracleClass::Native);
         assert(bounded == (75 * WAD_ONE).into(), 'wrong degraded walk');
 
-        let bounded: Wad = guard.bound(yang, (80 * WAD_ONE).into(), BoundDirective::UpFrozen, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, (80 * WAD_ONE).into(), BoundDirective::UpFrozen, YangOracleClass::Native);
         assert(bounded == (80 * WAD_ONE).into(), 'wrong degraded accept');
     }
 
@@ -237,38 +297,37 @@ mod test_price_guard {
 
     #[test]
     fn test_bookmark_fallback() {
-        let (_shrine, guard, yang) = setup();
+        let (_shrine, guard, host, yang) = setup();
         // only the seed price from add_yang exists
 
         // add_yang seeds the start price at the previous interval, so the guard already
         // runs one interval after the only stored price (n = 1)
         let mut spy = spy_events();
         let candidate: Wad = (300 * WAD_ONE).into();
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
-        // memory falls back to the bookmark (the last stored price); the 1.38x corridor
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
+        // memory falls back to the bookmark (the last stored price); the 1.38x depth band
         // ceiling over it binds under the 50% rate-of-change step
         let expected: Wad = (138 * WAD_ONE).into();
         assert(bounded == expected, 'wrong bookmark clamp');
         spy
             .assert_emitted(
                 @array![
-                    clamp_applied_event(
+                    candidate_bounded_event(
                         guard,
                         yang,
                         candidate,
                         expected,
-                        ClampDirection::Up,
                         START_PRICE.into(),
-                        ClampTrigger::CorridorEdge,
-                        1,
+                        Bound::DepthBandEdge,
+                        ConsecutiveClamps::Up(1),
                     ),
                 ],
             );
 
         // after minimum memory + tail walk's worth of empty intervals, the guard still
-        // prices off the bookmark: rate-of-change caps go vacuous (n capped), corridor binds
+        // prices off the bookmark: the speed band goes vacuous (n capped), the depth band binds
         common::advance_intervals(192 + 48 + 1);
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
         assert(bounded == (138 * WAD_ONE).into(), 'wrong stale-history clamp');
     }
 
@@ -278,7 +337,7 @@ mod test_price_guard {
 
     #[test]
     fn test_tail_walk_across_gap() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         // 5 intervals at 200e18, a 10-interval gap, then 90 intervals at 100e18;
         // the memory anchor target (now - 96) lands inside the gap and the walk finds the
         // 200e18-era slot, averaging (10 x 200e18 + 90 x 100e18) / 100 = 110e18
@@ -289,35 +348,34 @@ mod test_price_guard {
 
         let mut spy = spy_events();
         let candidate: Wad = (300 * WAD_ONE).into();
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
 
         let expected_memory: Wad = (110 * WAD_ONE).into();
-        let expected: Wad = (125 * WAD_ONE).into(); // rate-of-change cap binds under corridor 149.6e18
+        let expected: Wad = (125 * WAD_ONE).into(); // speed band binds under the depth band's 149.6e18
         assert(bounded == expected, 'wrong gap clamp');
         spy
             .assert_emitted(
                 @array![
-                    clamp_applied_event(
+                    candidate_bounded_event(
                         guard,
                         yang,
                         candidate,
                         expected,
-                        ClampDirection::Up,
                         expected_memory,
-                        ClampTrigger::RateOfChangeCap,
-                        1,
+                        Bound::SpeedBandEdge,
+                        ConsecutiveClamps::Up(1),
                     ),
                 ],
             );
     }
 
     //
-    // Case 8: elapsed-interval multiplier is capped — the corridor is the binding layer
+    // Case 8: elapsed-interval multiplier is capped — the depth band is the binding layer
     //
 
     #[test]
     fn test_rate_of_change_cap_interval_cap() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         // 60 intervals without updates: n caps at 48
         common::advance_intervals(60);
@@ -325,42 +383,40 @@ mod test_price_guard {
         let mut spy = spy_events();
         // up: rate-of-change cap allows x25 (2500e18); the history is shorter than the
         // native memory window, so memory falls back to the bookmark and the 1.38x
-        // corridor ceiling binds
-        let bounded: Wad = guard
+        // depth band ceiling binds
+        let bounded: Wad = host
             .bound(yang, (5000 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == (138 * WAD_ONE).into(), 'wrong capped up');
         spy
             .assert_emitted(
                 @array![
-                    clamp_applied_event(
+                    candidate_bounded_event(
                         guard,
                         yang,
                         (5000 * WAD_ONE).into(),
                         (138 * WAD_ONE).into(),
-                        ClampDirection::Up,
                         START_PRICE.into(),
-                        ClampTrigger::CorridorEdge,
-                        1,
+                        Bound::DepthBandEdge,
+                        ConsecutiveClamps::Up(1),
                     ),
                 ],
             );
 
-        // down: rate-of-change cap fully opens (25% x 48 capped at 100%); corridor floor 20e18 binds
-        let bounded: Wad = guard.bound(yang, WAD_ONE.into(), BoundDirective::Standard, YangOracleClass::Native);
+        // down: the speed band fully opens (25% x 48 capped at 100%); depth band floor 20e18 binds
+        let bounded: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::Standard, YangOracleClass::Native);
         assert(bounded == (20 * WAD_ONE).into(), 'wrong capped down');
         // dissent floor clamp: consecutive_clamps stays zeroed (counts confirmed clamps only)
         spy
             .assert_emitted(
                 @array![
-                    clamp_applied_event(
+                    candidate_bounded_event(
                         guard,
                         yang,
                         WAD_ONE.into(),
                         (20 * WAD_ONE).into(),
-                        ClampDirection::Down,
                         START_PRICE.into(),
-                        ClampTrigger::CorridorEdge,
-                        0,
+                        Bound::DepthBandEdge,
+                        ConsecutiveClamps::Down(1),
                     ),
                 ],
             );
@@ -372,16 +428,16 @@ mod test_price_guard {
 
     #[test]
     fn test_same_interval_guarded_repeat_holds() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         // the last seed stored a price for the CURRENT interval: any guarded candidate
         // now returns it unchanged, counting no clamps in either direction
-        let bounded: Wad = guard
+        let bounded: Wad = host
             .bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == START_PRICE.into(), 'repeat should hold up');
-        let bounded: Wad = guard.bound(yang, WAD_ONE.into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
         assert(bounded == START_PRICE.into(), 'repeat should hold down');
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'repeat should not clamp');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'repeat should not clamp');
     }
 
     //
@@ -389,118 +445,118 @@ mod test_price_guard {
     //
 
     fn set_bad_params(params: GuardParams) {
-        let (_, guard, _) = setup();
-        guard.set_params(YangOracleClass::Native, params);
+        let (_, guard, _, _) = setup();
+        guard.set_guard_params(YangOracleClass::Native, params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_up_rate_of_change_cap_too_low() {
+    fn test_up_speed_limit_too_low() {
         let mut params = seer_utils::std_native_guard();
-        params.up_rate_of_change_cap = (4 * RAY_PERCENT).into();
+        params.up_speed_limit = (4 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_up_rate_of_change_cap_too_high() {
+    fn test_up_speed_limit_too_high() {
         let mut params = seer_utils::std_native_guard();
-        params.up_rate_of_change_cap = (101 * RAY_PERCENT).into();
+        params.up_speed_limit = (101 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_down_rate_of_change_cap_too_low() {
+    fn test_down_speed_limit_too_low() {
         let mut params = seer_utils::std_native_guard();
-        params.down_rate_of_change_cap = (4 * RAY_PERCENT).into();
+        params.down_speed_limit = (4 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_down_rate_of_change_cap_too_high() {
+    fn test_down_speed_limit_too_high() {
         let mut params = seer_utils::std_native_guard();
-        params.down_rate_of_change_cap = (101 * RAY_PERCENT).into();
+        params.down_speed_limit = (101 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_corridor_ceiling_too_low() {
+    fn test_depth_band_ceiling_too_low() {
         let mut params = seer_utils::std_native_guard();
-        params.corridor_ceiling = (24 * RAY_PERCENT).into();
+        params.depth_band_ceiling = (24 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_corridor_ceiling_too_high() {
+    fn test_depth_band_ceiling_too_high() {
         let mut params = seer_utils::std_native_guard();
-        params.corridor_ceiling = (201 * RAY_PERCENT).into();
+        params.depth_band_ceiling = (201 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_corridor_floor_too_low() {
+    fn test_depth_band_floor_too_low() {
         let mut params = seer_utils::std_native_guard();
-        params.corridor_floor = (49 * RAY_PERCENT).into();
+        params.depth_band_floor = (49 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_corridor_floor_too_high() {
+    fn test_depth_band_floor_too_high() {
         let mut params = seer_utils::std_native_guard();
-        params.corridor_floor = (96 * RAY_PERCENT).into();
+        params.depth_band_floor = (96 * RAY_PERCENT).into();
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_minimum_memory_intervals_too_low() {
+    fn test_minimum_depth_band_intervals_too_low() {
         let mut params = seer_utils::std_native_guard();
-        params.minimum_memory_intervals = 47;
+        params.minimum_depth_band_intervals = 47;
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_minimum_memory_intervals_too_high() {
+    fn test_minimum_depth_band_intervals_too_high() {
         let mut params = seer_utils::std_native_guard();
-        params.minimum_memory_intervals = 673;
+        params.minimum_depth_band_intervals = 673;
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_tail_walk_too_low() {
+    fn test_max_lookback_intervals_too_low() {
         let mut params = seer_utils::std_native_guard();
-        params.max_tail_walk = 0;
+        params.max_lookback_intervals = 0;
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Param out of bounds')]
-    fn test_tail_walk_too_high() {
+    fn test_max_lookback_intervals_too_high() {
         let mut params = seer_utils::std_native_guard();
-        params.max_tail_walk = 97;
+        params.max_lookback_intervals = 97;
         set_bad_params(params);
     }
 
     #[test]
     #[should_panic(expected: 'PG: Invalid class')]
     fn test_set_params_invalid_class() {
-        let (_, guard, _) = setup();
-        guard.set_params(YangOracleClass::None, seer_utils::std_native_guard());
+        let (_, guard, _, _) = setup();
+        guard.set_guard_params(YangOracleClass::None, seer_utils::std_native_guard());
     }
 
     #[test]
     #[should_panic(expected: 'PG: Invalid class')]
     fn test_get_params_invalid_class() {
-        let (_, guard, _) = setup();
-        guard.get_params(YangOracleClass::None);
+        let (_, guard, _, _) = setup();
+        guard.get_guard_params(YangOracleClass::None);
     }
 
     //
@@ -509,23 +565,23 @@ mod test_price_guard {
 
     #[test]
     fn test_consecutive_clamps_reset() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
 
         common::advance_intervals(1);
-        guard.bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
-        assert(guard.get_consecutive_clamps(yang) == (1, 0), 'wrong clamp counts #1');
+        host.bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(1), 'wrong clamp counts #1');
 
         // inside accept resets
-        guard.bound(yang, (110 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts #2');
+        host.bound(yang, (110 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'wrong clamp counts #2');
 
-        guard.bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
-        assert(guard.get_consecutive_clamps(yang) == (1, 0), 'wrong clamp counts #3');
+        host.bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangOracleClass::Native);
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(1), 'wrong clamp counts #3');
 
         // explicit reset (the host's Exempt path)
-        guard.reset_consecutive_clamps(yang);
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'wrong clamp counts #4');
+        host.reset_consecutive_clamps(yang);
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'wrong clamp counts #4');
     }
 
     //
@@ -534,25 +590,122 @@ mod test_price_guard {
 
     #[test]
     fn test_class_separation() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         common::advance_intervals(1);
 
         let candidate: Wad = (300 * WAD_ONE).into();
-        let independent_bounded: Wad = guard
+        let independent_bounded: Wad = host
             .bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
         assert(independent_bounded == (125 * WAD_ONE).into(), 'wrong independent clamp');
 
-        // native: the 50% rate-of-change cap allows 150e18, but the 1.38x corridor
+        // native: the 50% rate-of-change cap allows 150e18, but the 1.38x depth band
         // ceiling over the flat memory binds first
-        let native_bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
+        let native_bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
         assert(native_bounded == (138 * WAD_ONE).into(), 'wrong native clamp');
 
-        let expected_cap: wadray::Ray = (25 * RAY_PERCENT).into();
         assert(
-            guard.get_params(YangOracleClass::Independent).up_rate_of_change_cap == expected_cap,
-            'wrong independent params',
+            guard.get_guard_params(YangOracleClass::Independent) == seer_utils::std_independent_guard(),
+            'wrong ind params',
         );
+        assert(
+            guard.get_guard_params(YangOracleClass::Native) == seer_utils::std_native_guard(), 'wrong native params',
+        );
+    }
+
+    // Every bound is inclusive: a parameter set entirely at the lower bounds, and one
+    // entirely at the upper bounds, are accepted, stored, and announced
+    #[test]
+    fn test_set_params_inclusive_bounds() {
+        let (_, guard, _, _) = setup();
+        let lower = GuardParams {
+            up_speed_limit: price_guard_component::SPEED_LIMIT_LOWER_BOUND.into(),
+            down_speed_limit: price_guard_component::SPEED_LIMIT_LOWER_BOUND.into(),
+            depth_band_ceiling: price_guard_component::DEPTH_BAND_CEILING_LOWER_BOUND.into(),
+            depth_band_floor: price_guard_component::DEPTH_BAND_FLOOR_LOWER_BOUND.into(),
+            minimum_depth_band_intervals: price_guard_component::MIN_DEPTH_BAND_INTERVALS_LOWER_BOUND,
+            max_lookback_intervals: 1,
+        };
+        let upper = GuardParams {
+            up_speed_limit: price_guard_component::SPEED_LIMIT_UPPER_BOUND.into(),
+            down_speed_limit: price_guard_component::SPEED_LIMIT_UPPER_BOUND.into(),
+            depth_band_ceiling: price_guard_component::DEPTH_BAND_CEILING_UPPER_BOUND.into(),
+            depth_band_floor: price_guard_component::DEPTH_BAND_FLOOR_UPPER_BOUND.into(),
+            minimum_depth_band_intervals: price_guard_component::MIN_DEPTH_BAND_INTERVALS_UPPER_BOUND,
+            max_lookback_intervals: price_guard_component::MAX_LOOKBACK_INTERVALS,
+        };
+        let mut spy = spy_events();
+
+        guard.set_guard_params(YangOracleClass::Independent, lower);
+        guard.set_guard_params(YangOracleClass::Native, upper);
+
+        assert(guard.get_guard_params(YangOracleClass::Independent) == lower, 'lower bounds not stored');
+        assert(guard.get_guard_params(YangOracleClass::Native) == upper, 'upper bounds not stored');
+        spy
+            .assert_emitted(
+                @array![
+                    guard_params_updated_event(guard, YangOracleClass::Independent, lower),
+                    guard_params_updated_event(guard, YangOracleClass::Native, upper),
+                ],
+            );
+    }
+
+    // The elapsed-interval multiplier saturates at MAX_SPEED_BAND_INTERVALS: with a 5%
+    // up cap and a depth band too wide to bind, a 60-interval gap scales the step by 48, not 60
+    #[test]
+    fn test_rate_of_change_cap_interval_saturation() {
+        let (shrine, guard, host, yang) = setup();
+        let params = GuardParams {
+            up_speed_limit: price_guard_component::SPEED_LIMIT_LOWER_BOUND.into(),
+            depth_band_ceiling: price_guard_component::DEPTH_BAND_CEILING_UPPER_BOUND.into(),
+            ..seer_utils::std_independent_guard(),
+        };
+        guard.set_guard_params(YangOracleClass::Independent, params);
+        seed_flat(shrine, yang, START_PRICE.into(), 100);
+
+        // a lower stored price, still inside the depth band, so the 3x ceiling over the ~98e18
+        // memory sits far above the rate-capped step
+        common::advance_intervals(1);
+        store(shrine, yang, (30 * WAD_ONE).into());
+        common::advance_intervals(60);
+
+        let bounded: Wad = host
+            .bound(yang, (1000 * WAD_ONE).into(), BoundDirective::Standard, YangOracleClass::Independent);
+        // 30e18 x (1 + 5% x 48) = 102e18; an uncapped n = 60 would give 120e18
+        assert(bounded == (102 * WAD_ONE).into(), 'n not capped at 48');
+    }
+
+    // The acceleration multiplier saturates at 2^MAX_ACCELERATION_DOUBLINGS: with a 5% down
+    // cap the steps go 5%, 10%, 20%, 40%, 80%, and the sixth consecutive clamp stays at 80%
+    // (an uncapped 2^5 multiplier would open the bound fully and admit the candidate)
+    #[test]
+    fn test_acceleration_doublings_saturation() {
+        let (shrine, guard, host, yang) = setup();
+        let params = GuardParams {
+            down_speed_limit: price_guard_component::SPEED_LIMIT_LOWER_BOUND.into(),
+            depth_band_floor: price_guard_component::DEPTH_BAND_FLOOR_LOWER_BOUND.into(),
+            ..seer_utils::std_native_guard(),
+        };
+        guard.set_guard_params(YangOracleClass::Native, params);
+        seed_flat(shrine, yang, START_PRICE.into(), 100);
+
+        let candidate: Wad = 1_u128.into();
+        let expected_steps: Span<u128> = array![
+            95000000000000000000,
+            85500000000000000000,
+            68400000000000000000,
+            41040000000000000000,
+            8208000000000000000,
+            1641600000000000000,
+        ]
+            .span();
+        for expected in expected_steps {
+            common::advance_intervals(1);
+            let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangOracleClass::Native);
+            assert(bounded == (*expected).into(), 'wrong accelerated step');
+            store(shrine, yang, bounded);
+        }
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(6), 'wrong clamp counts');
     }
 
     //
@@ -562,7 +715,7 @@ mod test_price_guard {
 
     #[test]
     fn test_catch_up_convergence_independent() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         common::advance_intervals(1);
 
@@ -570,44 +723,44 @@ mod test_price_guard {
         // params (+36% ceiling, 96-interval memory = x1.2/day) it is fully priced in
         // 25 intervals — clamped throughout, then accepted with the streak reset
         let candidate: Wad = (150 * WAD_ONE).into();
-        let mut bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        let mut bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
         assert(bounded == (125 * WAD_ONE).into(), 'wrong first step');
 
         let mut i: u64 = 1;
         while bounded != candidate {
             store(shrine, yang, bounded);
             common::advance_intervals(1);
-            bounded = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+            bounded = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
             i += 1;
             assert(i < 40, 'catch-up did not converge');
         }
 
         assert(i == 25, 'wrong convergence count');
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'clamps not reset on accept');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'clamps not reset on accept');
     }
 
     #[test]
     fn test_catch_up_convergence_native_single_step() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 100);
         common::advance_intervals(1);
 
         // a +30% persistent move sits below both the Native 50% rate-of-change cap and
-        // the +38% corridor ceiling: admitted outright, zero clamps
+        // the +38% depth band ceiling: admitted outright, zero clamps
         let candidate: Wad = (130 * WAD_ONE).into();
-        let bounded: Wad = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Native);
         assert(bounded == candidate, 'native move should be admitted');
-        assert(guard.get_consecutive_clamps(yang) == (0, 0), 'clamps not reset');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'clamps not reset');
     }
 
     //
     // Case 13: no autonomous fast path — a calm, stable, live elevated candidate held for
-    // days moves the stored price no faster than the corridor drift (design §4.5, §12)
+    // days moves the stored price no faster than the depth band's drift (design §4.5, §12)
     //
 
     #[test]
     fn test_no_autonomous_fast_path() {
-        let (shrine, guard, yang) = setup();
+        let (shrine, _guard, host, yang) = setup();
         seed_flat(shrine, yang, START_PRICE.into(), 96);
 
         // a persistent 10x candidate, every interval, on the Standard (dissent) path
@@ -618,15 +771,15 @@ mod test_price_guard {
         while i != 96 {
             common::advance_intervals(1);
             let previous: Wad = published;
-            published = guard.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+            published = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
 
             // strictly monotone drift (no deadlock), never the candidate itself
             assert(published > previous, 'drift stalled');
             assert(published < candidate, 'fast path admitted');
 
-            // day-scale checkpoints: the drift rides the ceiling over the trailing
-            // memory (x1.2/day asymptotically; faster early while the memory chases
-            // from below, never faster than x1.45 on any day)
+            // day-scale checkpoints: the drift rides the ceiling over the trailing memory
+            // (x1.2/day while the departing history is still flat, rising to x1.38/day once
+            // the window holds the ramp; never faster than x1.45 on any day)
             store(shrine, yang, published);
             i += 1;
             if i == 24 || i == 48 || i == 96 {
@@ -640,5 +793,239 @@ mod test_price_guard {
         // candidate: containment, not tracking
         assert(published < (260 * WAD_ONE).into(), 'containment lost');
         assert(published > (150 * WAD_ONE).into(), 'no drift at all');
+    }
+
+    //
+    // Case 14: a stored price outside the depth band is held, never reversed — the bounds always
+    // contain the last stored price
+    //
+
+    // Below the floor (an agreed crash the Seer stored uncapped): no guarded update pushes
+    // the price back up toward the stale floor, and a further fall under dissent is held
+    #[test]
+    fn test_excursion_below_floor_never_raised() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        common::advance_intervals(1);
+        let crashed: Wad = (10 * WAD_ONE).into();
+        store(shrine, yang, crashed);
+        common::advance_intervals(1);
+
+        // a flat market: the ~19.8e18 floor over the stale memory raises it on neither path
+        let bounded: Wad = host.bound(yang, crashed, BoundDirective::UpFrozen, YangOracleClass::Independent);
+        assert(bounded == crashed, 'up-frozen price raised');
+        let bounded: Wad = host.bound(yang, crashed, BoundDirective::Standard, YangOracleClass::Independent);
+        assert(bounded == crashed, 'standard price raised');
+
+        let mut spy = spy_events();
+        let candidate: Wad = (9 * WAD_ONE).into();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        assert(bounded == crashed, 'fall past floor not held');
+        // memory = (94 x 100e18 + 10e18) / 95, floored
+        let memory: Wad = (9410 * WAD_ONE / 95).into();
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard, yang, candidate, crashed, memory, Bound::LastPrice, ConsecutiveClamps::Down(1),
+                    ),
+                ],
+            );
+    }
+
+    // Above the ceiling (an agreed pump): a further rise is held at the last price, while a
+    // return toward the depth band follows the market within the speed band
+    #[test]
+    fn test_excursion_above_ceiling_held_not_reversed() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        common::advance_intervals(1);
+        let pumped: Wad = (300 * WAD_ONE).into();
+        store(shrine, yang, pumped);
+        common::advance_intervals(1);
+
+        let mut spy = spy_events();
+        let candidate: Wad = (310 * WAD_ONE).into();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        assert(bounded == pumped, 'rise past ceiling not held');
+        // memory = (94 x 100e18 + 300e18) / 95, floored
+        let memory: Wad = (9700 * WAD_ONE / 95).into();
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard, yang, candidate, pumped, memory, Bound::LastPrice, ConsecutiveClamps::Up(1),
+                    ),
+                ],
+            );
+
+        let bounded: Wad = host
+            .bound(yang, (250 * WAD_ONE).into(), BoundDirective::Standard, YangOracleClass::Independent);
+        assert(bounded == (250 * WAD_ONE).into(), 'return move not followed');
+        // a deeper fall is capped by the 25% step, not snapped to the ~138.9e18 ceiling
+        let bounded: Wad = host
+            .bound(yang, (100 * WAD_ONE).into(), BoundDirective::Standard, YangOracleClass::Independent);
+        assert(bounded == (225 * WAD_ONE).into(), 'return move not rate capped');
+    }
+
+    // A confirmed collapse opens the floor, so it is stored far below the static floor; once it
+    // is accepted the counters reset and the static floor (~19.7e18 over the 4-day memory) is
+    // back above the price. The next accelerated update neither lifts the price to that floor
+    // nor stops the fall for good: a further fall is held one interval (a consecutive clamp,
+    // which re-opens the floor), then followed
+    #[test]
+    fn test_down_accelerated_collapse_not_reinflated() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), 200);
+
+        let collapsed: Wad = WAD_ONE.into();
+        let mut bounded: Wad = START_PRICE.into();
+        for _ in 0..3_u8 {
+            common::advance_intervals(1);
+            bounded = host.bound(yang, collapsed, BoundDirective::DownAccelerated, YangOracleClass::Native);
+            store(shrine, yang, bounded);
+        }
+        assert(bounded == collapsed, 'collapse not priced');
+
+        common::advance_intervals(1);
+        let bounded: Wad = host.bound(yang, collapsed, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        assert(bounded == collapsed, 'collapse re-inflated');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'flat market clamped');
+        store(shrine, yang, bounded);
+
+        common::advance_intervals(1);
+        let mut spy = spy_events();
+        let falling: Wad = (9 * WAD_ONE / 10).into();
+        let bounded: Wad = host.bound(yang, falling, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        assert(bounded == collapsed, 'further fall not held');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'hold not counted');
+        // memory = (187 x 100e18 + 75e18 + 37.5e18 + 1e18 + 1e18) / 191, floored
+        let memory: Wad = (188145 * WAD_ONE / 10 / 191).into();
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard,
+                        yang,
+                        falling,
+                        collapsed,
+                        memory,
+                        Bound::LastPrice,
+                        ConsecutiveClamps::DownAccelerated(1),
+                    ),
+                ],
+            );
+        store(shrine, yang, bounded);
+
+        common::advance_intervals(1);
+        let bounded: Wad = host.bound(yang, falling, BoundDirective::DownAccelerated, YangOracleClass::Native);
+        assert(bounded == falling, 'fall not followed after hold');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'clamps not reset');
+    }
+
+    // An edge exactly at the last stored price is the edge, not a hold: the floor
+    // memory = (94 x 237e18 + 47e18) / 95 = 235e18 exactly, so the 80% floor sits at 47e18
+    #[test]
+    fn test_floor_at_last_price_is_edge_not_hold() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, (237 * WAD_ONE).into(), 100);
+        common::advance_intervals(1);
+        let last: Wad = (47 * WAD_ONE).into();
+        store(shrine, yang, last);
+        common::advance_intervals(1);
+
+        let mut spy = spy_events();
+        let candidate: Wad = (40 * WAD_ONE).into();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        assert(bounded == last, 'wrong floor clamp');
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard,
+                        yang,
+                        candidate,
+                        last,
+                        (235 * WAD_ONE).into(),
+                        Bound::DepthBandEdge,
+                        ConsecutiveClamps::Down(1),
+                    ),
+                ],
+            );
+    }
+
+    // The ceiling counterpart: memory = (94 x 2341e18 + 3196e18) / 95 = 2350e18 exactly, so
+    // the 36% ceiling sits at 3196e18
+    #[test]
+    fn test_ceiling_at_last_price_is_edge_not_hold() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, (2341 * WAD_ONE).into(), 100);
+        common::advance_intervals(1);
+        let last: Wad = (3196 * WAD_ONE).into();
+        store(shrine, yang, last);
+        common::advance_intervals(1);
+
+        let mut spy = spy_events();
+        let candidate: Wad = (3300 * WAD_ONE).into();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangOracleClass::Independent);
+        assert(bounded == last, 'wrong ceiling clamp');
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard,
+                        yang,
+                        candidate,
+                        last,
+                        (2350 * WAD_ONE).into(),
+                        Bound::DepthBandEdge,
+                        ConsecutiveClamps::Up(1),
+                    ),
+                ],
+            );
+    }
+
+    //
+    // Case 15: guard invariants under arbitrary excursions and candidates
+    //
+
+    // Property: whatever level the last stored price sits at relative to the memory (an
+    // Exempt excursion from 1% to 4x of it), one guarded update never moves the price past
+    // the candidate nor against it, never raises it under UpFrozen, and respects the
+    // per-interval rate-of-change caps
+    #[test]
+    #[fuzzer(runs: 64, seed: 20261105)]
+    fn test_bound_invariants(excursion_pct: u16, candidate_pct: u16, directive_choice: u8) {
+        let (shrine, guard, host, yang) = setup();
+        // the shortest memory window keeps each run cheap
+        let params = GuardParams {
+            minimum_depth_band_intervals: price_guard_component::MIN_DEPTH_BAND_INTERVALS_LOWER_BOUND,
+            ..seer_utils::std_independent_guard(),
+        };
+        guard.set_guard_params(YangOracleClass::Independent, params);
+        seed_flat(shrine, yang, START_PRICE.into(), params.minimum_depth_band_intervals + 2);
+
+        let last_raw: u128 = START_PRICE * (excursion_pct % 400 + 1).into() / 100;
+        let last: Wad = last_raw.into();
+        let candidate: Wad = (last_raw * (candidate_pct % 1000 + 1).into() / 100).into();
+        let directive: BoundDirective = match directive_choice % 3 {
+            0 => BoundDirective::Standard,
+            1 => BoundDirective::UpFrozen,
+            _ => BoundDirective::DownAccelerated,
+        };
+        common::advance_intervals(1);
+        store(shrine, yang, last);
+        common::advance_intervals(1);
+
+        let bounded: Wad = host.bound(yang, candidate, directive, YangOracleClass::Independent);
+
+        assert(min(last, candidate) <= bounded && bounded <= max(last, candidate), 'moved past or against');
+        if directive == BoundDirective::UpFrozen {
+            assert(bounded <= last, 'up-frozen price raised');
+        }
+        // one interval elapsed and the counters are fresh: the plain caps bound the move
+        let up_capped: Wad = last + wadray::rmul_rw(params.up_speed_limit, last);
+        let down_capped: Wad = last - wadray::rmul_rw(params.down_speed_limit, last);
+        assert(down_capped <= bounded && bounded <= up_capped, 'rate-of-change cap exceeded');
     }
 }

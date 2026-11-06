@@ -1,7 +1,7 @@
 mod test_math {
     use opus::tests::common::assert_equalish;
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three};
-    use wadray::{RAY_PERCENT, Ray, Wad};
+    use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
 
     #[test]
     fn test_convert_ekubo_oracle_price_to_wad() {
@@ -86,5 +86,31 @@ mod test_math {
         let zero: Wad = 0_u128.into();
         assert(deviation_exceeds(reference, zero, tol), 'wrong deviation #6');
         assert(deviation_exceeds(zero, zero, tol), 'wrong deviation #7');
+
+        // a zero value against a positive reference deviates by 100% of it: exceeded
+        assert(deviation_exceeds(zero, reference, tol), 'wrong deviation #8');
+
+        // zero tolerance: only an exact match is within it
+        let no_tol: Ray = 0_u128.into();
+        assert(!deviation_exceeds(reference, reference, no_tol), 'wrong deviation #9');
+        assert(deviation_exceeds(reference + 1_u128.into(), reference, no_tol), 'wrong deviation #10');
+        assert(deviation_exceeds(reference - 1_u128.into(), reference, no_tol), 'wrong deviation #11');
+    }
+
+    // Property: the tolerance band is symmetric around the reference, and exceeding it is
+    // monotone in the distance from the reference
+    #[test]
+    #[fuzzer(runs: 256, seed: 20261105)]
+    fn test_deviation_exceeds_symmetric_and_monotone(reference: u128, distance: u128, tolerance: u128) {
+        let reference: u128 = reference % 0x1000000000000000000000000 + 1; // (0, 2^96]
+        let distance: u128 = distance % reference; // the value below stays positive
+        let tolerance: Ray = (tolerance % (RAY_ONE + 1)).into(); // [0%, 100%]
+
+        let below: bool = deviation_exceeds((reference - distance).into(), reference.into(), tolerance);
+        let above: bool = deviation_exceeds((reference + distance).into(), reference.into(), tolerance);
+        assert(below == above, 'band not symmetric');
+        if above {
+            assert(deviation_exceeds((reference + distance + 1).into(), reference.into(), tolerance), 'not monotone');
+        }
     }
 }

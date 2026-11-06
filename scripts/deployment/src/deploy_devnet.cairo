@@ -4,6 +4,7 @@ use opus::constants::{
     WBTC_USD_PAIR_ID,
 };
 use opus::core::roles::{absorber_roles, seer_roles, sentinel_roles, shrine_roles};
+use opus::external::roles::native_oracle_roles;
 use opus::types::YangOracleClass;
 use opus::utils::math::wad_to_fixed_point;
 use scripts::{addresses, constants, mock_utils};
@@ -94,6 +95,7 @@ fn main() {
     utils::grant_role(sentinel, purger, sentinel_roles::PURGER, "SE -> PU");
     utils::grant_role(sentinel, caretaker, sentinel_roles::CARETAKER, "SE -> CA");
     utils::grant_role(seer, purger, seer_roles::PURGER, "SEER -> PU");
+    utils::grant_role(native, seer, native_oracle_roles::FETCH, "NAT -> SEER");
     utils::grant_role(shrine, abbot, shrine_roles::ABBOT, "SHR -> ABB");
     utils::grant_role(shrine, caretaker, shrine_roles::CARETAKER, "SHR -> CA");
     utils::grant_role(shrine, controller, shrine_roles::CONTROLLER, "SHR -> CTR");
