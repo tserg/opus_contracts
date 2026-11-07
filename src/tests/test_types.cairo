@@ -1,7 +1,10 @@
 use core::num::traits::Bounded;
-use opus::types::{DistributionInfo, Health, HealthTrait, Provision, ReferencePoolState, Request, Trove, YangBalance};
+use opus::types::{
+    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, Provision, ReferencePoolState, Request,
+    Trove, YangBalance,
+};
 use starknet::storage_access::StorePacking;
-use wadray::Wad;
+use wadray::{Ray, Wad};
 
 #[test]
 fn test_display_and_debug() {
@@ -124,4 +127,80 @@ fn test_reference_pool_state_packing_round_trip(consecutive_live_obs: u8, last_o
     let state = ReferencePoolState { consecutive_live_obs, last_obs_ts, was_degraded: was_degraded % 2 == 1 };
     let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
     assert_eq!(state, unpacked, "ref pool state round trip failed");
+}
+
+// A slot never written reads as no streak, and every kind keeps its count at the full width
+#[test]
+fn test_consecutive_clamps_packing() {
+    let unpacked: ConsecutiveClamps = StorePacking::unpack(0_u64);
+    assert_eq!(unpacked, ConsecutiveClamps::None, "zero slot is not None");
+
+    let max: u32 = Bounded::<u32>::MAX;
+    let streaks: Array<ConsecutiveClamps> = array![
+        ConsecutiveClamps::None,
+        ConsecutiveClamps::Up(0),
+        ConsecutiveClamps::Up(max),
+        ConsecutiveClamps::Down(max),
+        ConsecutiveClamps::DownAccelerated(max),
+    ];
+    for streak in streaks {
+        let unpacked: ConsecutiveClamps = StorePacking::unpack(StorePacking::pack(streak));
+        assert_eq!(streak, unpacked, "consecutive clamps packing failed");
+    }
+}
+
+// Every field at the full width of its packed field: 96 bits per Ray, 32 bits per interval
+#[test]
+fn test_guard_params_packing() {
+    let widest_ray: Ray = 0xffffffffffffffffffffffff_u128.into();
+    let widest_interval: u64 = Bounded::<u32>::MAX.into();
+    let params = GuardParams {
+        up_speed_limit: widest_ray,
+        down_speed_limit: widest_ray,
+        depth_band_ceiling: widest_ray,
+        depth_band_floor: widest_ray,
+        minimum_depth_band_intervals: widest_interval,
+        max_lookback_intervals: widest_interval,
+    };
+    let unpacked: GuardParams = StorePacking::unpack(StorePacking::pack(params));
+    assert_eq!(params, unpacked, "guard params packing failed");
+}
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261105)]
+fn test_guard_params_packing_round_trip(
+    up_speed_limit: u128,
+    down_speed_limit: u128,
+    depth_band_ceiling: u128,
+    depth_band_floor: u128,
+    minimum_depth_band_intervals: u32,
+    max_lookback_intervals: u32,
+) {
+    let width: u128 = 0x1000000000000000000000000;
+    let params = GuardParams {
+        up_speed_limit: (up_speed_limit % width).into(),
+        down_speed_limit: (down_speed_limit % width).into(),
+        depth_band_ceiling: (depth_band_ceiling % width).into(),
+        depth_band_floor: (depth_band_floor % width).into(),
+        minimum_depth_band_intervals: minimum_depth_band_intervals.into(),
+        max_lookback_intervals: max_lookback_intervals.into(),
+    };
+    let unpacked: GuardParams = StorePacking::unpack(StorePacking::pack(params));
+    assert_eq!(params, unpacked, "guard params round trip failed");
+}
+
+// A Ray past its 96-bit field would spill into the neighbouring interval
+#[test]
+#[should_panic(expected: 'GuardParams field too wide')]
+fn test_guard_params_packing_rejects_wide_ray() {
+    let in_width: Ray = 1_u128.into();
+    let params = GuardParams {
+        up_speed_limit: 0x1000000000000000000000000_u128.into(),
+        down_speed_limit: in_width,
+        depth_band_ceiling: in_width,
+        depth_band_floor: in_width,
+        minimum_depth_band_intervals: 1,
+        max_lookback_intervals: 1,
+    };
+    let _packed: (felt252, felt252) = StorePacking::pack(params);
 }

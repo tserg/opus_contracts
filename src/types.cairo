@@ -16,6 +16,9 @@ const TWO_POW_128: felt252 = 0x100000000000000000000000000000000;
 const TWO_POW_8_U128: u128 = 0x100;
 const TWO_POW_64_U128: u128 = 0x10000000000000000;
 const TWO_POW_72_U128: u128 = 0x1000000000000000000;
+const TWO_POW_96_U128: u128 = 0x1000000000000000000000000;
+
+const TWO_POW_32_U64: u64 = 0x100000000;
 
 pub impl DislayUsingDebug<T, impl TDebug: Debug<T>> of Display<T> {
     fn fmt(self: @T, ref f: Formatter) -> Result<(), Error> {
@@ -304,13 +307,39 @@ pub enum BoundDirective {
 // another kind ends the streak. Only the `DownAccelerated` count feeds the acceleration
 // multiplier — `Down` counts walking-pace falls (`Standard`, `UpFrozen`), so a disputed fall
 // never arms the acceleration and resets it.
-#[derive(Copy, Default, Drop, Debug, PartialEq, Serde, starknet::Store)]
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub enum ConsecutiveClamps {
-    #[default]
     None,
     Up: u32,
     Down: u32,
     DownAccelerated: u32,
+}
+
+// One slot instead of the derived variant-and-payload pair: the kind (None = 0, Up = 1,
+// Down = 2, DownAccelerated = 3) above the low 32 bits and the count in them, so a slot
+// never written reads as `None`
+impl ConsecutiveClampsStorePacking of StorePacking<ConsecutiveClamps, u64> {
+    fn pack(value: ConsecutiveClamps) -> u64 {
+        match value {
+            ConsecutiveClamps::None => 0,
+            ConsecutiveClamps::Up(count) => TWO_POW_32_U64 + count.into(),
+            ConsecutiveClamps::Down(count) => 2 * TWO_POW_32_U64 + count.into(),
+            ConsecutiveClamps::DownAccelerated(count) => 3 * TWO_POW_32_U64 + count.into(),
+        }
+    }
+
+    fn unpack(value: u64) -> ConsecutiveClamps {
+        let (kind, count) = DivRem::div_rem(value, TWO_POW_32_U64.try_into().unwrap());
+        let count: u32 = count.try_into().unwrap();
+
+        match kind {
+            0 => ConsecutiveClamps::None,
+            1 => ConsecutiveClamps::Up(count),
+            2 => ConsecutiveClamps::Down(count),
+            3 => ConsecutiveClamps::DownAccelerated(count),
+            _ => core::panic_with_felt252('Invalid ConsecutiveClamps kind'),
+        }
+    }
 }
 
 // The value stored in place of a bounded candidate: the speed band's edge (the per-interval
@@ -333,7 +362,7 @@ pub enum Bound {
 // and the reference PoolKey (Native); epsilon / required live observations / observation
 // period are NativeOracle contract constants, and the oracle-token special case is
 // address-matched, not flagged.
-#[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub struct GuardParams {
     pub up_speed_limit: Ray, // speed band: per-interval % increase
     pub down_speed_limit: Ray, // speed band: per-interval % decrease
@@ -341,6 +370,51 @@ pub struct GuardParams {
     pub depth_band_floor: Ray, // depth band: % below the memory
     pub minimum_depth_band_intervals: u64, // depth band: minimum intervals the trailing-average covers
     pub max_lookback_intervals: u64 // depth band: maximum number of intervals to lookback for price history
+}
+
+// Two slots instead of six, read on every guarded update: each slot holds two Ray fields and
+// one interval count, as `low_ray + interval * 2^96` in its low 128 bits and `high_ray` above
+// them. `set_params` bounds every Ray at 200% (< 2^91) and every interval at 672, well inside
+// the widths; the Ray widths are asserted here too (an interval past 32 bits overflows the u128
+// sum), so no value can spill into a neighbouring field
+impl GuardParamsStorePacking of StorePacking<GuardParams, (felt252, felt252)> {
+    fn pack(value: GuardParams) -> (felt252, felt252) {
+        (
+            pack_guard_params_slot(value.up_speed_limit, value.down_speed_limit, value.minimum_depth_band_intervals),
+            pack_guard_params_slot(value.depth_band_ceiling, value.depth_band_floor, value.max_lookback_intervals),
+        )
+    }
+
+    fn unpack(value: (felt252, felt252)) -> GuardParams {
+        let (first, second) = value;
+        let (up_speed_limit, down_speed_limit, minimum_depth_band_intervals) = unpack_guard_params_slot(first);
+        let (depth_band_ceiling, depth_band_floor, max_lookback_intervals) = unpack_guard_params_slot(second);
+
+        GuardParams {
+            up_speed_limit,
+            down_speed_limit,
+            depth_band_ceiling,
+            depth_band_floor,
+            minimum_depth_band_intervals,
+            max_lookback_intervals,
+        }
+    }
+}
+
+fn pack_guard_params_slot(low_ray: Ray, high_ray: Ray, interval: u64) -> felt252 {
+    let low_ray: u128 = low_ray.into();
+    let high_ray: u128 = high_ray.into();
+    assert(low_ray < TWO_POW_96_U128 && high_ray < TWO_POW_96_U128, 'GuardParams field too wide');
+
+    let low: u128 = low_ray + interval.into() * TWO_POW_96_U128;
+    low.into() + high_ray.into() * TWO_POW_128
+}
+
+fn unpack_guard_params_slot(slot: felt252) -> (Ray, Ray, u64) {
+    let u256 { low, high } = slot.into();
+    let (interval, low_ray) = DivRem::div_rem(low, TWO_POW_96_U128.try_into().unwrap());
+
+    (low_ray.into(), high.into(), interval.try_into().unwrap())
 }
 
 // Per-asset pinned reference market: the Ekubo pool the live-market check reads (which
