@@ -59,10 +59,10 @@ pub mod seer {
         sentinel: ISentinelDispatcher,
         // Mapping of a yang to its price type
         yang_price_types: Map<ContractAddress, InternalPriceType>,
-        // Exactly one adapter per class.
+        // Exactly one adapter per class; both accessors reject `None`, and the constructor sets
+        // both classes, so a read never sees an unset entry.
         // Any fallback occurs within the class adapter itself.
-        independent_adapter: IClassOracleDispatcher,
-        native_adapter: IClassOracleDispatcher,
+        class_adapters: Map<YangOracleClass, IClassOracleDispatcher>,
         // Mapping of a yang to its class; `None` de-lists the yang from pricing
         yang_oracle_classes: Map<ContractAddress, YangOracleClass>,
         // Block timestamp of the last `update_prices_internal` execution
@@ -181,11 +181,9 @@ pub mod seer {
     #[abi(embed_v0)]
     impl ISeerImpl of ISeer<ContractState> {
         fn get_class_adapter(self: @ContractState, class: YangOracleClass) -> ContractAddress {
-            match class {
-                YangOracleClass::None => core::panic_with_felt252('SEER: Invalid class'),
-                YangOracleClass::Independent => self.independent_adapter.read().contract_address,
-                YangOracleClass::Native => self.native_adapter.read().contract_address,
-            }
+            assert(class != YangOracleClass::None, 'SEER: Invalid class');
+
+            self.class_adapters.read(class).contract_address
         }
 
         fn get_yang_oracle_class(self: @ContractState, yang: ContractAddress) -> YangOracleClass {
@@ -309,16 +307,9 @@ pub mod seer {
 
         fn set_class_adapter_internal(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
             assert(adapter.is_non_zero(), 'SEER: Zero address');
+            assert(class != YangOracleClass::None, 'SEER: Invalid class');
 
-            match class {
-                YangOracleClass::None => core::panic_with_felt252('SEER: Invalid class'),
-                YangOracleClass::Independent => self
-                    .independent_adapter
-                    .write(IClassOracleDispatcher { contract_address: adapter }),
-                YangOracleClass::Native => self
-                    .native_adapter
-                    .write(IClassOracleDispatcher { contract_address: adapter }),
-            }
+            self.class_adapters.write(class, IClassOracleDispatcher { contract_address: adapter });
 
             self.emit(ClassAdapterSet { class, adapter });
         }
@@ -326,8 +317,8 @@ pub mod seer {
         fn update_prices_internal(ref self: ContractState) {
             let shrine: IShrineDispatcher = self.shrine.read();
             let sentinel: ISentinelDispatcher = self.sentinel.read();
-            let independent_adapter: IClassOracleDispatcher = self.independent_adapter.read();
-            let native_adapter: IClassOracleDispatcher = self.native_adapter.read();
+            let independent_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Independent);
+            let native_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Native);
 
             // loop through all yangs; for each, dispatch to the single adapter of the
             // yang's class, guard the candidate, then call shrine.advance().

@@ -1,7 +1,6 @@
 use opus::types::{ConsecutiveClamps, GuardParams, YangOracleClass};
 use starknet::ContractAddress;
 
-// The guard's public surface, embedded by its hosts (the Seer gates `set_guard_params` by role)
 #[starknet::interface]
 pub trait IPriceGuard<TContractState> {
     // getters
@@ -12,14 +11,10 @@ pub trait IPriceGuard<TContractState> {
 }
 
 // Price guard: bounds every non-exempt oracle candidate price by two bands at once —
-// (1) a speed band, a limit on the % change per-interval around the last stored Shrine price, and
+// (1) a speed band, a symmetrical limit on the % change per-interval around the last stored Shrine price, and
 // (2) a depth band, comprising a ceiling and a floor around a trailing-average price — with
-// two-speed downside: a walking pace by default, and an accelerated pace.
-// The bounds always contain the last stored price, so the guard can slow or stop a move but never
-// reverse it. The depth band alone need not contain that price: its anchor is an average that
-// moves every interval (a V-shaped recovery pinned at the ceiling leaves it behind, as does the
-// first full-window average after a bookmark phase), and Exempt updates (Independent) and the
-// opened accelerated floor (Native) store prices it never bounded.
+//     two-speed downside: a walking pace by default, and an accelerated pace.
+// The guard can slow or stop a move but never reverse it.
 #[starknet::component]
 pub mod price_guard_component {
     use core::cmp::{max, min};
@@ -27,9 +22,7 @@ pub mod price_guard_component {
     use opus::core::shrine::shrine::TIME_INTERVAL;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{Bound, BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
-    use starknet::storage::{
-        Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
-    };
+    use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
     use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
 
@@ -49,45 +42,44 @@ pub mod price_guard_component {
     // Upper bound for % change per-interval from the last stored price.
     pub const SPEED_LIMIT_UPPER_BOUND: u128 = 100 * RAY_PERCENT;
 
-    // Maximum interval time gap from the last price update, as an elapsed-interval multiplier
-    // of the speed limit
+    // Maximum interval time gap from the last price update, as a multiplier
+    // applied to the speed limit
     pub const MAX_SPEED_BAND_INTERVALS: u64 = 48;
 
     // Cap on the doublings the `DownAccelerated` fast lane applies to the down step
-    // (2^4 = 16x): with the Native speed limit of 25%, the third consecutive
-    // accelerated clamp already prices a full collapse.
+    // (2^4 = 16x)
     pub const MAX_ACCELERATION_DOUBLINGS: u32 = 4;
 
     //
     // Depth band constants
     //
 
-    // Lower bound for `depth_band_ceiling`, the fractional ceiling above the trailing-average
-    // memory. Tighter than +25% would pin honest dissent-path rallies of volatile assets
-    // to the ceiling.
-    pub const DEPTH_BAND_CEILING_LOWER_BOUND: u128 = 25 * RAY_PERCENT;
+    // Lower and upper bounds for the floor and ceiling of the depth band, as a
+    // percentage of the trailing average price.
 
-    // Upper bound for `depth_band_ceiling`: at +200% (3x the trailing average) a 10x error is
-    // still cut to less than a third of its claim; anything wider stops being
-    // order-of-magnitude protection.
-    pub const DEPTH_BAND_CEILING_UPPER_BOUND: u128 = 200 * RAY_PERCENT;
-
-    // Lower bound for `depth_band_floor`, the static fractional floor below the memory.
-    // A floor tighter than -50% would fight genuine crashes whenever sources disagree.
+    // Floor: 50% - 95% of trailing average price
+    // - Tighter than 50% would fight genuine crashes whenever sources disagree.
+    // - Capped at 95% so the floor never fully opens on the `Standard` path;
+    //   only the `DownAccelerated` fast lane (per-clamp doubling, capped at
+    //   100%) may price to zero.
     pub const DEPTH_BAND_FLOOR_LOWER_BOUND: u128 = 50 * RAY_PERCENT;
-
-    // Upper bound for `depth_band_floor`, capped at 95% so the floor never fully opens on the
-    // `Standard` path; only the `DownAccelerated` fast lane (per-clamp doubling, capped at
-    // 100%) may price to zero.
     pub const DEPTH_BAND_FLOOR_UPPER_BOUND: u128 = 95 * RAY_PERCENT;
+
+
+    // Ceiling: 25% - 200% of trailing average price
+    // - Tighter than +25% would pin honest dissenting pumps of volatile assets to the ceiling.
+    // - Capped at +200% so a 10x error is still reduced to less than a third;
+    //   anything wider stops being order-of-magnitude protection.
+    pub const DEPTH_BAND_CEILING_LOWER_BOUND: u128 = 25 * RAY_PERCENT;
+    pub const DEPTH_BAND_CEILING_UPPER_BOUND: u128 = 200 * RAY_PERCENT;
 
     // Constraints on the minimum number of intervals used for the trailing average.
     pub const MIN_DEPTH_BAND_INTERVALS_LOWER_BOUND: u64 = 48; // 1 day
     pub const MIN_DEPTH_BAND_INTERVALS_UPPER_BOUND: u64 = 14 * 48; // 14 days
 
     // Maximum number of intervals to scan backwards for price history.
-    // Bounds worst-case gas after keeper outages; when the scan exhausts the cap,
-    // the memory falls back to the bookmark (last stored price) instead of reverting.
+    // Bounds worst-case gas after keeper outages; when the scan exhausts this value,
+    // fall back to the last stored price instead of reverting.
     pub const MAX_LOOKBACK_INTERVALS: u64 = 96;
 
     //
@@ -96,9 +88,8 @@ pub mod price_guard_component {
 
     #[storage]
     pub struct Storage {
-        // One parameter set per class — the class set is closed
-        independent_params: GuardParams,
-        native_params: GuardParams,
+        // Mapping of oracle class to its guard parameters
+        params: Map<YangOracleClass, GuardParams>,
         // The latest clamp streak per yang (kind and count, holds included), ended by an accepted
         // candidate or a clamp of another kind; the `DownAccelerated` count sets the acceleration
         // multiplier
@@ -116,7 +107,7 @@ pub mod price_guard_component {
         GuardParamsUpdated: GuardParamsUpdated,
     }
 
-    // Emitted whenever the stored price differs from the candidate; `bound` names the value
+    // Emitted whenever the stored price differs from the candidate; `bounded` names the value
     // stored instead and `consecutive_clamps` the streak this clamp extends or starts. A hold
     // at the last stored price counts as a consecutive clamp, so a `DownAccelerated` fall held
     // under a stale floor arms the acceleration that reopens the floor on the next update.
@@ -147,11 +138,9 @@ pub mod price_guard_component {
         TContractState, +HasComponent<TContractState>,
     > of PriceGuardHelpersTrait<TContractState> {
         fn get_params(self: @ComponentState<TContractState>, class: YangOracleClass) -> GuardParams {
-            match class {
-                YangOracleClass::None => core::panic_with_felt252('PG: Invalid class'),
-                YangOracleClass::Independent => self.independent_params.read(),
-                YangOracleClass::Native => self.native_params.read(),
-            }
+            assert(class != YangOracleClass::None, 'PG: Invalid class');
+
+            self.params.read(class)
         }
 
         fn get_consecutive_clamps(self: @ComponentState<TContractState>, yang: ContractAddress) -> ConsecutiveClamps {
@@ -159,6 +148,8 @@ pub mod price_guard_component {
         }
 
         fn set_params(ref self: ComponentState<TContractState>, class: YangOracleClass, params: GuardParams) {
+            assert(class != YangOracleClass::None, 'PG: Invalid class');
+
             assert(
                 SPEED_LIMIT_LOWER_BOUND <= params.up_speed_limit.into()
                     && params.up_speed_limit.into() <= SPEED_LIMIT_UPPER_BOUND,
@@ -189,11 +180,7 @@ pub mod price_guard_component {
                 'PG: Param out of bounds',
             );
 
-            match class {
-                YangOracleClass::None => core::panic_with_felt252('PG: Invalid class'),
-                YangOracleClass::Independent => self.independent_params.write(params),
-                YangOracleClass::Native => self.native_params.write(params),
-            }
+            self.params.write(class, params);
 
             self.emit(GuardParamsUpdated { class, params });
         }

@@ -273,7 +273,7 @@ pub struct ConversionRateInfo {
 // Seer class dispatch, price guard and oracle adapter types
 //
 
-#[derive(Copy, Default, Drop, Debug, PartialEq, Serde, starknet::Store)]
+#[derive(Copy, Default, Drop, Debug, Hash, PartialEq, Serde, starknet::Store)]
 pub enum YangOracleClass {
     #[default]
     None, // unset → Seer treats as Err (PriceUpdateMissed)
