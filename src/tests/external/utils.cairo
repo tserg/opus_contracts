@@ -295,8 +295,8 @@ pub mod native_utils {
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
+    use opus::types::BoundDirective;
     use opus::types::ekubo::PoolKey;
-    use opus::types::{BoundDirective, ReferencePool};
     use snforge_std::{
         CheatSpan, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare,
         start_cheat_block_timestamp_global,
@@ -386,8 +386,7 @@ pub mod native_utils {
 
     pub fn set_reference_pool(cfg: NativeTestConfig, asset: ContractAddress, pool: PoolKey, minimum_liquidity: u128) {
         cheat_caller_address(cfg.native, NAT_ADMIN, CheatSpan::TargetCalls(1));
-        INativeOracleDispatcher { contract_address: cfg.native }
-            .set_reference_pool(asset, ReferencePool { pool_key: pool, minimum_liquidity });
+        INativeOracleDispatcher { contract_address: cfg.native }.set_reference_pool(asset, pool, minimum_liquidity);
     }
 
     // Configures ETH end-to-end: reference pool (live, spot exactly 1 wad via sqrt_ratio =

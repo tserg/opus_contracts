@@ -1,3 +1,4 @@
+use opus::types::ekubo::PoolKey;
 use opus::types::{ReferencePool, ReferencePoolState};
 use starknet::ContractAddress;
 
@@ -7,7 +8,7 @@ pub trait INativeOracle<TContractState> {
     fn get_reference_pool(self: @TContractState, asset: ContractAddress) -> ReferencePool;
     fn get_reference_pool_state(self: @TContractState, asset: ContractAddress) -> ReferencePoolState;
     // setters
-    fn set_reference_pool(ref self: TContractState, asset: ContractAddress, reference_pool: ReferencePool);
+    fn set_reference_pool(ref self: TContractState, asset: ContractAddress, pool_key: PoolKey, minimum_liquidity: u128);
 }
 
 // Class adapter for Native yangs: assets priced by Ekubo alone (no off-chain feed), screened by
@@ -38,7 +39,7 @@ pub mod native_oracle {
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
     use starknet::{ContractAddress, get_block_timestamp};
-    use wadray::{RAY_PERCENT, WAD_ONE, Wad};
+    use wadray::{RAY_PERCENT, WAD_DECIMALS, WAD_ONE, Wad};
     use super::INativeOracle;
 
     //
@@ -182,15 +183,14 @@ pub mod native_oracle {
             self.reference_pool_state.read(asset)
         }
 
-        fn set_reference_pool(ref self: ContractState, asset: ContractAddress, reference_pool: ReferencePool) {
+        fn set_reference_pool(
+            ref self: ContractState, asset: ContractAddress, pool_key: PoolKey, minimum_liquidity: u128,
+        ) {
             self.access_control.assert_has_role(native_oracle_roles::SET_REFERENCE_POOL);
 
             assert(asset != self.oracle_token.read(), 'NAT: Oracle token');
-            assert(
-                reference_pool.pool_key.token0 == asset || reference_pool.pool_key.token1 == asset,
-                'NAT: Pool missing asset',
-            );
-            assert(reference_pool.minimum_liquidity.is_non_zero(), 'NAT: Zero minimum liquidity');
+            assert(pool_key.token0 == asset || pool_key.token1 == asset, 'NAT: Pool missing asset');
+            assert(minimum_liquidity.is_non_zero(), 'NAT: Zero minimum liquidity');
 
             // Distinctness invariant: the reference pool must not be a pool the oracle
             // extension draws on
@@ -198,16 +198,23 @@ pub mod native_oracle {
                 contract_address: self.ekubo_oracle.read().contract_address,
             }
                 .get_oracle_extension();
-            assert(reference_pool.pool_key.extension != oracle_extension, 'NAT: Pool is oracle pool');
+            assert(pool_key.extension != oracle_extension, 'NAT: Pool is oracle pool');
 
             // Config-time existence probe: an unknown or mistyped PoolKey reads as zero
             // liquidity and zero price on Ekubo Core, and the standing liquidity must
             // already clear the configured minimum
             let core: IEkuboCoreDispatcher = self.core.read();
-            let liquidity: u128 = core.get_pool_liquidity(reference_pool.pool_key);
-            assert(liquidity >= reference_pool.minimum_liquidity, 'NAT: Liquidity below minimum');
-            assert(core.get_pool_price(reference_pool.pool_key).sqrt_ratio.is_non_zero(), 'NAT: Zero pool price');
+            let liquidity: u128 = core.get_pool_liquidity(pool_key);
+            assert(liquidity >= minimum_liquidity, 'NAT: Liquidity below minimum');
+            assert(core.get_pool_price(pool_key).sqrt_ratio.is_non_zero(), 'NAT: Zero pool price');
 
+            // A token's decimals are fixed at its deployment, so they are read once here; at
+            // most 18, as for every token the oracle stack prices in wad
+            let token0_decimals: u8 = IERC20Dispatcher { contract_address: pool_key.token0 }.decimals();
+            let token1_decimals: u8 = IERC20Dispatcher { contract_address: pool_key.token1 }.decimals();
+            assert(token0_decimals <= WAD_DECIMALS && token1_decimals <= WAD_DECIMALS, 'NAT: Too many decimals');
+
+            let reference_pool = ReferencePool { pool_key, minimum_liquidity, token0_decimals, token1_decimals };
             self.reference_pool.write(asset, reference_pool);
 
             // A swapped-in venue starts with no liveness attested: zeroing the counters blocks a
@@ -255,7 +262,8 @@ pub mod native_oracle {
                 return Result::Ok((price, BoundDirective::DownAccelerated));
             }
 
-            let ReferencePool { pool_key, minimum_liquidity } = self.reference_pool.read(asset);
+            let reference_pool: ReferencePool = self.reference_pool.read(asset);
+            let pool_key: PoolKey = reference_pool.pool_key;
             if pool_key.token0.is_zero() {
                 // loop-safe: an unknown asset is the Seer's cue to skip, not a panic
                 return Result::Err('NAT: Unknown asset');
@@ -270,6 +278,7 @@ pub mod native_oracle {
             let now_ts: u64 = get_block_timestamp();
             if now_ts >= state.last_obs_ts + OBS_PERIOD {
                 let liquidity: u128 = ekubo_core.get_pool_liquidity(pool_key);
+                let minimum_liquidity: u128 = reference_pool.minimum_liquidity;
                 let live: bool = liquidity >= minimum_liquidity;
                 if !live {
                     self.emit(ReferencePoolLiquidityBelowMinimum { asset, pool_key, minimum_liquidity, liquidity });
@@ -288,7 +297,7 @@ pub mod native_oracle {
             // (2) agreement — compared fresh every call; a single divergence degrades
             // immediately (unlike liveness, which requires REQUIRED_LIVE_OBS consecutive
             // live observations to confirm)
-            let reference_price: Wad = self.reference_pool_spot_wad(ekubo_core, pool_key, asset);
+            let reference_price: Wad = self.reference_pool_spot_wad(ekubo_core, reference_pool, asset);
             if reference_price.is_zero() {
                 return Result::Err('NAT: Invalid reference price');
             }
@@ -336,10 +345,15 @@ pub mod native_oracle {
         // Spot price of `asset` in the reference pool's other token, in Wad.
         // Ekubo Core's `sqrt_ratio` is sqrt(token1/token0) in raw units as a Q64.128-style
         // value (< 2^192); squaring and shifting right by 128 yields the x128 raw ratio the
-        // shared converter expects. Returns 0 for an uninitialized pool or a zero intermediate.
+        // shared converter expects, scaled by the token decimals cached at configuration.
+        // Returns 0 for an uninitialized pool or a zero intermediate.
         fn reference_pool_spot_wad(
-            self: @ContractState, ekubo_core: IEkuboCoreDispatcher, pool: PoolKey, asset: ContractAddress,
+            self: @ContractState,
+            ekubo_core: IEkuboCoreDispatcher,
+            reference_pool: ReferencePool,
+            asset: ContractAddress,
         ) -> Wad {
+            let pool: PoolKey = reference_pool.pool_key;
             let pool_price: PoolPrice = ekubo_core.get_pool_price(pool);
             if pool_price.sqrt_ratio.is_zero() {
                 return Zero::zero();
@@ -349,8 +363,8 @@ pub mod native_oracle {
             let wide: u512 = pool_price.sqrt_ratio.wide_mul(pool_price.sqrt_ratio);
             let price_x128: u256 = u256 { low: wide.limb1, high: wide.limb2 };
 
-            let token0_decimals: u8 = IERC20Dispatcher { contract_address: pool.token0 }.decimals();
-            let token1_decimals: u8 = IERC20Dispatcher { contract_address: pool.token1 }.decimals();
+            let token0_decimals: u8 = reference_pool.token0_decimals;
+            let token1_decimals: u8 = reference_pool.token1_decimals;
 
             if asset == pool.token0 {
                 convert_ekubo_oracle_price_to_wad(price_x128, token0_decimals, token1_decimals)

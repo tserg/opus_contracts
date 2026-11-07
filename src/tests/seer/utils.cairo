@@ -17,7 +17,7 @@ pub mod seer_utils {
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::ekubo::PoolKey;
     use opus::types::pragma::{AggregationMode, PairSettings};
-    use opus::types::{GuardParams, ReferencePool, YangOracleClass};
+    use opus::types::{GuardParams, YangOracleClass};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::price_guard::IPriceGuardDispatcher;
     use snforge_std::{CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare};
@@ -317,10 +317,7 @@ pub mod seer_utils {
         // configured after market init — set_reference_pool probes pool liquidity and price
         let native_oracle = INativeOracleDispatcher { contract_address: native };
         cheat_caller_address(native, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        native_oracle
-            .set_reference_pool(
-                lords, ReferencePool { pool_key: lords_ref_pool(cfg), minimum_liquidity: REF_POOL_LIQUIDITY },
-            );
+        native_oracle.set_reference_pool(lords, lords_ref_pool(cfg), REF_POOL_LIQUIDITY);
 
         // Bootstrap sustained liveness for LORDS: eight periodic live observations, 6h apart
         bootstrap_native_liveness(cfg, lords);

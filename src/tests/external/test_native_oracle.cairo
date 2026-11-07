@@ -17,7 +17,7 @@ mod test_native_oracle {
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
     };
-    use starknet::get_block_timestamp;
+    use starknet::{ContractAddress, get_block_timestamp};
     use wadray::WAD_ONE;
 
     //
@@ -38,7 +38,13 @@ mod test_native_oracle {
 
         let mut spy = spy_events();
         let pool: PoolKey = native_utils::setup_eth(cfg);
-        let reference_pool = ReferencePool { pool_key: pool, minimum_liquidity: native_utils::REF_POOL_LIQUIDITY };
+        // both pool tokens (ETH and the reference counterpart) have 18 decimals
+        let reference_pool = ReferencePool {
+            pool_key: pool,
+            minimum_liquidity: native_utils::REF_POOL_LIQUIDITY,
+            token0_decimals: 18,
+            token1_decimals: 18,
+        };
         assert(native.get_reference_pool(cfg.eth) == reference_pool, 'wrong reference pool');
         spy
             .assert_emitted(
@@ -64,9 +70,7 @@ mod test_native_oracle {
 
         cheat_caller_address(cfg.native, common::BAD_GUY, CheatSpan::TargetCalls(1));
         INativeOracleDispatcher { contract_address: cfg.native }
-            .set_reference_pool(
-                cfg.eth, ReferencePool { pool_key: pool, minimum_liquidity: native_utils::REF_POOL_LIQUIDITY },
-            );
+            .set_reference_pool(cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
     }
 
     // Distinctness invariant: the reference pool must not be drawn on by the oracle extension
@@ -134,6 +138,63 @@ mod test_native_oracle {
         let pool: PoolKey = native_utils::eth_ref_pool(cfg);
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+    }
+
+    // Config-time decimals check: a pool token past 18 decimals has no wad-scale price
+    #[test]
+    #[should_panic(expected: 'NAT: Too many decimals')]
+    fn test_set_reference_pool_too_many_decimals_fail() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let counterpart: ContractAddress = common::deploy_token(
+            'Wide Token', 'WIDE', 19, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+
+        let pool = PoolKey { token1: counterpart, ..native_utils::eth_ref_pool(cfg) };
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+    }
+
+    // The decimals cached at configuration scale the reference price: ETH (18 decimals) against
+    // a 6-decimal counterpart at a raw 1:1 pool ratio is 10^12 counterpart units per ETH. Swapped
+    // or equal decimals would price it at 10^-12 or 1
+    #[test]
+    fn test_reference_price_uses_cached_decimals() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let counterpart: ContractAddress = common::deploy_token(
+            'Six Decimals', 'SIX', 6, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+
+        let pool = PoolKey { token1: counterpart, ..native_utils::eth_ref_pool(cfg) };
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+        let reference_pool = INativeOracleDispatcher { contract_address: cfg.native }.get_reference_pool(cfg.eth);
+        assert(reference_pool.token0_decimals == 18 && reference_pool.token1_decimals == 6, 'wrong cached decimals');
+
+        // the extension leg deliberately disagrees, so the fetch reports both prices
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, counterpart, SPOT_TWAP_DURATION, WAD_ONE.into(),
+        );
+        let mut spy = spy_events();
+        IClassOracleDispatcher { contract_address: cfg.native }.fetch(cfg.eth).unwrap();
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.native,
+                        native_contract::Event::ReferencePriceDiverged(
+                            native_contract::ReferencePriceDiverged {
+                                asset: cfg.eth,
+                                extension_price: WAD_ONE.into(),
+                                reference_price: (1000000000000 * WAD_ONE).into(),
+                            },
+                        ),
+                    ),
+                ],
+            );
     }
 
     // Loop safety: a priceable but unconfigured non-oracle asset errors instead of

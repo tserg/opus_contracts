@@ -418,12 +418,15 @@ fn unpack_guard_params_slot(slot: felt252) -> (Ray, Ray, u64) {
 }
 
 // Per-asset pinned reference market: the Ekubo pool the live-market check reads (which
-// must be distinct from every pool the oracle extension draws on) and the minimum
-// in-range liquidity it must show at each periodic observation to count as live
+// must be distinct from every pool the oracle extension draws on), the minimum in-range
+// liquidity it must show at each periodic observation to count as live, and the decimals of
+// the pool's two tokens, read from the tokens once at configuration instead of at every fetch
 #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
 pub struct ReferencePool {
     pub pool_key: ekubo::PoolKey,
     pub minimum_liquidity: u128,
+    pub token0_decimals: u8,
+    pub token1_decimals: u8,
 }
 
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
