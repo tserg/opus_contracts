@@ -200,8 +200,6 @@ pub mod price_guard_component {
             class: YangOracleClass,
             shrine: IShrineDispatcher,
         ) -> Wad {
-            let params: GuardParams = self.get_params(class);
-
             let (last_price, cumulative_last, interval_last) = shrine.get_current_yang_price(yang);
             let interval_now: u64 = get_block_timestamp() / TIME_INTERVAL;
             // Interval idempotence: once a guarded price is stored for an interval, further
@@ -212,9 +210,18 @@ pub mod price_guard_component {
             if interval_last == interval_now {
                 return last_price;
             }
+            // The band always contains the last stored price, so a repeat of it is accepted
+            // without reading the parameters or the history
+            if candidate == last_price {
+                self.reset_consecutive_clamps(yang);
+
+                return candidate;
+            }
+
+            let params: GuardParams = self.get_params(class);
             let n: u64 = min(interval_now - interval_last, MAX_SPEED_BAND_INTERVALS);
 
-            // Memory: trailing average of Shrine's cumulative price, with a linear lookback for
+            // Trailing average of Shrine's cumulative price, with a linear lookback for
             // a populated history slot at `now - max_lookback_intervals`, falling back to the
             // bookmark (the last stored price).
             // `interval_now >= minimum_depth_band_intervals + max_lookback_intervals` is assumed.
@@ -237,104 +244,108 @@ pub mod price_guard_component {
                 }
             }
 
-            // Upper bound: the speed band's edge, the depth band's ceiling, or the last price
-            let max_pct_increase: Ray = params.up_speed_limit * (n.into() * RAY_ONE).into();
-            let upper_speed_band: Wad = last_price + wadray::rmul_rw(max_pct_increase, last_price);
-            let upper_depth_band: Wad = wadray::rmul_rw(RAY_ONE.into() + params.depth_band_ceiling, trailing_avg_price);
-            let upper: Wad = if directive == BoundDirective::UpFrozen {
-                last_price
-            } else {
-                // A ceiling below the last stored price holds the price rather than pulling it down
-                max(min(upper_speed_band, upper_depth_band), last_price)
-            };
-
-            // Lower bound — two speeds: walking pace by default; under `DownAccelerated`,
-            // consecutive accelerated down-clamps double the effective down step (the acceleration)
-            let streak: ConsecutiveClamps = self.consecutive_clamps.read(yang);
-            let accelerated_clamps_prior: u32 = match streak {
-                ConsecutiveClamps::DownAccelerated(count) => count,
-                _ => 0,
-            };
-            let acceleration_doublings: u32 = if directive == BoundDirective::DownAccelerated {
-                min(accelerated_clamps_prior, MAX_ACCELERATION_DOUBLINGS)
-            } else {
-                0
-            };
-            let acceleration_multiplier: Ray = (2_u128.pow(acceleration_doublings) * RAY_ONE).into();
-            let max_pct_decrease: Ray = min(
-                params.down_speed_limit * acceleration_multiplier * (n.into() * RAY_ONE).into(), RAY_ONE.into(),
-            );
-            let depth_band_floor: Ray = if directive == BoundDirective::DownAccelerated {
-                min(params.depth_band_floor * acceleration_multiplier, RAY_ONE.into())
-            } else {
-                params.depth_band_floor
-            };
-            let lower_speed_band: Wad = last_price - min(wadray::rmul_rw(max_pct_decrease, last_price), last_price);
-            let lower_depth_band: Wad = min(
-                wadray::rmul_rw(RAY_ONE.into() - depth_band_floor, trailing_avg_price), trailing_avg_price,
-            );
-            // A floor above the last stored price holds the price rather than pushing it up
-            let lower: Wad = min(max(lower_speed_band, lower_depth_band), last_price);
-
-            if candidate > upper {
-                let final_price: Wad = upper;
-
-                let consecutive_clamps: ConsecutiveClamps = match streak {
-                    ConsecutiveClamps::Up(count) => ConsecutiveClamps::Up(count + 1),
-                    _ => ConsecutiveClamps::Up(1),
-                };
-                self.consecutive_clamps.write(yang, consecutive_clamps);
-
-                let bound: Bound = if directive == BoundDirective::UpFrozen || upper_depth_band < last_price {
-                    Bound::LastPrice
-                } else if upper_depth_band <= upper_speed_band {
-                    Bound::DepthBandEdge
+            // A rising candidate can meet only the upper bound and a falling one only the lower,
+            // since the band always contains the last stored price.
+            if candidate > last_price {
+                // Upper bound: the speed band's edge, the depth band's ceiling, or the last price
+                let max_pct_increase: Ray = params.up_speed_limit * (n.into() * RAY_ONE).into();
+                let upper_speed_band: Wad = last_price + wadray::rmul_rw(max_pct_increase, last_price);
+                let upper_depth_band: Wad = wadray::rmul_rw(
+                    RAY_ONE.into() + params.depth_band_ceiling, trailing_avg_price,
+                );
+                let upper: Wad = if directive == BoundDirective::UpFrozen {
+                    last_price
                 } else {
-                    Bound::SpeedBandEdge
+                    // A ceiling below the last stored price holds the price rather than pulling it down
+                    max(min(upper_speed_band, upper_depth_band), last_price)
                 };
 
-                self
-                    .emit(
-                        CandidateBounded {
-                            yang, candidate, bounded: final_price, trailing_avg_price, bound, consecutive_clamps,
-                        },
-                    );
+                if candidate > upper {
+                    let consecutive_clamps: ConsecutiveClamps = match self.consecutive_clamps.read(yang) {
+                        ConsecutiveClamps::Up(count) => ConsecutiveClamps::Up(count + 1),
+                        _ => ConsecutiveClamps::Up(1),
+                    };
+                    self.consecutive_clamps.write(yang, consecutive_clamps);
 
-                final_price
-            } else if candidate < lower {
-                let final_price: Wad = lower;
+                    let bound: Bound = if directive == BoundDirective::UpFrozen || upper_depth_band < last_price {
+                        Bound::LastPrice
+                    } else if upper_depth_band <= upper_speed_band {
+                        Bound::DepthBandEdge
+                    } else {
+                        Bound::SpeedBandEdge
+                    };
 
-                let consecutive_clamps: ConsecutiveClamps = if directive == BoundDirective::DownAccelerated {
-                    ConsecutiveClamps::DownAccelerated(accelerated_clamps_prior + 1)
-                } else {
-                    match streak {
-                        ConsecutiveClamps::Down(count) => ConsecutiveClamps::Down(count + 1),
-                        _ => ConsecutiveClamps::Down(1),
-                    }
-                };
-                self.consecutive_clamps.write(yang, consecutive_clamps);
+                    self
+                        .emit(
+                            CandidateBounded {
+                                yang, candidate, bounded: upper, trailing_avg_price, bound, consecutive_clamps,
+                            },
+                        );
 
-                let bound: Bound = if lower_depth_band > last_price {
-                    Bound::LastPrice
-                } else if lower_depth_band >= lower_speed_band {
-                    Bound::DepthBandEdge
-                } else {
-                    Bound::SpeedBandEdge
-                };
-
-                self
-                    .emit(
-                        CandidateBounded {
-                            yang, candidate, bounded: final_price, trailing_avg_price, bound, consecutive_clamps,
-                        },
-                    );
-
-                final_price
+                    return upper;
+                }
             } else {
-                self.reset_consecutive_clamps(yang);
+                // Lower bound — two speeds: walking pace by default; under `DownAccelerated`,
+                // consecutive accelerated down-clamps double the effective down step (the acceleration)
+                let streak: ConsecutiveClamps = self.consecutive_clamps.read(yang);
+                let accelerated_clamps_prior: u32 = match streak {
+                    ConsecutiveClamps::DownAccelerated(count) => count,
+                    _ => 0,
+                };
+                let acceleration_doublings: u32 = if directive == BoundDirective::DownAccelerated {
+                    min(accelerated_clamps_prior, MAX_ACCELERATION_DOUBLINGS)
+                } else {
+                    0
+                };
+                let acceleration_multiplier: Ray = (2_u128.pow(acceleration_doublings) * RAY_ONE).into();
+                let max_pct_decrease: Ray = min(
+                    params.down_speed_limit * acceleration_multiplier * (n.into() * RAY_ONE).into(), RAY_ONE.into(),
+                );
+                let depth_band_floor: Ray = if directive == BoundDirective::DownAccelerated {
+                    min(params.depth_band_floor * acceleration_multiplier, RAY_ONE.into())
+                } else {
+                    params.depth_band_floor
+                };
+                let lower_speed_band: Wad = last_price - min(wadray::rmul_rw(max_pct_decrease, last_price), last_price);
+                let lower_depth_band: Wad = min(
+                    wadray::rmul_rw(RAY_ONE.into() - depth_band_floor, trailing_avg_price), trailing_avg_price,
+                );
+                // A floor above the last stored price holds the price rather than pushing it up
+                let lower: Wad = min(max(lower_speed_band, lower_depth_band), last_price);
 
-                candidate
+                if candidate < lower {
+                    let consecutive_clamps: ConsecutiveClamps = if directive == BoundDirective::DownAccelerated {
+                        ConsecutiveClamps::DownAccelerated(accelerated_clamps_prior + 1)
+                    } else {
+                        match streak {
+                            ConsecutiveClamps::Down(count) => ConsecutiveClamps::Down(count + 1),
+                            _ => ConsecutiveClamps::Down(1),
+                        }
+                    };
+                    self.consecutive_clamps.write(yang, consecutive_clamps);
+
+                    let bound: Bound = if lower_depth_band > last_price {
+                        Bound::LastPrice
+                    } else if lower_depth_band >= lower_speed_band {
+                        Bound::DepthBandEdge
+                    } else {
+                        Bound::SpeedBandEdge
+                    };
+
+                    self
+                        .emit(
+                            CandidateBounded {
+                                yang, candidate, bounded: lower, trailing_avg_price, bound, consecutive_clamps,
+                            },
+                        );
+
+                    return lower;
+                }
             }
+
+            self.reset_consecutive_clamps(yang);
+
+            candidate
         }
     }
 }
