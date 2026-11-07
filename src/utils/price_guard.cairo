@@ -18,7 +18,7 @@ pub trait IPriceGuard<TContractState> {
 #[starknet::component]
 pub mod price_guard_component {
     use core::cmp::{max, min};
-    use core::num::traits::{Pow, Zero};
+    use core::num::traits::Zero;
     use opus::core::shrine::shrine::TIME_INTERVAL;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{Bound, BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
@@ -47,7 +47,7 @@ pub mod price_guard_component {
     pub const MAX_SPEED_BAND_INTERVALS: u64 = 48;
 
     // Cap on the doublings the `DownAccelerated` fast lane applies to the down step
-    // (2^4 = 16x)
+    // (2^4 = 16x); the multiplier lookup in `bound` covers exactly 0..=4
     pub const MAX_ACCELERATION_DOUBLINGS: u32 = 4;
 
     //
@@ -297,12 +297,22 @@ pub mod price_guard_component {
                 } else {
                     0
                 };
-                let acceleration_multiplier: Ray = (2_u128.pow(acceleration_doublings) * RAY_ONE).into();
+                // 2^acceleration_doublings by lookup; `pow` costs more than the whole table
+                let acceleration_multiplier: u128 = match acceleration_doublings {
+                    0 => 1,
+                    1 => 2,
+                    2 => 4,
+                    3 => 8,
+                    4 => 16,
+                    _ => core::panic_with_felt252('PG: Doublings out of range'),
+                };
+                // The multiplier and `n` are whole numbers, so lifting their product scales the
+                // speed limit by both exactly, in one Ray product instead of two
                 let max_pct_decrease: Ray = min(
-                    params.down_speed_limit * acceleration_multiplier * (n.into() * RAY_ONE).into(), RAY_ONE.into(),
+                    params.down_speed_limit * ((acceleration_multiplier * n.into()) * RAY_ONE).into(), RAY_ONE.into(),
                 );
                 let depth_band_floor: Ray = if directive == BoundDirective::DownAccelerated {
-                    min(params.depth_band_floor * acceleration_multiplier, RAY_ONE.into())
+                    min(params.depth_band_floor * (acceleration_multiplier * RAY_ONE).into(), RAY_ONE.into())
                 } else {
                     params.depth_band_floor
                 };
