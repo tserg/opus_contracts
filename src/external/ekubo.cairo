@@ -5,7 +5,6 @@ pub mod ekubo {
     use core::num::traits::Zero;
     use opus::external::interfaces::IEkuboOracleExtensionDispatcherTrait;
     use opus::external::roles::ekubo_roles;
-    use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IEkuboReferencePool::IEkuboReferencePool;
     use opus::interfaces::IOracle::IOracle;
     use opus::types::QuoteTokenInfo;
@@ -172,14 +171,17 @@ pub mod ekubo {
     #[abi(embed_v0)]
     impl IEkuboReferencePoolImpl of IEkuboReferencePool<ContractState> {
         fn get_pair_price(
-            self: @ContractState, asset: ContractAddress, counterpart: ContractAddress, duration: u64,
+            self: @ContractState,
+            asset: ContractAddress,
+            asset_decimals: u8,
+            counterpart: ContractAddress,
+            counterpart_decimals: u8,
+            duration: u64,
         ) -> Wad {
             let price_x128: u256 = self
                 .ekubo_oracle_adapter
                 .get_oracle_extension()
                 .get_price_x128_over_last(asset, counterpart, duration);
-            let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
-            let counterpart_decimals: u8 = IERC20Dispatcher { contract_address: counterpart }.decimals();
             convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals)
         }
     }

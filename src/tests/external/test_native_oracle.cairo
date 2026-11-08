@@ -155,16 +155,33 @@ mod test_native_oracle {
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
     }
 
-    // The decimals cached at configuration scale the reference price: ETH (18 decimals) against
-    // a 6-decimal counterpart at a raw 1:1 pool ratio is 10^12 counterpart units per ETH. Swapped
-    // or equal decimals would price it at 10^-12 or 1
+    // The decimals cached at configuration scale both legs of the agreement check, in either pool
+    // orientation: ETH (18 decimals) against a 6-decimal counterpart at a raw 1:1 pool ratio is
+    // 10^12 counterpart units per ETH, and the extension leg set at 1 wad reads back as 1 wad only
+    // with each token's decimals in its own place; swapped or equal decimals misprice either leg
+    // by a factor of 10^12 or more
     #[test]
     fn test_reference_price_uses_cached_decimals() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
+        let class = IClassOracleDispatcher { contract_address: cfg.native };
         let counterpart: ContractAddress = common::deploy_token(
             'Six Decimals', 'SIX', 6, WAD_ONE.into(), common::ADMIN, Option::None,
         );
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
+        // the extension leg deliberately disagrees, so each fetch reports both prices
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, counterpart, SPOT_TWAP_DURATION, WAD_ONE.into(),
+        );
+        let expected_divergence = (
+            cfg.native,
+            native_contract::Event::ReferencePriceDiverged(
+                native_contract::ReferencePriceDiverged {
+                    asset: cfg.eth, extension_price: WAD_ONE.into(), reference_price: (1000000000000 * WAD_ONE).into(),
+                },
+            ),
+        );
 
+        // ETH as token0
         let pool = PoolKey { token1: counterpart, ..native_utils::eth_ref_pool(cfg) };
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
@@ -172,29 +189,19 @@ mod test_native_oracle {
         let reference_pool = INativeOracleDispatcher { contract_address: cfg.native }.get_reference_pool(cfg.eth);
         assert(reference_pool.token0_decimals == 18 && reference_pool.token1_decimals == 6, 'wrong cached decimals');
 
-        // the extension leg deliberately disagrees, so the fetch reports both prices
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
-        ekubo_utils::set_pair_wad_price_for_period(
-            cfg.mock_ekubo, cfg.eth, counterpart, SPOT_TWAP_DURATION, WAD_ONE.into(),
-        );
         let mut spy = spy_events();
-        IClassOracleDispatcher { contract_address: cfg.native }.fetch(cfg.eth).unwrap();
+        class.fetch(cfg.eth).unwrap();
+        spy.assert_emitted(@array![expected_divergence]);
 
-        spy
-            .assert_emitted(
-                @array![
-                    (
-                        cfg.native,
-                        native_contract::Event::ReferencePriceDiverged(
-                            native_contract::ReferencePriceDiverged {
-                                asset: cfg.eth,
-                                extension_price: WAD_ONE.into(),
-                                reference_price: (1000000000000 * WAD_ONE).into(),
-                            },
-                        ),
-                    ),
-                ],
-            );
+        // ETH as token1: the same raw 1:1 ratio, read in the other direction
+        let pool = PoolKey { token0: counterpart, token1: cfg.eth, ..native_utils::eth_ref_pool(cfg) };
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+
+        let mut spy = spy_events();
+        class.fetch(cfg.eth).unwrap();
+        spy.assert_emitted(@array![expected_divergence]);
     }
 
     // Loop safety: a priceable but unconfigured non-oracle asset errors instead of

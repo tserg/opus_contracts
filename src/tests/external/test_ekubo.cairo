@@ -204,12 +204,12 @@ mod test_ekubo {
             .span();
         ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
 
-        // a single converted pair price, against any counterpart token
-        let usdc_price: Wad = pair_price_view.get_pair_price(eth, *quote_tokens.at(1), SPOT_TWAP_DURATION);
+        // a single converted pair price, against any counterpart token (ETH 18, USDC 6 decimals)
+        let usdc_price: Wad = pair_price_view.get_pair_price(eth, 18, *quote_tokens.at(1), 6, SPOT_TWAP_DURATION);
         assert_eq!(usdc_price, (1001 * WAD_ONE).into(), "wrong pair price");
 
-        // an unset pair returns zero
-        let unset_price: Wad = pair_price_view.get_pair_price(eth, *quote_tokens.at(0), 120);
+        // an unset pair returns zero (DAI 18 decimals)
+        let unset_price: Wad = pair_price_view.get_pair_price(eth, 18, *quote_tokens.at(0), 18, 120);
         assert(unset_price.is_zero(), 'price should be zero');
     }
 }

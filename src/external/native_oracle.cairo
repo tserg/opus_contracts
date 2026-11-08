@@ -301,13 +301,13 @@ pub mod native_oracle {
             if reference_price.is_zero() {
                 return Result::Err('NAT: Invalid reference price');
             }
-            let counterpart: ContractAddress = if pool_key.token0 == asset {
-                pool_key.token1
+            let (counterpart, asset_decimals, counterpart_decimals) = if pool_key.token0 == asset {
+                (pool_key.token1, reference_pool.token0_decimals, reference_pool.token1_decimals)
             } else {
-                pool_key.token0
+                (pool_key.token0, reference_pool.token1_decimals, reference_pool.token0_decimals)
             };
             let extension_price: Wad = IEkuboReferencePoolDispatcher { contract_address: ekubo_oracle.contract_address }
-                .get_pair_price(asset, counterpart, SPOT_TWAP_DURATION);
+                .get_pair_price(asset, asset_decimals, counterpart, counterpart_decimals, SPOT_TWAP_DURATION);
 
             // a zero extension price (no data for the pair) deviates from any positive
             // reference by 100% of it > EPSILON, so it needs no separate zero check
