@@ -395,21 +395,22 @@ mod test_independent_oracle {
     fn test_set_pair_settings() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let asset: ContractAddress = common::deploy_token(
+            'Asset', 'AST', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
         let mut spy = spy_events();
 
         let settings = independent_utils::eth_pair_settings();
-        set_pair_settings(cfg, common::NON_ZERO_ADDR, settings);
+        set_pair_settings(cfg, asset, settings);
 
-        assert(independent.get_pair_settings(common::NON_ZERO_ADDR) == settings, 'settings not stored');
+        assert(independent.get_pair_settings(asset) == settings, 'settings not stored');
         spy
             .assert_emitted(
                 @array![
                     (
                         cfg.independent,
                         independent_contract::Event::PairSettingsUpdated(
-                            independent_contract::PairSettingsUpdated {
-                                asset: common::NON_ZERO_ADDR, pair_settings: settings,
-                            },
+                            independent_contract::PairSettingsUpdated { asset, pair_settings: settings },
                         ),
                     ),
                 ],
@@ -421,6 +422,17 @@ mod test_independent_oracle {
     fn test_set_pair_settings_zero_asset_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         set_pair_settings(cfg, Zero::zero(), independent_utils::eth_pair_settings());
+    }
+
+    // Config-time decimals check: a token past 18 decimals has no wad-scale price
+    #[test]
+    #[should_panic(expected: 'IND: Too many decimals')]
+    fn test_set_pair_settings_too_many_decimals_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let asset: ContractAddress = common::deploy_token(
+            'Wide Token', 'WIDE', 19, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        set_pair_settings(cfg, asset, independent_utils::eth_pair_settings());
     }
 
     // Pragma reports zero decimals for a pair it does not serve

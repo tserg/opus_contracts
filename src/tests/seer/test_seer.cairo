@@ -20,7 +20,9 @@ mod test_seer {
     use opus::tests::seer::utils::seer_utils::SeerTestConfig;
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::pragma::PragmaPricesResponse;
-    use opus::types::{BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangOracleClass, YangSuspensionStatus};
+    use opus::types::{
+        AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangOracleClass, YangSuspensionStatus,
+    };
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
@@ -369,7 +371,7 @@ mod test_seer {
         let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: cfg.independent }
             .get_ekubo_oracle();
         let lords_fetched: Wad = (*IOracleDispatcher { contract_address: ekubo }
-            .fetch_prices(array![cfg.lords].span())
+            .fetch_prices(array![AssetInfo { address: cfg.lords, decimals: 18 }].span())
             .at(0))
             .unwrap();
 

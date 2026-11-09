@@ -7,7 +7,7 @@ pub mod ekubo {
     use opus::external::roles::ekubo_roles;
     use opus::interfaces::IEkuboReferencePool::IEkuboReferencePool;
     use opus::interfaces::IOracle::IOracle;
-    use opus::types::{QuoteTokenInfo, TokenPair};
+    use opus::types::{AssetInfo, QuoteTokenInfo, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
     use starknet::ContractAddress;
@@ -138,7 +138,7 @@ pub mod ekubo {
             array![self.ekubo_oracle_adapter.get_oracle_extension().contract_address].span()
         }
 
-        fn fetch_prices(ref self: ContractState, assets: Span<ContractAddress>) -> Span<Result<Wad, felt252>> {
+        fn fetch_prices(ref self: ContractState, assets: Span<AssetInfo>) -> Span<Result<Wad, felt252>> {
             // The pessimistic quote: the median across quote tokens of the spot quotes and of
             // the long (stored `twap_duration`) quotes separately, then the lower of the two
             // medians — the pessimistic of two venue-consensus prices, mirroring the Pragma
@@ -160,7 +160,7 @@ pub mod ekubo {
                 let median_price: Wad = min(median_of_three(spot_quotes), median_of_three(long_quotes));
 
                 let price: Result<Wad, felt252> = if median_price.is_zero() {
-                    self.emit(InvalidPriceUpdate { yang: *asset, spot_quotes, long_quotes });
+                    self.emit(InvalidPriceUpdate { yang: *asset.address, spot_quotes, long_quotes });
                     Result::Err('EKB: Invalid price update')
                 } else {
                     Result::Ok(median_price)

@@ -209,6 +209,14 @@ pub struct TokenPair {
     pub counterpart_decimals: u8,
 }
 
+// An asset for the pessimistic oracle to price, with its decimals supplied by the caller (cached at
+// configuration) so pricing makes no token calls
+#[derive(Copy, Debug, Drop, PartialEq, Serde)]
+pub struct AssetInfo {
+    pub address: ContractAddress,
+    pub decimals: u8,
+}
+
 //
 // Pragma
 //

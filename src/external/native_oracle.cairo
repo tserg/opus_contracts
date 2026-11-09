@@ -32,7 +32,7 @@ pub mod native_oracle {
     use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::types::ekubo::{PoolKey, PoolPrice};
-    use opus::types::{BoundDirective, ReferencePool, ReferencePoolState, TokenPair};
+    use opus::types::{AssetInfo, BoundDirective, ReferencePool, ReferencePoolState, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds};
     use starknet::storage::{
@@ -89,6 +89,9 @@ pub mod native_oracle {
         core: IEkuboCoreDispatcher,
         // The oracle token used by Ekubo, and which does not need a reference pool
         oracle_token: ContractAddress,
+        // The oracle token's decimals, read from the token once at construction; every other asset's
+        // come from its reference pool
+        oracle_token_decimals: u8,
         // Mapping of each asset to its pinned reference market (pool key + minimum liquidity)
         reference_pool: Map<ContractAddress, ReferencePool>,
         // Mapping of each asset to its reference pool state
@@ -164,9 +167,15 @@ pub mod native_oracle {
         assert(ekubo_oracle.is_non_zero(), 'NAT: Zero ekubo oracle');
         assert(oracle_token.is_non_zero(), 'NAT: Zero oracle token');
 
+        // A token's decimals are fixed at its deployment, so they are read once here; at most 18,
+        // as for every token the oracle stack prices in wad
+        let oracle_token_decimals: u8 = IERC20Dispatcher { contract_address: oracle_token }.decimals();
+        assert(oracle_token_decimals <= WAD_DECIMALS, 'NAT: Too many decimals');
+
         self.core.write(IEkuboCoreDispatcher { contract_address: core });
         self.ekubo_oracle.write(IOracleDispatcher { contract_address: ekubo_oracle });
         self.oracle_token.write(oracle_token);
+        self.oracle_token_decimals.write(oracle_token_decimals);
     }
 
     //
@@ -247,12 +256,13 @@ pub mod native_oracle {
         reference_pool: ReferencePool,
     }
 
-    // Each asset after a batch's first pass: settled (a pricing error, an unknown asset, or the
-    // oracle token, which has no reference pool to check), or awaiting its reference pool check
+    // Each asset's configuration in this adapter: unknown (not priced), the oracle token (no
+    // reference pool to check), or an asset with a reference pool
     #[derive(Copy, Drop)]
-    enum Pricing {
-        Settled: Result<(Wad, BoundDirective), felt252>,
-        Pending: ReferencePoolCheck,
+    enum AssetConfiguration {
+        Unknown,
+        OracleToken,
+        ReferencePool: ReferencePool,
     }
 
     //
@@ -276,35 +286,39 @@ pub mod native_oracle {
             let ekubo_oracle: IOracleDispatcher = self.ekubo_oracle.read();
             let oracle_token: ContractAddress = self.oracle_token.read();
 
-            // First pass: pricing for every asset in one call, propagating the pessimistic
-            // oracle's error unchanged ('EKB: ...'). The oracle token has no reference pool to check:
-            // arbitrage across its quote pools (the pricing venues) is assumed. Every other priced
-            // asset awaits its reference pool check, whose extension prices for the agreement leg
-            // are then read in one call
-            let mut prices: Span<Result<Wad, felt252>> = ekubo_oracle.fetch_prices(assets);
-            let mut pricings: Array<Pricing> = Default::default();
+            // First pass: each asset's configuration, read before pricing so that its cached decimals
+            // price it without a token call. An unknown asset is the Seer's cue to skip (loop-safe, not a
+            // panic) and is not priced. The oracle token has no reference pool to check: arbitrage
+            // across its quote pools (the pricing venues) is assumed
+            let mut configurations: Array<AssetConfiguration> = Default::default();
+            let mut priced_assets: Array<AssetInfo> = Default::default();
             let mut pairs: Array<TokenPair> = Default::default();
             for asset in assets {
                 let asset: ContractAddress = *asset;
-                let pricing: Pricing = match *prices.pop_front().unwrap() {
-                    Result::Err(error) => Pricing::Settled(Result::Err(error)),
-                    Result::Ok(price) => {
-                        if asset == oracle_token {
-                            Pricing::Settled(Result::Ok((price, BoundDirective::DownAccelerated)))
-                        } else {
-                            let reference_pool: ReferencePool = self.reference_pool.read(asset);
-                            if reference_pool.pool_key.token0.is_zero() {
-                                // loop-safe: an unknown asset is the Seer's cue to skip, not a panic
-                                Pricing::Settled(Result::Err('NAT: Unknown asset'))
-                            } else {
-                                pairs.append(agreement_pair(asset, reference_pool));
-                                Pricing::Pending(ReferencePoolCheck { asset, price, reference_pool })
-                            }
-                        }
-                    },
+                let configuration: AssetConfiguration = if asset == oracle_token {
+                    priced_assets.append(AssetInfo { address: asset, decimals: self.oracle_token_decimals.read() });
+                    AssetConfiguration::OracleToken
+                } else {
+                    let reference_pool: ReferencePool = self.reference_pool.read(asset);
+                    if reference_pool.pool_key.token0.is_zero() {
+                        AssetConfiguration::Unknown
+                    } else {
+                        let pair: TokenPair = agreement_pair(asset, reference_pool);
+                        priced_assets.append(AssetInfo { address: asset, decimals: pair.asset_decimals });
+                        pairs.append(pair);
+                        AssetConfiguration::ReferencePool(reference_pool)
+                    }
                 };
-                pricings.append(pricing);
+                configurations.append(configuration);
             }
+
+            // Pricing, then the agreement legs' extension prices, each in one call. An asset whose
+            // pricing fails still has its extension price read, which keeps the two spans aligned
+            let mut prices: Span<Result<Wad, felt252>> = if priced_assets.is_empty() {
+                array![].span()
+            } else {
+                ekubo_oracle.fetch_prices(priced_assets.span())
+            };
             let mut extension_prices: Span<Wad> = if pairs.is_empty() {
                 array![].span()
             } else {
@@ -312,16 +326,31 @@ pub mod native_oracle {
                     .get_pair_prices(pairs.span(), SPOT_TWAP_DURATION)
             };
 
-            // Second pass: each reference pool check in input order, each reading and writing its asset's
-            // state in turn
+            // Second pass, in input order: a pricing error propagates the pessimistic oracle's error
+            // unchanged ('EKB: ...'), and each reference pool check reads and writes its asset's state
+            // in turn
             let ekubo_core: IEkuboCoreDispatcher = self.core.read();
             let now_ts: u64 = get_block_timestamp();
+            let mut configurations: Span<AssetConfiguration> = configurations.span();
             let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
-            for pricing in pricings {
-                let result: Result<(Wad, BoundDirective), felt252> = match pricing {
-                    Pricing::Settled(result) => result,
-                    Pricing::Pending(pending) => self
-                        .reference_pool_check(pending, *extension_prices.pop_front().unwrap(), ekubo_core, now_ts),
+            for asset in assets {
+                let asset: ContractAddress = *asset;
+                let result: Result<(Wad, BoundDirective), felt252> = match *configurations.pop_front().unwrap() {
+                    AssetConfiguration::Unknown => Result::Err('NAT: Unknown asset'),
+                    AssetConfiguration::OracleToken => match *prices.pop_front().unwrap() {
+                        Result::Ok(price) => Result::Ok((price, BoundDirective::DownAccelerated)),
+                        Result::Err(error) => Result::Err(error),
+                    },
+                    AssetConfiguration::ReferencePool(reference_pool) => {
+                        let extension_price: Wad = *extension_prices.pop_front().unwrap();
+                        match *prices.pop_front().unwrap() {
+                            Result::Ok(price) => {
+                                let pending: ReferencePoolCheck = ReferencePoolCheck { asset, price, reference_pool };
+                                self.reference_pool_check(pending, extension_price, ekubo_core, now_ts)
+                            },
+                            Result::Err(error) => Result::Err(error),
+                        }
+                    },
                 };
                 results.append(result);
             }

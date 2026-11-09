@@ -9,7 +9,7 @@ mod test_ekubo {
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
     use opus::tests::external::utils::ekubo_utils::EkuboTestConfig;
-    use opus::types::TokenPair;
+    use opus::types::{AssetInfo, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{
         IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait, ekubo_oracle_adapter_component,
     };
@@ -95,7 +95,9 @@ mod test_ekubo {
         );
         ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
 
-        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
+        let result: Result<Wad, felt252> = *oracle
+            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
+            .at(0);
         assert(result.is_ok(), 'fetch price failed');
         // min(median(60s legs), median(6h legs)) = min(1050, 1000) = the 6h median
         assert_eq!(result.unwrap(), (1000 * WAD_ONE).into(), "wrong pessimistic median");
@@ -121,7 +123,9 @@ mod test_ekubo {
             ekubo_utils::set_pair_wad_price_for_period(mock_ekubo, eth, third_quote, *period, (1010 * WAD_ONE).into());
         }
 
-        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
+        let result: Result<Wad, felt252> = *oracle
+            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
+            .at(0);
         assert(result.is_ok(), 'fetch price failed');
         // both duration medians are median(0, 1000, 1010) = 1000 = min of the non-zero legs
         assert_eq!(result.unwrap(), (1000 * WAD_ONE).into(), "wrong zero-leg median");
@@ -154,7 +158,9 @@ mod test_ekubo {
             mock_ekubo, eth, *quote_tokens.at(2), ekubo_utils::EKUBO_TWAP_DURATION, (5000 * WAD_ONE).into(),
         );
 
-        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
+        let result: Result<Wad, felt252> = *oracle
+            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
+            .at(0);
         assert(result.is_ok(), 'fetch price failed');
         // min(median(0, 2000, 3000), median(4000, 0, 5000)) = min(2000, 4000) = 2000
         assert_eq!(result.unwrap(), (2000 * WAD_ONE).into(), "wrong cross-zero median");
@@ -170,7 +176,9 @@ mod test_ekubo {
 
         let mut spy = spy_events();
 
-        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
+        let result: Result<Wad, felt252> = *oracle
+            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
+            .at(0);
         assert(result.is_err(), 'fetch price should fail');
         assert(result.unwrap_err() == 'EKB: Invalid price update', 'wrong err');
 
@@ -206,7 +214,11 @@ mod test_ekubo {
         ekubo_utils::set_uniform_wad_price(mock_ekubo, eth, quote_tokens, (1000 * WAD_ONE).into());
 
         let mut spy = spy_events();
-        let results: Span<Result<Wad, felt252>> = oracle.fetch_prices(array![wbtc, eth].span());
+        let assets: Span<AssetInfo> = array![
+            AssetInfo { address: wbtc, decimals: 8 }, AssetInfo { address: eth, decimals: 18 },
+        ]
+            .span();
+        let results: Span<Result<Wad, felt252>> = oracle.fetch_prices(assets);
 
         assert_eq!(results.len(), 2, "wrong result count");
         assert((*results.at(0)).unwrap_err() == 'EKB: Invalid price update', 'unpriced asset should fail');

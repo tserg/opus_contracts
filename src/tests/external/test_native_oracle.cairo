@@ -155,11 +155,11 @@ mod test_native_oracle {
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
     }
 
-    // The decimals cached at configuration scale both legs of the agreement check, in either pool
-    // orientation: ETH (18 decimals) against a 6-decimal counterpart at a raw 1:1 pool ratio is
-    // 10^12 counterpart units per ETH, and the extension leg set at 1 wad reads back as 1 wad only
-    // with each token's decimals in its own place; swapped or equal decimals misprice either leg
-    // by a factor of 10^12 or more
+    // The decimals cached at configuration price the asset and scale both legs of the agreement
+    // check, in either pool orientation: ETH (18 decimals) against a 6-decimal counterpart at a raw
+    // 1:1 pool ratio is 10^12 counterpart units per ETH, and the extension leg set at 1 wad reads
+    // back as 1 wad only with each token's decimals in its own place; swapped or equal decimals
+    // misprice the asset or either leg by a factor of 10^12 or more
     #[test]
     fn test_reference_price_uses_cached_decimals() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
@@ -190,7 +190,8 @@ mod test_native_oracle {
         assert(reference_pool.token0_decimals == 18 && reference_pool.token1_decimals == 6, 'wrong cached decimals');
 
         let mut spy = spy_events();
-        common::fetch_one(class, cfg.eth).unwrap();
+        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price, ETH as token0");
         spy.assert_emitted(@array![expected_divergence]);
 
         // ETH as token1: the same raw 1:1 ratio, read in the other direction
@@ -200,19 +201,18 @@ mod test_native_oracle {
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
 
         let mut spy = spy_events();
-        common::fetch_one(class, cfg.eth).unwrap();
+        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price, ETH as token1");
         spy.assert_emitted(@array![expected_divergence]);
     }
 
-    // Loop safety: a priceable but unconfigured non-oracle asset errors instead of
-    // panicking. (Pricing runs before the reference-pool lookup, so an asset with no
-    // extension data at all surfaces the ekubo error first — hence the seeded quotes.)
+    // Loop safety: an unconfigured non-oracle asset errors instead of panicking, and is never
+    // priced: its reference-pool lookup runs first, so even an asset with no extension data at all
+    // reports the configuration error
     #[test]
     fn test_fetch_unknown_asset() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let class = IClassOracleDispatcher { contract_address: cfg.native };
-
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
 
         let result = common::fetch_one(class, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
@@ -230,10 +230,14 @@ mod test_native_oracle {
         // reference spot 1 wad; the extension leg agrees at 1 wad
         native_utils::setup_eth(cfg);
 
-        // an asset with no pricing data, and a priced asset with no reference pool
+        // an asset with a reference pool but no pricing data, and a priced asset with no reference pool
         let unpriced: ContractAddress = common::deploy_token(
             'Unpriced', 'UNP', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
+        let unpriced_pool = PoolKey { token0: unpriced, ..native_utils::eth_ref_pool(cfg) };
+        cfg.mock_core.set_pool_liquidity(unpriced_pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(unpriced_pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, unpriced, unpriced_pool, native_utils::REF_POOL_LIQUIDITY);
         let unknown: ContractAddress = common::deploy_token(
             'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );

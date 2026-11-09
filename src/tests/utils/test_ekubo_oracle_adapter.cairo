@@ -7,6 +7,7 @@ mod test_ekubo_oracle_adapter {
     };
     use opus::tests::common;
     use opus::tests::utils::mock_ekubo_oracle_adapter::mock_ekubo_oracle_adapter;
+    use opus::types::AssetInfo;
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::{
         EkuboOracleAdapterHelpers, MIN_TWAP_DURATION,
     };
@@ -249,7 +250,10 @@ mod test_ekubo_oracle_adapter {
         // batched: both durations in one call, in input order
         let quotes_per_asset: Span<Span<Span<Wad>>> = state
             .ekubo_oracle_adapter
-            .get_quotes_for_durations(array![eth].span(), array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
+            .get_quotes_for_durations(
+                array![AssetInfo { address: eth, decimals: 18 }].span(),
+                array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span(),
+            );
         let quotes_per_duration: Span<Span<Wad>> = *quotes_per_asset.at(0);
         assert_eq!(*quotes_per_duration.at(0), expected_spot, "wrong batched spot quotes");
         assert_eq!(*quotes_per_duration.at(1), expected_long, "wrong batched long quotes");

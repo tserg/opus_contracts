@@ -18,7 +18,7 @@ pub mod ekubo_oracle_adapter_component {
     use core::num::traits::Zero;
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
-    use opus::types::QuoteTokenInfo;
+    use opus::types::{AssetInfo, QuoteTokenInfo};
     use opus::utils::math::convert_ekubo_oracle_price_to_wad;
     use starknet::ContractAddress;
     use starknet::storage::{
@@ -102,28 +102,32 @@ pub mod ekubo_oracle_adapter_component {
             self.twap_duration.read()
         }
 
+        // Reads the asset's decimals from the token, for callers without them cached (the receptor)
         fn get_quotes(self: @ComponentState<TContractState>, asset: ContractAddress) -> Span<Wad> {
-            *(*self.get_quotes_for_durations(array![asset].span(), array![self.twap_duration.read()].span()).at(0))
+            let decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
+            let durations: Span<u64> = array![self.twap_duration.read()].span();
+            *(*self.get_quotes_for_durations(array![AssetInfo { address: asset, decimals }].span(), durations).at(0))
                 .at(0)
         }
 
         // Quotes for each of `assets` at each of `durations`, indexed [asset][duration][quote
-        // token]; the extension and the quote tokens are read once for the whole batch
+        // token]; the extension and the quote tokens are read once for the whole batch, and each
+        // asset's decimals come from the caller
         fn get_quotes_for_durations(
-            self: @ComponentState<TContractState>, assets: Span<ContractAddress>, durations: Span<u64>,
+            self: @ComponentState<TContractState>, assets: Span<AssetInfo>, durations: Span<u64>,
         ) -> Span<Span<Span<Wad>>> {
             let oracle_extension = self.oracle_extension.read();
             let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
 
             let mut quotes_per_asset: Array<Span<Span<Wad>>> = Default::default();
-            for asset in assets {
-                let base_decimals: u8 = IERC20Dispatcher { contract_address: *asset }.decimals();
+            for asset_info in assets {
+                let AssetInfo { address: asset, decimals: base_decimals } = *asset_info;
 
                 let mut quotes_per_duration: Array<Span<Wad>> = Default::default();
                 for duration in durations {
                     let mut quotes: Array<Wad> = Default::default();
                     for info in quote_tokens {
-                        let quote: u256 = oracle_extension.get_price_x128_over_last(*asset, *info.address, *duration);
+                        let quote: u256 = oracle_extension.get_price_x128_over_last(asset, *info.address, *duration);
                         quotes.append(convert_ekubo_oracle_price_to_wad(quote, base_decimals, *info.decimals));
                     }
                     quotes_per_duration.append(quotes.span());

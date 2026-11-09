@@ -32,15 +32,16 @@ pub mod independent_oracle {
     };
     use opus::external::roles::independent_oracle_roles;
     use opus::interfaces::IClassOracle::IClassOracle;
+    use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
-    use opus::types::BoundDirective;
     use opus::types::pragma::{AggregationMode, DataType, PairSettings, PragmaPricesResponse};
+    use opus::types::{AssetInfo, BoundDirective};
     use opus::utils::math::{deviation_exceeds, fixed_point_to_wad};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
     use starknet::{ContractAddress, get_block_timestamp};
-    use wadray::{RAY_PERCENT, Ray, Wad};
+    use wadray::{RAY_PERCENT, Ray, WAD_DECIMALS, Wad};
     use super::IIndependentOracle;
 
     //
@@ -94,6 +95,10 @@ pub mod independent_oracle {
         // A mapping between an asset's address and its pair settings in Pragma
         // (asset address) -> (PairSettings struct)
         pair_settings: Map<ContractAddress, PairSettings>,
+        // A mapping between an asset's address and its decimals, read from the token once at
+        // configuration so that pricing makes no token calls
+        // (asset address) -> (decimals)
+        asset_decimals: Map<ContractAddress, u8>,
         // Source-agreement tolerance (ray), shared by all independent assets; the single
         // tolerance of this adapter — it gates the Exempt path (and nothing else)
         epsilon: Ray,
@@ -261,7 +266,13 @@ pub mod independent_oracle {
             assert(decimals.is_non_zero(), 'IND: TWAP unknown pair ID');
             assert(decimals <= 18, 'IND: TWAP too many decimals');
 
+            // A token's decimals are fixed at its deployment, so they are read once here; at
+            // most 18, as for every token the oracle stack prices in wad
+            let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
+            assert(asset_decimals <= WAD_DECIMALS, 'IND: Too many decimals');
+
             self.pair_settings.write(asset, pair_settings);
+            self.asset_decimals.write(asset, asset_decimals);
 
             self.emit(PairSettingsUpdated { asset, pair_settings });
         }
@@ -309,13 +320,15 @@ pub mod independent_oracle {
             ref self: ContractState, assets: Span<ContractAddress>,
         ) -> Span<Result<(Wad, BoundDirective), felt252>> {
             // An unknown asset is the Seer's cue to skip (loop-safe, not a panic) and needs no
-            // Ekubo leg; the Ekubo legs of all known assets are priced in one call
+            // Ekubo leg; the Ekubo legs of all known assets are priced in one call, with the
+            // decimals cached at configuration
             let mut settings_per_asset: Array<PairSettings> = Default::default();
-            let mut known_assets: Array<ContractAddress> = Default::default();
+            let mut known_assets: Array<AssetInfo> = Default::default();
             for asset in assets {
-                let pair_settings: PairSettings = self.pair_settings.read(*asset);
+                let asset: ContractAddress = *asset;
+                let pair_settings: PairSettings = self.pair_settings.read(asset);
                 if pair_settings.pair_id.is_non_zero() {
-                    known_assets.append(*asset);
+                    known_assets.append(AssetInfo { address: asset, decimals: self.asset_decimals.read(asset) });
                 }
                 settings_per_asset.append(pair_settings);
             }
