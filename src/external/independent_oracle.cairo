@@ -305,70 +305,101 @@ pub mod independent_oracle {
             'Independent'
         }
 
-        fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
-            let pair_settings: PairSettings = self.pair_settings.read(asset);
-            if pair_settings.pair_id.is_zero() {
-                // loop-safe: an unknown asset is the Seer's cue to skip, not a panic
-                return Result::Err('IND: Unknown asset');
+        fn fetch(
+            ref self: ContractState, assets: Span<ContractAddress>,
+        ) -> Span<Result<(Wad, BoundDirective), felt252>> {
+            // An unknown asset is the Seer's cue to skip (loop-safe, not a panic) and needs no
+            // Ekubo leg; the Ekubo legs of all known assets are priced in one call
+            let mut settings_per_asset: Array<PairSettings> = Default::default();
+            let mut known_assets: Array<ContractAddress> = Default::default();
+            for asset in assets {
+                let pair_settings: PairSettings = self.pair_settings.read(*asset);
+                if pair_settings.pair_id.is_non_zero() {
+                    known_assets.append(*asset);
+                }
+                settings_per_asset.append(pair_settings);
             }
-
-            // The raw spot reading is always taken: even an invalid reading serves as the
-            // baseline for the Ekubo sanity check
-            let spot_response: PragmaPricesResponse = self
-                .spot_oracle
-                .read()
-                .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
-            let spot_price: Wad = fixed_point_to_wad(spot_response.price, spot_response.decimals.try_into().unwrap());
-            let valid: bool = self.is_valid_price_update(spot_response, pair_settings.sources);
-
-            // An erroring Ekubo leg means "leg unavailable", not a hard failure
-            let ekubo_price: Wad = match self.ekubo_oracle.read().fetch_price(asset) {
-                Result::Ok(price) => price,
-                Result::Err(error) => {
-                    self.emit(EkuboOracleErrored { asset, error });
-                    Zero::zero()
-                },
+            let mut ekubo_prices: Span<Result<Wad, felt252>> = if known_assets.is_empty() {
+                array![].span()
+            } else {
+                self.ekubo_oracle.read().fetch_prices(known_assets.span())
             };
 
-            if valid {
-                let twap_price: Wad = self.fetch_twap_price(pair_settings);
-                let pragma_price: Wad = min(spot_price, twap_price);
+            let spot_oracle: IPragmaSpotOracleDispatcher = self.spot_oracle.read();
+            let twap_oracle: IPragmaTwapOracleDispatcher = self.twap_oracle.read();
+            let freshness: u64 = self.freshness.read();
+            let epsilon: Ray = self.epsilon.read();
 
-                let directive: BoundDirective = if ekubo_price.is_zero() {
-                    // listing invariant (every Independent yang has an Ekubo pool) violated;
-                    // defensive: price from Pragma, but never exempt from the guard
-                    BoundDirective::Standard
-                } else if deviation_exceeds(ekubo_price, pragma_price, self.epsilon.read()) {
-                    self.emit(EpsilonExceeded { asset, pragma: pragma_price, ekubo: ekubo_price });
+            let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
+            let mut settings_per_asset: Span<PairSettings> = settings_per_asset.span();
+            for asset in assets {
+                let asset: ContractAddress = *asset;
+                let pair_settings: PairSettings = *settings_per_asset.pop_front().unwrap();
+                if pair_settings.pair_id.is_zero() {
+                    results.append(Result::Err('IND: Unknown asset'));
+                    continue;
+                }
 
-                    BoundDirective::Standard
-                } else {
-                    BoundDirective::Exempt
+                // The raw spot reading is always taken: its validity picks the path, and an
+                // invalid reading is reported
+                let spot_response: PragmaPricesResponse = spot_oracle
+                    .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
+                let spot_price: Wad = fixed_point_to_wad(
+                    spot_response.price, spot_response.decimals.try_into().unwrap(),
+                );
+                let valid: bool = is_valid_price_update(spot_response, pair_settings.sources, freshness);
+
+                // An erroring Ekubo leg means "leg unavailable", not a hard failure
+                let ekubo_price: Wad = match *ekubo_prices.pop_front().unwrap() {
+                    Result::Ok(price) => price,
+                    Result::Err(error) => {
+                        self.emit(EkuboOracleErrored { asset, error });
+                        Zero::zero()
+                    },
                 };
 
-                Result::Ok((pragma_price, directive))
-            } else {
-                self
-                    .emit(
-                        InvalidSpotPriceUpdate {
-                            pair_id: pair_settings.pair_id,
-                            aggregation_mode: pair_settings.aggregation_mode,
-                            price: spot_price,
-                            pragma_last_updated_ts: spot_response.last_updated_timestamp,
-                            pragma_num_sources: spot_response.num_sources_aggregated,
-                        },
-                    );
+                let result: Result<(Wad, BoundDirective), felt252> = if valid {
+                    let twap_price: Wad = fetch_twap_price(twap_oracle, pair_settings);
+                    let pragma_price: Wad = min(spot_price, twap_price);
 
-                if ekubo_price.is_zero() {
-                    Result::Err('IND: No usable price')
+                    let directive: BoundDirective = if ekubo_price.is_zero() {
+                        // listing invariant (every Independent yang has an Ekubo pool) violated;
+                        // defensive: price from Pragma, but never exempt from the guard
+                        BoundDirective::Standard
+                    } else if deviation_exceeds(ekubo_price, pragma_price, epsilon) {
+                        self.emit(EpsilonExceeded { asset, pragma: pragma_price, ekubo: ekubo_price });
+
+                        BoundDirective::Standard
+                    } else {
+                        BoundDirective::Exempt
+                    };
+
+                    Result::Ok((pragma_price, directive))
                 } else {
-                    // No valid primary reading: the Ekubo candidate is a single unvalidated
-                    // source, so it may never move the price up. The invalid reading is NOT
-                    // consulted as a verification baseline — a sub-floor-sources price field is
-                    // publisher-chosen, and agreeing with it must grant nothing.
-                    Result::Ok((ekubo_price, BoundDirective::UpFrozen))
-                }
+                    self
+                        .emit(
+                            InvalidSpotPriceUpdate {
+                                pair_id: pair_settings.pair_id,
+                                aggregation_mode: pair_settings.aggregation_mode,
+                                price: spot_price,
+                                pragma_last_updated_ts: spot_response.last_updated_timestamp,
+                                pragma_num_sources: spot_response.num_sources_aggregated,
+                            },
+                        );
+
+                    if ekubo_price.is_zero() {
+                        Result::Err('IND: No usable price')
+                    } else {
+                        // No valid primary reading: the Ekubo candidate is a single unvalidated
+                        // source, so it may never move the price up. The invalid reading is NOT
+                        // consulted as a verification baseline — a sub-floor-sources price field
+                        // is publisher-chosen, and agreeing with it must grant nothing.
+                        Result::Ok((ekubo_price, BoundDirective::UpFrozen))
+                    }
+                };
+                results.append(result);
             }
+            results.span()
         }
     }
 
@@ -390,50 +421,46 @@ pub mod independent_oracle {
 
             self.emit(EpsilonUpdated { epsilon });
         }
+    }
 
-        fn fetch_twap_price(self: @ContractState, pair_settings: PairSettings) -> Wad {
-            let start_time: u64 = get_block_timestamp() - PRAGMA_TWAP_DURATION;
-            let (twap, decimals) = self
-                .twap_oracle
-                .read()
-                .calculate_twap(
-                    DataType::SpotEntry(pair_settings.pair_id),
-                    pair_settings.aggregation_mode,
-                    PRAGMA_TWAP_DURATION,
-                    start_time,
-                );
-            fixed_point_to_wad(twap, decimals.try_into().unwrap())
+    fn fetch_twap_price(twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings) -> Wad {
+        let start_time: u64 = get_block_timestamp() - PRAGMA_TWAP_DURATION;
+        let (twap, decimals) = twap_oracle
+            .calculate_twap(
+                DataType::SpotEntry(pair_settings.pair_id),
+                pair_settings.aggregation_mode,
+                PRAGMA_TWAP_DURATION,
+                start_time,
+            );
+        fixed_point_to_wad(twap, decimals.try_into().unwrap())
+    }
+
+    fn is_valid_price_update(update: PragmaPricesResponse, sources: u32, freshness: u64) -> bool {
+        // check if the update is from enough sources
+        let has_enough_sources = sources <= update.num_sources_aggregated;
+
+        // it is possible that the last_updated_ts is greater than the block_timestamp (in other words,
+        // it is from the future from the chain's perspective), because the update timestamp is coming
+        // from a data publisher while the block timestamp from the sequencer, they can be out of sync
+        //
+        // in such a case, we base the whole validity check only on the number of sources and we trust
+        // Pragma with regards to data freshness - they have a check in place where they discard
+        // updates that are too far in the future
+        //
+        // we considered having our own "too far in the future" check but that could lead to us
+        // discarding updates in cases where just a single publisher would push updates with future
+        // timestamp; that could be disastrous as we would have stale prices
+        let block_timestamp = get_block_timestamp();
+        let last_updated_timestamp: u64 = update.last_updated_timestamp;
+
+        if block_timestamp <= last_updated_timestamp {
+            return has_enough_sources;
         }
 
-        fn is_valid_price_update(self: @ContractState, update: PragmaPricesResponse, sources: u32) -> bool {
-            let freshness: u64 = self.freshness.read();
+        // the result of `block_timestamp - last_updated_timestamp` can
+        // never be negative if the code reaches here
+        let is_fresh = (block_timestamp - last_updated_timestamp) <= freshness;
 
-            // check if the update is from enough sources
-            let has_enough_sources = sources <= update.num_sources_aggregated;
-
-            // it is possible that the last_updated_ts is greater than the block_timestamp (in other words,
-            // it is from the future from the chain's perspective), because the update timestamp is coming
-            // from a data publisher while the block timestamp from the sequencer, they can be out of sync
-            //
-            // in such a case, we base the whole validity check only on the number of sources and we trust
-            // Pragma with regards to data freshness - they have a check in place where they discard
-            // updates that are too far in the future
-            //
-            // we considered having our own "too far in the future" check but that could lead to us
-            // discarding updates in cases where just a single publisher would push updates with future
-            // timestamp; that could be disastrous as we would have stale prices
-            let block_timestamp = get_block_timestamp();
-            let last_updated_timestamp: u64 = update.last_updated_timestamp;
-
-            if block_timestamp <= last_updated_timestamp {
-                return has_enough_sources;
-            }
-
-            // the result of `block_timestamp - last_updated_timestamp` can
-            // never be negative if the code reaches here
-            let is_fresh = (block_timestamp - last_updated_timestamp) <= freshness;
-
-            has_enough_sources && is_fresh
-        }
+        has_enough_sources && is_fresh
     }
 }

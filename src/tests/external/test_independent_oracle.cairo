@@ -1,7 +1,7 @@
 mod test_independent_oracle {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
-    use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS};
+    use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS, WBTC_USD_PAIR_ID};
     use opus::external::independent_oracle::{
         IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait, independent_oracle as independent_contract,
     };
@@ -106,7 +106,7 @@ mod test_independent_oracle {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
 
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
         assert(directive == BoundDirective::Exempt, 'wrong directive');
     }
@@ -131,7 +131,7 @@ mod test_independent_oracle {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
         let mut spy = spy_events();
 
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         // min(spot, twap) proves both the min and that the source is Pragma, not Ekubo
         assert_eq!(price, twap_price, "candidate should be pragma min");
         assert(directive == BoundDirective::Standard, 'wrong directive');
@@ -169,7 +169,7 @@ mod test_independent_oracle {
 
         let mut spy = spy_events();
 
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
         assert(directive == BoundDirective::UpFrozen, 'wrong directive');
 
@@ -205,11 +205,11 @@ mod test_independent_oracle {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
 
         start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS);
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::Exempt, 'edge reading should be valid');
 
         start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS + 1);
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'stale reading should freeze');
     }
 
@@ -222,7 +222,7 @@ mod test_independent_oracle {
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2000 * WAD_ONE).into(), get_block_timestamp());
 
         let mut spy = spy_events();
-        let result = class.fetch(cfg.eth);
+        let result = common::fetch_one(class, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'IND: No usable price', 'wrong err');
 
@@ -255,7 +255,7 @@ mod test_independent_oracle {
 
         let mut spy = spy_events();
 
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
         assert(directive == BoundDirective::Standard, 'wrong directive');
 
@@ -288,7 +288,7 @@ mod test_independent_oracle {
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, spot_price, get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
 
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
         assert(directive != BoundDirective::Exempt, 'must never be exempt');
         assert(directive == BoundDirective::UpFrozen, 'wrong directive');
@@ -301,9 +301,63 @@ mod test_independent_oracle {
 
         let unknown = common::wbtc_token_deploy(Option::None);
 
-        let result = class.fetch(unknown);
+        let result = common::fetch_one(class, unknown);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'IND: Unknown asset', 'wrong err');
+    }
+
+    // One call prices a batch: an unknown asset needs no Ekubo leg, and each known asset is judged
+    // against its own Ekubo price, in input order
+    #[test]
+    fn test_fetch_batch_results_in_input_order() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let unknown: ContractAddress = common::deploy_token(
+            'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+
+        // WBTC: valid Pragma, Ekubo 5% above it (beyond the 3% epsilon)
+        let wbtc: ContractAddress = common::wbtc_token_deploy(Option::None);
+        let wbtc_pragma: Wad = (20000 * WAD_ONE).into();
+        let wbtc_ekubo: Wad = (21000 * WAD_ONE).into();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, wbtc, wbtc_pragma, get_block_timestamp());
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        IIndependentOracleDispatcher { contract_address: cfg.independent }
+            .set_pair_settings(
+                wbtc,
+                PairSettings {
+                    pair_id: WBTC_USD_PAIR_ID,
+                    aggregation_mode: AggregationMode::Median,
+                    sources: pragma_utils::SOURCES_THRESHOLD,
+                },
+            );
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_ekubo);
+
+        // ETH: valid Pragma and Ekubo agreeing
+        let eth_price: Wad = (2000 * WAD_ONE).into();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, eth_price, get_block_timestamp());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_price);
+
+        let mut spy = spy_events();
+        let results = class.fetch(array![unknown, wbtc, cfg.eth].span());
+
+        assert_eq!(results.len(), 3, "wrong result count");
+        assert((*results.at(0)).unwrap_err() == 'IND: Unknown asset', 'unknown should fail');
+        assert((*results.at(1)).unwrap() == (wbtc_pragma, BoundDirective::Standard), 'wrong wbtc result');
+        assert((*results.at(2)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong eth result');
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::EpsilonExceeded(
+                            independent_contract::EpsilonExceeded {
+                                asset: wbtc, pragma: wbtc_pragma, ekubo: wbtc_ekubo,
+                            },
+                        ),
+                    ),
+                ],
+            );
     }
 
     //
@@ -602,7 +656,7 @@ mod test_independent_oracle {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp() + 1000);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, pragma_price);
 
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
         assert(directive == BoundDirective::Exempt, 'wrong directive');
     }

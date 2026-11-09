@@ -103,27 +103,34 @@ pub mod ekubo_oracle_adapter_component {
         }
 
         fn get_quotes(self: @ComponentState<TContractState>, asset: ContractAddress) -> Span<Wad> {
-            *self.get_quotes_for_durations(asset, array![self.twap_duration.read()].span()).at(0)
+            *(*self.get_quotes_for_durations(array![asset].span(), array![self.twap_duration.read()].span()).at(0))
+                .at(0)
         }
 
-        // Quotes for `asset` at each of `durations`
+        // Quotes for each of `assets` at each of `durations`, indexed [asset][duration][quote
+        // token]; the extension and the quote tokens are read once for the whole batch
         fn get_quotes_for_durations(
-            self: @ComponentState<TContractState>, asset: ContractAddress, mut durations: Span<u64>,
-        ) -> Span<Span<Wad>> {
+            self: @ComponentState<TContractState>, assets: Span<ContractAddress>, durations: Span<u64>,
+        ) -> Span<Span<Span<Wad>>> {
             let oracle_extension = self.oracle_extension.read();
             let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
-            let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
 
-            let mut quotes_per_duration: Array<Span<Wad>> = Default::default();
-            for duration in durations {
-                let mut quotes: Array<Wad> = Default::default();
-                for info in quote_tokens {
-                    let quote: u256 = oracle_extension.get_price_x128_over_last(asset, *info.address, *duration);
-                    quotes.append(convert_ekubo_oracle_price_to_wad(quote, base_decimals, *info.decimals));
+            let mut quotes_per_asset: Array<Span<Span<Wad>>> = Default::default();
+            for asset in assets {
+                let base_decimals: u8 = IERC20Dispatcher { contract_address: *asset }.decimals();
+
+                let mut quotes_per_duration: Array<Span<Wad>> = Default::default();
+                for duration in durations {
+                    let mut quotes: Array<Wad> = Default::default();
+                    for info in quote_tokens {
+                        let quote: u256 = oracle_extension.get_price_x128_over_last(*asset, *info.address, *duration);
+                        quotes.append(convert_ekubo_oracle_price_to_wad(quote, base_decimals, *info.decimals));
+                    }
+                    quotes_per_duration.append(quotes.span());
                 }
-                quotes_per_duration.append(quotes.span());
+                quotes_per_asset.append(quotes_per_duration.span());
             }
-            quotes_per_duration.span()
+            quotes_per_asset.span()
         }
 
         fn set_oracle_extension(ref self: ComponentState<TContractState>, oracle_extension: ContractAddress) {

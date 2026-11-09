@@ -12,11 +12,11 @@ pub trait INativeOracle<TContractState> {
 }
 
 // Class adapter for Native yangs: assets priced by Ekubo alone (no off-chain feed), screened by
-// a reference-pool live-market check (just-in-time liquidity detection + venue agreement).
+// a reference pool check (just-in-time liquidity detection + venue agreement).
 // Pricing comes from the standalone pessimistic `ekubo` oracle by address; the reference
 // pool is read directly from Ekubo Core and MUST NOT be a pool the oracle extension draws
 // from, so that the check is structurally independent of the priced venue. The oracle token
-// itself has no reference pool and no market check: arbitrage across its quote pools (the
+// itself has no reference pool to check: arbitrage across its quote pools (the
 // pricing venues) is assumed, and the guard bounds every move.
 #[starknet::contract]
 pub mod native_oracle {
@@ -32,7 +32,7 @@ pub mod native_oracle {
     use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::types::ekubo::{PoolKey, PoolPrice};
-    use opus::types::{BoundDirective, ReferencePool, ReferencePoolState};
+    use opus::types::{BoundDirective, ReferencePool, ReferencePoolState, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds};
     use starknet::storage::{
@@ -45,9 +45,9 @@ pub mod native_oracle {
     //
     // Constants
     //
-    // Market-check parameters are contract constants by design: retuning them means deploying a
-    // NativeOracle and re-pointing the Seer's class adapter (the intended knob — adapters are
-    // swappable), not governance-twiddling live state.
+    // The reference pool check's parameters are contract constants by design: retuning them
+    // means deploying a NativeOracle and re-pointing the Seer's class adapter (the intended
+    // knob — adapters are swappable), not governance-twiddling live state.
     //
 
     // Source-agreement tolerance (ray) between the priced venue (oracle extension spot price)
@@ -56,7 +56,7 @@ pub mod native_oracle {
     pub const EPSILON: u128 = 5 * RAY_PERCENT;
 
     // K_b in the design doc: consecutive periodic live observations required before the
-    // live-market check counts as sustained
+    // reference pool's liveness counts as sustained
     pub const REQUIRED_LIVE_OBS: u8 = 8;
 
     // Seconds between periodic liveness observations;
@@ -236,6 +236,26 @@ pub mod native_oracle {
     }
 
     //
+    // Batch pricing types
+    //
+
+    // An asset priced by the pessimistic oracle that still awaits its reference pool check
+    #[derive(Copy, Drop)]
+    struct ReferencePoolCheck {
+        asset: ContractAddress,
+        price: Wad,
+        reference_pool: ReferencePool,
+    }
+
+    // Each asset after a batch's first pass: settled (a pricing error, an unknown asset, or the
+    // oracle token, which has no reference pool to check), or awaiting its reference pool check
+    #[derive(Copy, Drop)]
+    enum Pricing {
+        Settled: Result<(Wad, BoundDirective), felt252>,
+        Pending: ReferencePoolCheck,
+    }
+
+    //
     // External class oracle functions
     //
 
@@ -245,37 +265,94 @@ pub mod native_oracle {
             'Native'
         }
 
-        fn fetch(ref self: ContractState, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
+        fn fetch(
+            ref self: ContractState, assets: Span<ContractAddress>,
+        ) -> Span<Result<(Wad, BoundDirective), felt252>> {
             // Only the Seer can call this function to update liveness. An unrestricted
             // entry point would let anyone schedule the periodic observations around
             // their own liquidity
             self.access_control.assert_has_role(native_oracle_roles::FETCH);
 
             let ekubo_oracle: IOracleDispatcher = self.ekubo_oracle.read();
+            let oracle_token: ContractAddress = self.oracle_token.read();
 
-            // pricing: propagate the pessimistic oracle's error unchanged ('EKB: ...')
-            let price: Wad = ekubo_oracle.fetch_price(asset)?;
-
-            // The oracle token needs no reference pool and no market check: arbitrage across
-            // its quote pools (the pricing venues) is assumed.
-            if asset == self.oracle_token.read() {
-                return Result::Ok((price, BoundDirective::DownAccelerated));
+            // First pass: pricing for every asset in one call, propagating the pessimistic
+            // oracle's error unchanged ('EKB: ...'). The oracle token has no reference pool to check:
+            // arbitrage across its quote pools (the pricing venues) is assumed. Every other priced
+            // asset awaits its reference pool check, whose extension prices for the agreement leg
+            // are then read in one call
+            let mut prices: Span<Result<Wad, felt252>> = ekubo_oracle.fetch_prices(assets);
+            let mut pricings: Array<Pricing> = Default::default();
+            let mut pairs: Array<TokenPair> = Default::default();
+            for asset in assets {
+                let asset: ContractAddress = *asset;
+                let pricing: Pricing = match *prices.pop_front().unwrap() {
+                    Result::Err(error) => Pricing::Settled(Result::Err(error)),
+                    Result::Ok(price) => {
+                        if asset == oracle_token {
+                            Pricing::Settled(Result::Ok((price, BoundDirective::DownAccelerated)))
+                        } else {
+                            let reference_pool: ReferencePool = self.reference_pool.read(asset);
+                            if reference_pool.pool_key.token0.is_zero() {
+                                // loop-safe: an unknown asset is the Seer's cue to skip, not a panic
+                                Pricing::Settled(Result::Err('NAT: Unknown asset'))
+                            } else {
+                                pairs.append(agreement_pair(asset, reference_pool));
+                                Pricing::Pending(ReferencePoolCheck { asset, price, reference_pool })
+                            }
+                        }
+                    },
+                };
+                pricings.append(pricing);
             }
+            let mut extension_prices: Span<Wad> = if pairs.is_empty() {
+                array![].span()
+            } else {
+                IEkuboReferencePoolDispatcher { contract_address: ekubo_oracle.contract_address }
+                    .get_pair_prices(pairs.span(), SPOT_TWAP_DURATION)
+            };
 
-            let reference_pool: ReferencePool = self.reference_pool.read(asset);
+            // Second pass: each reference pool check in input order, each reading and writing its asset's
+            // state in turn
+            let ekubo_core: IEkuboCoreDispatcher = self.core.read();
+            let now_ts: u64 = get_block_timestamp();
+            let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
+            for pricing in pricings {
+                let result: Result<(Wad, BoundDirective), felt252> = match pricing {
+                    Pricing::Settled(result) => result,
+                    Pricing::Pending(pending) => self
+                        .reference_pool_check(pending, *extension_prices.pop_front().unwrap(), ekubo_core, now_ts),
+                };
+                results.append(result);
+            }
+            results.span()
+        }
+    }
+
+    //
+    // Internal functions
+    //
+
+    #[generate_trait]
+    impl NativeOracleInternalFunctions of NativeOracleInternalFunctionsTrait {
+        // The reference pool check of one priced asset, given its agreement-leg extension price: (1) the
+        // periodic live-market observation, (2) agreement with the reference pool, then the
+        // degraded-mode edges and the state write
+        fn reference_pool_check(
+            ref self: ContractState,
+            pending: ReferencePoolCheck,
+            extension_price: Wad,
+            ekubo_core: IEkuboCoreDispatcher,
+            now_ts: u64,
+        ) -> Result<(Wad, BoundDirective), felt252> {
+            let ReferencePoolCheck { asset, price, reference_pool } = pending;
             let pool_key: PoolKey = reference_pool.pool_key;
-            if pool_key.token0.is_zero() {
-                // loop-safe: an unknown asset is the Seer's cue to skip, not a panic
-                return Result::Err('NAT: Unknown asset');
-            }
 
             // (1) live-market observation — rate-limited: at most one state write per
             // OBS_PERIOD; reading liquidity just-in-time at periodic updates makes
             // add-liquidity/observe/remove round trips cost the attacker the full period
             // per observation, and only liquidity clearing the configured minimum counts.
-            let ekubo_core: IEkuboCoreDispatcher = self.core.read();
             let mut state: ReferencePoolState = self.reference_pool_state.read(asset);
-            let now_ts: u64 = get_block_timestamp();
             if now_ts >= state.last_obs_ts + OBS_PERIOD {
                 let liquidity: u128 = ekubo_core.get_pool_liquidity(pool_key);
                 let minimum_liquidity: u128 = reference_pool.minimum_liquidity;
@@ -301,13 +378,6 @@ pub mod native_oracle {
             if reference_price.is_zero() {
                 return Result::Err('NAT: Invalid reference price');
             }
-            let (counterpart, asset_decimals, counterpart_decimals) = if pool_key.token0 == asset {
-                (pool_key.token1, reference_pool.token0_decimals, reference_pool.token1_decimals)
-            } else {
-                (pool_key.token0, reference_pool.token1_decimals, reference_pool.token0_decimals)
-            };
-            let extension_price: Wad = IEkuboReferencePoolDispatcher { contract_address: ekubo_oracle.contract_address }
-                .get_pair_price(asset, asset_decimals, counterpart, counterpart_decimals, SPOT_TWAP_DURATION);
 
             // a zero extension price (no data for the pair) deviates from any positive
             // reference by 100% of it > EPSILON, so it needs no separate zero check
@@ -316,32 +386,25 @@ pub mod native_oracle {
                 self.emit(ReferencePriceDiverged { asset, extension_price, reference_price });
             }
 
-            let market_check_passed: bool = sustained && agree;
-            // degraded-mode transition edges (state.was_degraded = previous market-check outcome)
-            if !market_check_passed && !state.was_degraded {
+            let reference_pool_check_passed: bool = sustained && agree;
+            // degraded-mode transition edges (state.was_degraded = previous reference pool check outcome)
+            if !reference_pool_check_passed && !state.was_degraded {
                 self.emit(DegradedModeEntered { asset });
-            } else if market_check_passed && state.was_degraded {
+            } else if reference_pool_check_passed && state.was_degraded {
                 self.emit(DegradedModeExited { asset });
             }
 
-            state.was_degraded = !market_check_passed;
+            state.was_degraded = !reference_pool_check_passed;
             self.reference_pool_state.write(asset, state);
 
-            let directive: BoundDirective = if market_check_passed {
+            let directive: BoundDirective = if reference_pool_check_passed {
                 BoundDirective::DownAccelerated
             } else {
                 BoundDirective::UpFrozen
             };
             Result::Ok((price, directive))
         }
-    }
 
-    //
-    // Internal functions
-    //
-
-    #[generate_trait]
-    impl NativeOracleInternalFunctions of NativeOracleInternalFunctionsTrait {
         // Spot price of `asset` in the reference pool's other token, in Wad.
         // Ekubo Core's `sqrt_ratio` is sqrt(token1/token0) in raw units as a Q64.128-style
         // value (< 2^192); squaring and shifting right by 128 yields the x128 raw ratio the
@@ -378,6 +441,27 @@ pub mod native_oracle {
                     return Zero::zero();
                 }
                 WAD_ONE.into() / quote_in_asset
+            }
+        }
+    }
+
+    // The agreement leg's query: `asset` in the reference pool's other token, with both decimals
+    // from the reference-pool config
+    fn agreement_pair(asset: ContractAddress, reference_pool: ReferencePool) -> TokenPair {
+        let pool_key: PoolKey = reference_pool.pool_key;
+        if pool_key.token0 == asset {
+            TokenPair {
+                asset,
+                asset_decimals: reference_pool.token0_decimals,
+                counterpart: pool_key.token1,
+                counterpart_decimals: reference_pool.token1_decimals,
+            }
+        } else {
+            TokenPair {
+                asset,
+                asset_decimals: reference_pool.token1_decimals,
+                counterpart: pool_key.token0,
+                counterpart_decimals: reference_pool.token0_decimals,
             }
         }
     }

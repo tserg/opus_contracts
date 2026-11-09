@@ -9,6 +9,7 @@ mod test_ekubo {
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
     use opus::tests::external::utils::ekubo_utils::EkuboTestConfig;
+    use opus::types::TokenPair;
     use opus::utils::ekubo_oracle_adapter::{
         IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait, ekubo_oracle_adapter_component,
     };
@@ -94,7 +95,7 @@ mod test_ekubo {
         );
         ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
 
-        let result: Result<Wad, felt252> = oracle.fetch_price(eth);
+        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
         assert(result.is_ok(), 'fetch price failed');
         // min(median(60s legs), median(6h legs)) = min(1050, 1000) = the 6h median
         assert_eq!(result.unwrap(), (1000 * WAD_ONE).into(), "wrong pessimistic median");
@@ -120,7 +121,7 @@ mod test_ekubo {
             ekubo_utils::set_pair_wad_price_for_period(mock_ekubo, eth, third_quote, *period, (1010 * WAD_ONE).into());
         }
 
-        let result: Result<Wad, felt252> = oracle.fetch_price(eth);
+        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
         assert(result.is_ok(), 'fetch price failed');
         // both duration medians are median(0, 1000, 1010) = 1000 = min of the non-zero legs
         assert_eq!(result.unwrap(), (1000 * WAD_ONE).into(), "wrong zero-leg median");
@@ -153,7 +154,7 @@ mod test_ekubo {
             mock_ekubo, eth, *quote_tokens.at(2), ekubo_utils::EKUBO_TWAP_DURATION, (5000 * WAD_ONE).into(),
         );
 
-        let result: Result<Wad, felt252> = oracle.fetch_price(eth);
+        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
         assert(result.is_ok(), 'fetch price failed');
         // min(median(0, 2000, 3000), median(4000, 0, 5000)) = min(2000, 4000) = 2000
         assert_eq!(result.unwrap(), (2000 * WAD_ONE).into(), "wrong cross-zero median");
@@ -169,7 +170,7 @@ mod test_ekubo {
 
         let mut spy = spy_events();
 
-        let result: Result<Wad, felt252> = oracle.fetch_price(eth);
+        let result: Result<Wad, felt252> = *oracle.fetch_prices(array![eth].span()).at(0);
         assert(result.is_err(), 'fetch price should fail');
         assert(result.unwrap_err() == 'EKB: Invalid price update', 'wrong err');
 
@@ -181,6 +182,43 @@ mod test_ekubo {
                         ekubo_contract::Event::InvalidPriceUpdate(
                             ekubo_contract::InvalidPriceUpdate {
                                 yang: eth,
+                                spot_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
+                                long_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    // One call prices a batch: each result belongs to its asset, in input order, and an unpriced
+    // asset fails alone
+    #[test]
+    fn test_fetch_prices_batch() {
+        let token_class = common::declare_token();
+        let EkuboTestConfig {
+            ekubo, mock_ekubo, quote_tokens,
+        } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
+        let oracle = IOracleDispatcher { contract_address: ekubo };
+
+        let eth = common::eth_token_deploy(Option::Some(token_class));
+        let wbtc = common::wbtc_token_deploy(Option::Some(token_class));
+        ekubo_utils::set_uniform_wad_price(mock_ekubo, eth, quote_tokens, (1000 * WAD_ONE).into());
+
+        let mut spy = spy_events();
+        let results: Span<Result<Wad, felt252>> = oracle.fetch_prices(array![wbtc, eth].span());
+
+        assert_eq!(results.len(), 2, "wrong result count");
+        assert((*results.at(0)).unwrap_err() == 'EKB: Invalid price update', 'unpriced asset should fail');
+        assert_eq!((*results.at(1)).unwrap(), (1000 * WAD_ONE).into(), "wrong batched price");
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        ekubo,
+                        ekubo_contract::Event::InvalidPriceUpdate(
+                            ekubo_contract::InvalidPriceUpdate {
+                                yang: wbtc,
                                 spot_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
                                 long_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
                             },
@@ -204,12 +242,18 @@ mod test_ekubo {
             .span();
         ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
 
-        // a single converted pair price, against any counterpart token (ETH 18, USDC 6 decimals)
-        let usdc_price: Wad = pair_price_view.get_pair_price(eth, 18, *quote_tokens.at(1), 6, SPOT_TWAP_DURATION);
-        assert_eq!(usdc_price, (1001 * WAD_ONE).into(), "wrong pair price");
-
-        // an unset pair returns zero (DAI 18 decimals)
-        let unset_price: Wad = pair_price_view.get_pair_price(eth, 18, *quote_tokens.at(0), 18, 120);
-        assert(unset_price.is_zero(), 'price should be zero');
+        // converted pair prices in input order, against any counterpart token; an unpriced pair
+        // returns zero (ETH 18, DAI 18, USDC 6, WBTC 8 decimals)
+        let wbtc = common::wbtc_token_deploy(Option::Some(token_class));
+        let pairs: Span<TokenPair> = array![
+            TokenPair { asset: eth, asset_decimals: 18, counterpart: *quote_tokens.at(1), counterpart_decimals: 6 },
+            TokenPair { asset: eth, asset_decimals: 18, counterpart: wbtc, counterpart_decimals: 8 },
+            TokenPair { asset: eth, asset_decimals: 18, counterpart: *quote_tokens.at(0), counterpart_decimals: 18 },
+        ]
+            .span();
+        let prices: Span<Wad> = pair_price_view.get_pair_prices(pairs, SPOT_TWAP_DURATION);
+        assert_eq!(
+            prices, array![(1001 * WAD_ONE).into(), Zero::zero(), (1000 * WAD_ONE).into()].span(), "wrong pair prices",
+        );
     }
 }

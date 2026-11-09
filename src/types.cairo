@@ -199,6 +199,16 @@ pub struct QuoteTokenInfo {
     pub decimals: u8,
 }
 
+// A price query for the oracle extension's reference view: `asset` in `counterpart` terms,
+// with both tokens' decimals supplied by the caller so the view makes no token calls
+#[derive(Copy, Debug, Drop, PartialEq, Serde)]
+pub struct TokenPair {
+    pub asset: ContractAddress,
+    pub asset_decimals: u8,
+    pub counterpart: ContractAddress,
+    pub counterpart_decimals: u8,
+}
+
 //
 // Pragma
 //
@@ -417,7 +427,7 @@ fn unpack_guard_params_slot(slot: felt252) -> (Ray, Ray, u64) {
     (low_ray.into(), high.into(), interval.try_into().unwrap())
 }
 
-// Per-asset pinned reference market: the Ekubo pool the live-market check reads (which
+// Per-asset pinned reference market: the Ekubo pool the reference pool check reads (which
 // must be distinct from every pool the oracle extension draws on), the minimum in-range
 // liquidity it must show at each periodic observation to count as live, and the decimals of
 // the pool's two tokens, read from the tokens once at configuration instead of at every fetch
@@ -433,7 +443,7 @@ pub struct ReferencePool {
 pub struct ReferencePoolState {
     pub consecutive_live_obs: u8,
     pub last_obs_ts: u64,
-    pub was_degraded: bool // previous market-check outcome, for DegradedModeEntered/Exited edges
+    pub was_degraded: bool // previous reference pool check outcome, for DegradedModeEntered/Exited edges
 }
 
 // Packed into u128 rather than felt252: the layout is 73 bits, and unpacking a u128 uses

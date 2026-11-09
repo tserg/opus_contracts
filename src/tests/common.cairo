@@ -3,12 +3,13 @@ use core::num::traits::{Bounded, Pow, Zero};
 use opus::constants::{DAI_DECIMALS, LUSD_DECIMALS, USDC_DECIMALS, USDT_DECIMALS};
 use opus::core::shrine::shrine;
 use opus::interfaces::IAbbot::{IAbbotDispatcher, IAbbotDispatcherTrait};
+use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
 use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait, IMintableDispatcher, IMintableDispatcherTrait};
 use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
 use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
 use opus::mock::erc4626_mintable::{IMockERC4626Dispatcher, IMockERC4626DispatcherTrait};
 use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
-use opus::types::{AssetBalance, Reward};
+use opus::types::{AssetBalance, BoundDirective, Reward};
 use snforge_std::{
     CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, Event, cheat_caller_address, declare,
     start_cheat_block_timestamp_global, start_cheat_caller_address, stop_cheat_caller_address,
@@ -164,6 +165,11 @@ pub impl RewardPartialEq of PartialEq<Reward> {
 #[inline(always)]
 pub fn erc20(token: ContractAddress) -> IERC20Dispatcher {
     IERC20Dispatcher { contract_address: token }
+}
+
+// A class adapter's result for a single asset, through the batched `fetch`
+pub fn fetch_one(adapter: IClassOracleDispatcher, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
+    *adapter.fetch(array![asset].span()).at(0)
 }
 
 //

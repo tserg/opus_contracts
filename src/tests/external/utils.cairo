@@ -290,7 +290,7 @@ pub mod native_utils {
     use opus::external::native_oracle::native_oracle::OBS_PERIOD;
     use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
     use opus::external::roles::native_oracle_roles;
-    use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
+    use opus::interfaces::IClassOracle::IClassOracleDispatcher;
     use opus::mock::mock_ekubo_core::{IMockEkuboCoreDispatcher, IMockEkuboCoreDispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
@@ -417,11 +417,11 @@ pub mod native_utils {
         cfg: NativeTestConfig, asset: ContractAddress, count: u32,
     ) -> Result<(Wad, BoundDirective), felt252> {
         let class = IClassOracleDispatcher { contract_address: cfg.native };
-        let mut result = class.fetch(asset);
+        let mut result = common::fetch_one(class, asset);
         let mut i: u32 = 1;
         while i < count {
             start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
-            result = class.fetch(asset);
+            result = common::fetch_one(class, asset);
             i += 1;
         }
         result

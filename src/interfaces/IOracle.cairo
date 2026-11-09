@@ -8,6 +8,9 @@ pub trait IOracle<TContractState> {
 
     fn get_oracles(self: @TContractState) -> Span<ContractAddress>;
 
+    // Prices each of `assets` in one call: the result at index i belongs to `assets[i]`, and
+    // each succeeds or fails on its own
+    //
     // has to be ref self to allow emitting events from the function
-    fn fetch_price(ref self: TContractState, yang: ContractAddress) -> Result<Wad, felt252>;
+    fn fetch_prices(ref self: TContractState, assets: Span<ContractAddress>) -> Span<Result<Wad, felt252>>;
 }

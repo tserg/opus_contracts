@@ -254,6 +254,7 @@ pub mod seer {
 
         fn update_prices(ref self: ContractState) {
             self.access_control.assert_has_role(seer_roles::UPDATE_PRICES);
+
             self.update_prices_internal();
         }
     }
@@ -302,6 +303,7 @@ pub mod seer {
 
             let old_frequency: u64 = self.update_frequency.read();
             self.update_frequency.write(new_frequency);
+
             self.emit(UpdateFrequencyUpdated { old_frequency, new_frequency });
         }
 
@@ -317,78 +319,115 @@ pub mod seer {
         fn update_prices_internal(ref self: ContractState) {
             let shrine: IShrineDispatcher = self.shrine.read();
             let sentinel: ISentinelDispatcher = self.sentinel.read();
-            let independent_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Independent);
-            let native_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Native);
 
-            // loop through all yangs; for each, dispatch to the single adapter of the
-            // yang's class, guard the candidate, then call shrine.advance().
-            // a `None`-classed yang (de-listed) emits `YangNotConfigured`, and any
-            // per-yang fetch/scaling failure emits `PriceUpdateMissed`; both move on, so one
-            // broken feed cannot block the rest (adapters return Err instead of panicking).
-            let yangs: Span<ContractAddress> = sentinel.get_yang_addresses();
-            for yang in yangs {
-                if shrine.get_yang_suspension_status(*yang) == YangSuspensionStatus::Permanent {
+            // First pass: resolve each live yang's class and price-bearing asset, gathering the
+            // assets of each class into one batch. A `None`-classed yang (de-listed) emits
+            // `YangNotConfigured` and is skipped
+            let mut classed_yangs: Array<(ContractAddress, YangOracleClass, InternalPriceType)> = Default::default();
+            let mut independent_assets: Array<ContractAddress> = Default::default();
+            let mut native_assets: Array<ContractAddress> = Default::default();
+            for yang in sentinel.get_yang_addresses() {
+                let yang: ContractAddress = *yang;
+                if shrine.get_yang_suspension_status(yang) == YangSuspensionStatus::Permanent {
                     continue;
                 }
 
-                // Repeat updates within an interval are allowed: the price guard holds the
-                // already-stored price for guarded directives (interval idempotence — no cap
-                // stacking), while the Exempt path re-advances so same-interval repricings of
-                // genuine state changes (e.g. the Purger's post-redistribution gate rebase,
-                // which appreciates `asset_amt_per_yang`) take effect immediately.
+                let class: YangOracleClass = self.yang_oracle_classes.read(yang);
+                if class == YangOracleClass::None {
+                    self.emit(YangNotConfigured { yang });
+                    continue;
+                }
 
-                let class: YangOracleClass = self.yang_oracle_classes.read(*yang);
-                let adapter: IClassOracleDispatcher = match class {
-                    YangOracleClass::None => {
-                        self.emit(YangNotConfigured { yang: *yang });
-                        continue;
-                    },
-                    YangOracleClass::Independent => independent_adapter,
-                    YangOracleClass::Native => native_adapter,
-                };
-
-                let price_type: InternalPriceType = self.yang_price_types.read(*yang);
+                let price_type: InternalPriceType = self.yang_price_types.read(yang);
                 let asset: ContractAddress = match price_type {
-                    InternalPriceType::Direct => *yang,
+                    InternalPriceType::Direct => yang,
                     InternalPriceType::Vault(info) => info.asset,
                 };
 
-                match adapter.fetch(asset) {
+                if class == YangOracleClass::Native {
+                    native_assets.append(asset);
+                } else {
+                    independent_assets.append(asset);
+                }
+                classed_yangs.append((yang, class, price_type));
+            }
+
+            // One call per class adapter for all of its assets
+            let independent_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Independent);
+            let native_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Native);
+
+            let mut independent_results = fetch_batch(independent_adapter, independent_assets.span());
+            let mut native_results = fetch_batch(native_adapter, native_assets.span());
+
+            // Second pass, in the Sentinel's yang order: scale each yang's result, guard the
+            // candidate, then call shrine.advance(). Any per-yang fetch/scaling failure emits
+            // `PriceUpdateMissed` and moves on, so one broken feed cannot block the rest
+            // (adapters return Err instead of panicking).
+            //
+            // Repeat updates within an interval are allowed: the price guard holds the
+            // already-stored price for guarded directives (interval idempotence — no cap
+            // stacking), while the Exempt path re-advances so same-interval repricings of
+            // genuine state changes (e.g. the Purger's post-redistribution gate rebase,
+            // which appreciates `asset_amt_per_yang`) take effect immediately.
+            for classed_yang in classed_yangs {
+                let (yang, class, price_type) = classed_yang;
+                let (adapter, result) = if class == YangOracleClass::Native {
+                    (native_adapter, *native_results.pop_front().unwrap())
+                } else {
+                    (independent_adapter, *independent_results.pop_front().unwrap())
+                };
+
+                match result {
                     Result::Ok((
                         oracle_price, directive,
                     )) => {
                         let asset_price: Option<Wad> = match price_type {
                             InternalPriceType::Direct => Option::Some(oracle_price),
-                            InternalPriceType::Vault(info) => scale_vault_price(*yang, info, oracle_price),
+                            InternalPriceType::Vault(info) => scale_vault_price(yang, info, oracle_price),
                         };
+
                         match asset_price {
                             Option::Some(asset_price) => {
-                                let candidate: Wad = asset_price * sentinel.get_asset_amt_per_yang(*yang);
+                                let candidate: Wad = asset_price * sentinel.get_asset_amt_per_yang(yang);
                                 let price: Wad = if directive == BoundDirective::Exempt {
                                     // agreeing independent sources: accept uncapped and
                                     // clear the consecutive-clamp counters
-                                    self.price_guard.reset_consecutive_clamps(*yang);
+                                    self.price_guard.reset_consecutive_clamps(yang);
+
                                     candidate
                                 } else {
-                                    self.price_guard.bound(*yang, candidate, directive, class, shrine)
+                                    self.price_guard.bound(yang, candidate, directive, class, shrine)
                                 };
-                                shrine.advance(*yang, price);
+                                shrine.advance(yang, price);
+
                                 self
                                     .emit(
                                         PriceUpdate {
-                                            oracle: adapter.contract_address, yang: *yang, price, candidate, directive,
+                                            oracle: adapter.contract_address, yang, price, candidate, directive,
                                         },
                                     );
                             },
-                            Option::None => { self.emit(PriceUpdateMissed { yang: *yang }); },
+                            Option::None => { self.emit(PriceUpdateMissed { yang }); },
                         }
                     },
-                    Result::Err(_) => { self.emit(PriceUpdateMissed { yang: *yang }); },
+                    Result::Err(_) => { self.emit(PriceUpdateMissed { yang }); },
                 }
             }
 
             self.last_update_prices_call_timestamp.write(get_block_timestamp());
+
             self.emit(UpdatePricesDone {});
+        }
+    }
+
+    // A class adapter's results for `assets`, skipping the call when the class has none
+    fn fetch_batch(
+        adapter: IClassOracleDispatcher, assets: Span<ContractAddress>,
+    ) -> Span<Result<(Wad, BoundDirective), felt252>> {
+        if assets.is_empty() {
+            array![].span()
+        } else {
+            adapter.fetch(assets)
         }
     }
 

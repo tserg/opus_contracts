@@ -247,9 +247,10 @@ mod test_ekubo_oracle_adapter {
             .span();
 
         // batched: both durations in one call, in input order
-        let quotes_per_duration: Span<Span<Wad>> = state
+        let quotes_per_asset: Span<Span<Span<Wad>>> = state
             .ekubo_oracle_adapter
-            .get_quotes_for_durations(eth, array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
+            .get_quotes_for_durations(array![eth].span(), array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
+        let quotes_per_duration: Span<Span<Wad>> = *quotes_per_asset.at(0);
         assert_eq!(*quotes_per_duration.at(0), expected_spot, "wrong batched spot quotes");
         assert_eq!(*quotes_per_duration.at(1), expected_long, "wrong batched long quotes");
         // `get_quotes` uses the stored TWAP duration

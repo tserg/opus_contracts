@@ -7,7 +7,7 @@ pub mod ekubo {
     use opus::external::roles::ekubo_roles;
     use opus::interfaces::IEkuboReferencePool::IEkuboReferencePool;
     use opus::interfaces::IOracle::IOracle;
-    use opus::types::QuoteTokenInfo;
+    use opus::types::{QuoteTokenInfo, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
     use starknet::ContractAddress;
@@ -138,7 +138,7 @@ pub mod ekubo {
             array![self.ekubo_oracle_adapter.get_oracle_extension().contract_address].span()
         }
 
-        fn fetch_price(ref self: ContractState, yang: ContractAddress) -> Result<Wad, felt252> {
+        fn fetch_prices(ref self: ContractState, assets: Span<ContractAddress>) -> Span<Result<Wad, felt252>> {
             // The pessimistic quote: the median across quote tokens of the spot quotes and of
             // the long (stored `twap_duration`) quotes separately, then the lower of the two
             // medians — the pessimistic of two venue-consensus prices, mirroring the Pragma
@@ -146,21 +146,28 @@ pub mod ekubo {
             // duration's median unchanged (median of {0, a, b} = min(a, b)), so a single dead
             // pair cannot poison the other duration; a zero result means at least two quotes
             // of one duration are missing — no usable quote.
-            let quotes_per_duration: Span<Span<Wad>> = self
+            let mut quotes_per_asset: Span<Span<Span<Wad>>> = self
                 .ekubo_oracle_adapter
                 .get_quotes_for_durations(
-                    yang, array![SPOT_TWAP_DURATION, self.ekubo_oracle_adapter.get_twap_duration()].span(),
+                    assets, array![SPOT_TWAP_DURATION, self.ekubo_oracle_adapter.get_twap_duration()].span(),
                 );
-            let spot_quotes: Span<Wad> = *quotes_per_duration.at(0);
-            let long_quotes: Span<Wad> = *quotes_per_duration.at(1);
-            let median_price: Wad = min(median_of_three(spot_quotes), median_of_three(long_quotes));
 
-            if median_price.is_zero() {
-                self.emit(InvalidPriceUpdate { yang, spot_quotes, long_quotes });
-                Result::Err('EKB: Invalid price update')
-            } else {
-                Result::Ok(median_price)
+            let mut prices: Array<Result<Wad, felt252>> = Default::default();
+            for asset in assets {
+                let quotes_per_duration: Span<Span<Wad>> = *quotes_per_asset.pop_front().unwrap();
+                let spot_quotes: Span<Wad> = *quotes_per_duration.at(0);
+                let long_quotes: Span<Wad> = *quotes_per_duration.at(1);
+                let median_price: Wad = min(median_of_three(spot_quotes), median_of_three(long_quotes));
+
+                let price: Result<Wad, felt252> = if median_price.is_zero() {
+                    self.emit(InvalidPriceUpdate { yang: *asset, spot_quotes, long_quotes });
+                    Result::Err('EKB: Invalid price update')
+                } else {
+                    Result::Ok(median_price)
+                };
+                prices.append(price);
             }
+            prices.span()
         }
     }
 
@@ -170,19 +177,16 @@ pub mod ekubo {
 
     #[abi(embed_v0)]
     impl IEkuboReferencePoolImpl of IEkuboReferencePool<ContractState> {
-        fn get_pair_price(
-            self: @ContractState,
-            asset: ContractAddress,
-            asset_decimals: u8,
-            counterpart: ContractAddress,
-            counterpart_decimals: u8,
-            duration: u64,
-        ) -> Wad {
-            let price_x128: u256 = self
-                .ekubo_oracle_adapter
-                .get_oracle_extension()
-                .get_price_x128_over_last(asset, counterpart, duration);
-            convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals)
+        fn get_pair_prices(self: @ContractState, pairs: Span<TokenPair>, duration: u64) -> Span<Wad> {
+            let oracle_extension = self.ekubo_oracle_adapter.get_oracle_extension();
+
+            let mut prices: Array<Wad> = Default::default();
+            for pair in pairs {
+                let TokenPair { asset, asset_decimals, counterpart, counterpart_decimals } = *pair;
+                let price_x128: u256 = oracle_extension.get_price_x128_over_last(asset, counterpart, duration);
+                prices.append(convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals));
+            }
+            prices.span()
         }
     }
 }

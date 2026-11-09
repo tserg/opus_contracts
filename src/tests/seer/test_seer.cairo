@@ -368,7 +368,10 @@ mod test_seer {
         // from the same source instead of assuming the exact mock input
         let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: cfg.independent }
             .get_ekubo_oracle();
-        let lords_fetched: Wad = IOracleDispatcher { contract_address: ekubo }.fetch_price(cfg.lords).unwrap();
+        let lords_fetched: Wad = (*IOracleDispatcher { contract_address: ekubo }
+            .fetch_prices(array![cfg.lords].span())
+            .at(0))
+            .unwrap();
 
         let mut spy = spy_events();
         update_prices(cfg);

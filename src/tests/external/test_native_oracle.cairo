@@ -18,7 +18,7 @@ mod test_native_oracle {
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
     };
     use starknet::{ContractAddress, get_block_timestamp};
-    use wadray::WAD_ONE;
+    use wadray::{WAD_ONE, Wad};
 
     //
     // Tests - Deployment and setters
@@ -190,7 +190,7 @@ mod test_native_oracle {
         assert(reference_pool.token0_decimals == 18 && reference_pool.token1_decimals == 6, 'wrong cached decimals');
 
         let mut spy = spy_events();
-        class.fetch(cfg.eth).unwrap();
+        common::fetch_one(class, cfg.eth).unwrap();
         spy.assert_emitted(@array![expected_divergence]);
 
         // ETH as token1: the same raw 1:1 ratio, read in the other direction
@@ -200,7 +200,7 @@ mod test_native_oracle {
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
 
         let mut spy = spy_events();
-        class.fetch(cfg.eth).unwrap();
+        common::fetch_one(class, cfg.eth).unwrap();
         spy.assert_emitted(@array![expected_divergence]);
     }
 
@@ -214,9 +214,74 @@ mod test_native_oracle {
 
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
 
-        let result = class.fetch(cfg.eth);
+        let result = common::fetch_one(class, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'NAT: Unknown asset', 'wrong err');
+    }
+
+    // One call prices a batch: each asset settles on its own branch (a pricing error, the oracle
+    // token, an unknown asset, or a reference pool check against its own extension price), in input order
+    #[test]
+    fn test_fetch_batch_results_in_input_order() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let class = IClassOracleDispatcher { contract_address: cfg.native };
+        let price: Wad = native_utils::ETH_PRICE.into();
+        native_utils::setup_oracle_token(cfg);
+        // reference spot 1 wad; the extension leg agrees at 1 wad
+        native_utils::setup_eth(cfg);
+
+        // an asset with no pricing data, and a priced asset with no reference pool
+        let unpriced: ContractAddress = common::deploy_token(
+            'Unpriced', 'UNP', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        let unknown: ContractAddress = common::deploy_token(
+            'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, unknown, cfg.quote_tokens, price);
+
+        // a second reference-pool asset whose extension leg diverges: 2 wad against a 1-wad spot
+        let diverging: ContractAddress = common::deploy_token(
+            'Diverging', 'DIV', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        let pool = PoolKey { token0: diverging, ..native_utils::eth_ref_pool(cfg) };
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, diverging, pool, native_utils::REF_POOL_LIQUIDITY);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, diverging, cfg.quote_tokens, price);
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, diverging, cfg.ref_quote, SPOT_TWAP_DURATION, (2 * WAD_ONE).into(),
+        );
+
+        let mut spy = spy_events();
+        let results = class.fetch(array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span());
+
+        assert_eq!(results.len(), 5, "wrong result count");
+        assert((*results.at(0)).unwrap_err() == 'EKB: Invalid price update', 'unpriced should fail');
+        // fresh listings are not yet sustained, so both reference pool checks degrade
+        assert((*results.at(1)).unwrap() == (price, BoundDirective::UpFrozen), 'wrong diverging result');
+        assert(
+            (*results.at(2)).unwrap() == (native_utils::ORACLE_TOKEN_PRICE.into(), BoundDirective::DownAccelerated),
+            'wrong oracle token result',
+        );
+        assert((*results.at(3)).unwrap_err() == 'NAT: Unknown asset', 'unknown should fail');
+        assert((*results.at(4)).unwrap() == (price, BoundDirective::UpFrozen), 'wrong eth result');
+
+        // each reference pool check met its own extension price: only the diverging asset diverges
+        let divergence = native_contract::ReferencePriceDiverged {
+            asset: diverging, extension_price: (2 * WAD_ONE).into(), reference_price: WAD_ONE.into(),
+        };
+        spy.assert_emitted(@array![(cfg.native, native_contract::Event::ReferencePriceDiverged(divergence))]);
+        spy
+            .assert_not_emitted(
+                @array![
+                    (
+                        cfg.native,
+                        native_contract::Event::ReferencePriceDiverged(
+                            native_contract::ReferencePriceDiverged { asset: cfg.eth, ..divergence },
+                        ),
+                    ),
+                ],
+            );
     }
 
     //
@@ -234,7 +299,7 @@ mod test_native_oracle {
         let pool: PoolKey = native_utils::setup_eth(cfg);
         let start_ts: u64 = get_block_timestamp();
 
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
 
@@ -248,7 +313,7 @@ mod test_native_oracle {
 
         let mut spy = spy_events();
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
@@ -284,7 +349,7 @@ mod test_native_oracle {
 
         let mut spy = spy_events();
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
         spy
             .assert_emitted(
@@ -302,14 +367,14 @@ mod test_native_oracle {
         let mut i: u8 = 1;
         while i != REQUIRED_LIVE_OBS - 1 {
             start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
-            let (_, directive) = class.fetch(cfg.eth).unwrap();
+            let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
             assert(directive == BoundDirective::UpFrozen, 'wrong mid directive');
             i += 1;
         }
 
         // the 8th consecutive periodic live observation confirms
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
-        let (price, directive) = class.fetch(cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::DownAccelerated, 'wrong directive #8');
         spy
@@ -335,10 +400,10 @@ mod test_native_oracle {
         native_utils::setup_eth(cfg);
         let start_ts: u64 = get_block_timestamp();
 
-        class.fetch(cfg.eth).unwrap();
+        common::fetch_one(class, cfg.eth).unwrap();
 
         start_cheat_block_timestamp_global(start_ts + OBS_PERIOD - 1);
-        class.fetch(cfg.eth).unwrap();
+        common::fetch_one(class, cfg.eth).unwrap();
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
         assert(state.consecutive_live_obs == 1, 'second obs within period');
@@ -368,7 +433,7 @@ mod test_native_oracle {
 
         let mut spy = spy_events();
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should degrade on divergence');
 
         spy
@@ -400,7 +465,7 @@ mod test_native_oracle {
 
         let mut spy = spy_events();
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'should recover');
 
         spy
@@ -423,7 +488,7 @@ mod test_native_oracle {
 
         let mut spy = spy_events();
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'zero leg should degrade');
 
         spy
@@ -472,14 +537,14 @@ mod test_native_oracle {
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 5 * WAD_ONE / 100).into(),
         );
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'boundary should agree');
 
         // 6% off: exceeded
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 3 * WAD_ONE / 50).into(),
         );
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should degrade');
     }
 
@@ -497,7 +562,7 @@ mod test_native_oracle {
 
         native_utils::setup_oracle_token(cfg);
 
-        let (price, directive) = class.fetch(cfg.oracle_token).unwrap();
+        let (price, directive) = common::fetch_one(class, cfg.oracle_token).unwrap();
         assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::DownAccelerated, 'wrong directive');
 
@@ -520,7 +585,7 @@ mod test_native_oracle {
 
         cfg.mock_core.set_pool_price(pool, Zero::zero());
 
-        let result = class.fetch(cfg.eth);
+        let result = common::fetch_one(class, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'NAT: Invalid reference price', 'wrong err');
     }
@@ -541,7 +606,7 @@ mod test_native_oracle {
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
 
-        let result = class.fetch(cfg.eth);
+        let result = common::fetch_one(class, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'EKB: Invalid price update', 'wrong err');
     }
@@ -572,7 +637,7 @@ mod test_native_oracle {
         native_utils::setup_oracle_token(cfg);
 
         cheat_caller_address(cfg.native, 'no role caller'.try_into().unwrap(), CheatSpan::TargetCalls(1));
-        class.fetch(cfg.oracle_token).unwrap();
+        common::fetch_one(class, cfg.oracle_token).unwrap();
     }
 
     // Nonzero liquidity below the configured minimum is dust, not a standing market: the
@@ -592,7 +657,7 @@ mod test_native_oracle {
 
         let mut spy = spy_events();
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'dust liquidity should degrade');
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
@@ -643,7 +708,7 @@ mod test_native_oracle {
         assert(native.get_reference_pool(cfg.eth).pool_key == pool_b, 'pool not swapped');
         assert(native.get_reference_pool(cfg.eth).minimum_liquidity == native_utils::REF_POOL_LIQUIDITY, 'wrong min');
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'swap inherited sustained');
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
@@ -664,7 +729,7 @@ mod test_native_oracle {
         let pool_a: PoolKey = native_utils::setup_eth(cfg);
 
         // a fresh listing degrades on its first fetch
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'setup should degrade');
 
         let pool_b: PoolKey = PoolKey { tick_spacing: native_utils::TICK_SPACING + 1, ..pool_a };
@@ -682,7 +747,7 @@ mod test_native_oracle {
         );
         let mut spy = spy_events();
 
-        let (_, directive) = class.fetch(cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should stay degraded');
         spy.assert_not_emitted(@array![entered]);
 
