@@ -342,6 +342,7 @@ pub mod independent_oracle {
             let twap_oracle: IPragmaTwapOracleDispatcher = self.twap_oracle.read();
             let freshness: u64 = self.freshness.read();
             let epsilon: Ray = self.epsilon.read();
+            let block_timestamp: u64 = get_block_timestamp();
 
             let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
             let mut settings_per_asset: Span<PairSettings> = settings_per_asset.span();
@@ -360,7 +361,9 @@ pub mod independent_oracle {
                 let spot_price: Wad = fixed_point_to_wad(
                     spot_response.price, spot_response.decimals.try_into().unwrap(),
                 );
-                let valid: bool = is_valid_price_update(spot_response, pair_settings.sources, freshness);
+                let valid: bool = is_valid_price_update(
+                    spot_response, pair_settings.sources, freshness, block_timestamp,
+                );
 
                 // An erroring Ekubo leg means "leg unavailable", not a hard failure
                 let ekubo_price: Wad = match *ekubo_prices.pop_front().unwrap() {
@@ -372,7 +375,7 @@ pub mod independent_oracle {
                 };
 
                 let result: Result<(Wad, BoundDirective), felt252> = if valid {
-                    let twap_price: Wad = fetch_twap_price(twap_oracle, pair_settings);
+                    let twap_price: Wad = fetch_twap_price(twap_oracle, pair_settings, block_timestamp);
                     let pragma_price: Wad = min(spot_price, twap_price);
 
                     let directive: BoundDirective = if ekubo_price.is_zero() {
@@ -436,8 +439,10 @@ pub mod independent_oracle {
         }
     }
 
-    fn fetch_twap_price(twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings) -> Wad {
-        let start_time: u64 = get_block_timestamp() - PRAGMA_TWAP_DURATION;
+    fn fetch_twap_price(
+        twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings, block_timestamp: u64,
+    ) -> Wad {
+        let start_time: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
         let (twap, decimals) = twap_oracle
             .calculate_twap(
                 DataType::SpotEntry(pair_settings.pair_id),
@@ -448,7 +453,7 @@ pub mod independent_oracle {
         fixed_point_to_wad(twap, decimals.try_into().unwrap())
     }
 
-    fn is_valid_price_update(update: PragmaPricesResponse, sources: u32, freshness: u64) -> bool {
+    fn is_valid_price_update(update: PragmaPricesResponse, sources: u32, freshness: u64, block_timestamp: u64) -> bool {
         // check if the update is from enough sources
         let has_enough_sources = sources <= update.num_sources_aggregated;
 
@@ -463,7 +468,6 @@ pub mod independent_oracle {
         // we considered having our own "too far in the future" check but that could lead to us
         // discarding updates in cases where just a single publisher would push updates with future
         // timestamp; that could be disastrous as we would have stale prices
-        let block_timestamp = get_block_timestamp();
         let last_updated_timestamp: u64 = update.last_updated_timestamp;
 
         if block_timestamp <= last_updated_timestamp {
