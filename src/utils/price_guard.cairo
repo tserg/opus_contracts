@@ -316,10 +316,8 @@ pub mod price_guard_component {
                 } else {
                     params.depth_band_floor
                 };
-                let lower_speed_band: Wad = last_price - min(wadray::rmul_rw(max_pct_decrease, last_price), last_price);
-                let lower_depth_band: Wad = min(
-                    wadray::rmul_rw(RAY_ONE.into() - depth_band_floor, trailing_avg_price), trailing_avg_price,
-                );
+                let lower_speed_band: Wad = last_price - wadray::rmul_rw(max_pct_decrease, last_price);
+                let lower_depth_band: Wad = wadray::rmul_rw(RAY_ONE.into() - depth_band_floor, trailing_avg_price);
                 // A floor above the last stored price holds the price rather than pushing it up
                 let lower: Wad = min(max(lower_speed_band, lower_depth_band), last_price);
 
