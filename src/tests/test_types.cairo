@@ -1,9 +1,11 @@
-use core::num::traits::Bounded;
+use core::num::traits::{Bounded, Zero};
+use opus::types::ekubo::PoolKey;
 use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings};
 use opus::types::{
-    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, Provision, ReferencePoolState, Request,
-    Trove, YangBalance,
+    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, Provision, ReferencePool, ReferencePoolState,
+    Request, Trove, YangBalance,
 };
+use starknet::ContractAddress;
 use starknet::storage_access::StorePacking;
 use wadray::{Ray, Wad};
 
@@ -128,6 +130,67 @@ fn test_reference_pool_state_packing_round_trip(consecutive_live_obs: u8, last_o
     let state = ReferencePoolState { consecutive_live_obs, last_obs_ts, was_degraded: was_degraded % 2 == 1 };
     let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
     assert_eq!(state, unpacked, "ref pool state round trip failed");
+}
+
+// Three distinct addresses, so a swap between the address slots is caught
+fn sample_reference_pool(
+    fee: u128, tick_spacing: u128, minimum_liquidity: u128, token0_decimals: u8, token1_decimals: u8,
+) -> ReferencePool {
+    ReferencePool {
+        pool_key: PoolKey {
+            token0: 'token0'.try_into().unwrap(),
+            token1: 'token1'.try_into().unwrap(),
+            fee,
+            tick_spacing,
+            extension: 'extension'.try_into().unwrap(),
+        },
+        minimum_liquidity,
+        token0_decimals,
+        token1_decimals,
+    }
+}
+
+// Slots never written read as the unconfigured asset (token0 0), and every field keeps the full
+// width of its packed field (the tick spacing at its asserted 32 bits)
+#[test]
+fn test_reference_pool_packing() {
+    let unconfigured = ReferencePool {
+        pool_key: PoolKey {
+            token0: Zero::zero(), token1: Zero::zero(), fee: 0, tick_spacing: 0, extension: Zero::zero(),
+        },
+        minimum_liquidity: 0,
+        token0_decimals: 0,
+        token1_decimals: 0,
+    };
+    let unpacked: ReferencePool = StorePacking::unpack((Zero::zero(), Zero::zero(), Zero::zero(), 0, 0_u128));
+    assert_eq!(unpacked, unconfigured, "zero slots are not unconfigured");
+
+    let widest = sample_reference_pool(
+        Bounded::<u128>::MAX, Bounded::<u32>::MAX.into(), Bounded::<u128>::MAX, Bounded::<u8>::MAX, Bounded::<u8>::MAX,
+    );
+    let unpacked: ReferencePool = StorePacking::unpack(StorePacking::pack(widest));
+    assert_eq!(widest, unpacked, "reference pool packing failed");
+}
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261110)]
+fn test_reference_pool_packing_round_trip(
+    fee: u128, tick_spacing: u32, minimum_liquidity: u128, token0_decimals: u8, token1_decimals: u8,
+) {
+    let reference_pool = sample_reference_pool(
+        fee, tick_spacing.into(), minimum_liquidity, token0_decimals, token1_decimals,
+    );
+    let unpacked: ReferencePool = StorePacking::unpack(StorePacking::pack(reference_pool));
+    assert_eq!(reference_pool, unpacked, "reference pool round trip failed");
+}
+
+#[test]
+#[should_panic(expected: 'ReferencePool field too wide')]
+fn test_reference_pool_packing_rejects_wide_tick_spacing() {
+    let reference_pool = sample_reference_pool(0, 0x100000000, 1, 18, 18);
+    let _packed: (ContractAddress, ContractAddress, ContractAddress, felt252, u128) = StorePacking::pack(
+        reference_pool,
+    );
 }
 
 // A slot pair never written reads as an unconfigured asset (pair ID 0), and every field keeps its

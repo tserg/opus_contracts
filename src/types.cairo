@@ -14,6 +14,8 @@ const TWO_POW_123: felt252 = 0x8000000000000000000000000000000;
 const TWO_POW_128: felt252 = 0x100000000000000000000000000000000;
 
 const TWO_POW_8_U128: u128 = 0x100;
+const TWO_POW_32_U128: u128 = 0x100000000;
+const TWO_POW_40_U128: u128 = 0x10000000000;
 const TWO_POW_64_U128: u128 = 0x10000000000000000;
 const TWO_POW_72_U128: u128 = 0x1000000000000000000;
 const TWO_POW_96_U128: u128 = 0x1000000000000000000000000;
@@ -488,12 +490,46 @@ fn unpack_guard_params_slot(slot: felt252) -> (Ray, Ray, u64) {
 // must be distinct from every pool the oracle extension draws on), the minimum in-range
 // liquidity it must show at each periodic observation to count as live, and the decimals of
 // the pool's two tokens, read from the tokens once at configuration instead of at every fetch
-#[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub struct ReferencePool {
     pub pool_key: ekubo::PoolKey,
     pub minimum_liquidity: u128,
     pub token0_decimals: u8,
     pub token1_decimals: u8,
+}
+
+// Five slots instead of the derived eight, read on every fetch of the asset: the three addresses
+// keep a slot each, the fee takes the low 128 bits of the fourth with the tick spacing (32 bits) and
+// the two decimals above it, and the minimum liquidity takes the fifth. Ekubo caps the tick spacing
+// at 354892, well inside its 32 bits, and the width is asserted here too, so no value can spill into
+// a neighbouring field; slots never written read as token0 0, the unconfigured asset
+impl ReferencePoolStorePacking of StorePacking<
+    ReferencePool, (ContractAddress, ContractAddress, ContractAddress, felt252, u128),
+> {
+    fn pack(value: ReferencePool) -> (ContractAddress, ContractAddress, ContractAddress, felt252, u128) {
+        let ReferencePool { pool_key, minimum_liquidity, token0_decimals, token1_decimals } = value;
+        let ekubo::PoolKey { token0, token1, fee, tick_spacing, extension } = pool_key;
+        assert(tick_spacing < TWO_POW_32_U128, 'ReferencePool field too wide');
+
+        let tick_spacing_and_decimals: u128 = tick_spacing
+            + token0_decimals.into() * TWO_POW_32_U128
+            + token1_decimals.into() * TWO_POW_40_U128;
+        (token0, token1, extension, fee.into() + tick_spacing_and_decimals.into() * TWO_POW_128, minimum_liquidity)
+    }
+
+    fn unpack(value: (ContractAddress, ContractAddress, ContractAddress, felt252, u128)) -> ReferencePool {
+        let (token0, token1, extension, packed_fields, minimum_liquidity) = value;
+        let u256 { low: fee, high: tick_spacing_and_decimals } = packed_fields.into();
+        let (decimals, tick_spacing) = DivRem::div_rem(tick_spacing_and_decimals, TWO_POW_32_U128.try_into().unwrap());
+        let (token1_decimals, token0_decimals) = DivRem::div_rem(decimals, TWO_POW_8_U128.try_into().unwrap());
+
+        ReferencePool {
+            pool_key: ekubo::PoolKey { token0, token1, fee, tick_spacing, extension },
+            minimum_liquidity,
+            token0_decimals: token0_decimals.try_into().unwrap(),
+            token1_decimals: token1_decimals.try_into().unwrap(),
+        }
+    }
 }
 
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
@@ -532,7 +568,7 @@ pub mod ekubo {
 
     // Mirrors EkuboProtocol/starknet-contracts src/types/keys.cairo and pool_price.cairo
     // (field order matters for Serde ABI compatibility).
-    #[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store, Hash)]
+    #[derive(Copy, Drop, Debug, PartialEq, Serde, Hash)]
     pub struct PoolKey {
         pub token0: ContractAddress,
         pub token1: ContractAddress,
