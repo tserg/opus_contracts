@@ -34,7 +34,7 @@ pub mod independent_oracle {
     use opus::interfaces::IClassOracle::IClassOracle;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
-    use opus::types::pragma::{AggregationMode, DataType, PairSettings, PragmaPricesResponse};
+    use opus::types::pragma::{AggregationMode, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse};
     use opus::types::{AssetInfo, BoundDirective};
     use opus::utils::math::{deviation_exceeds, fixed_point_to_wad};
     use starknet::storage::{
@@ -92,13 +92,10 @@ pub mod independent_oracle {
         // the last update timestamp (as reported by Pragma) for which we consider a
         // price update valid
         freshness: u64,
-        // A mapping between an asset's address and its pair settings in Pragma
-        // (asset address) -> (PairSettings struct)
-        pair_settings: Map<ContractAddress, PairSettings>,
-        // A mapping between an asset's address and its decimals, read from the token once at
-        // configuration so that pricing makes no token calls
-        // (asset address) -> (decimals)
-        asset_decimals: Map<ContractAddress, u8>,
+        // A mapping between an asset's address and its pair settings in Pragma, with the asset's
+        // decimals, read from the token once at configuration so that pricing makes no token calls
+        // (asset address) -> (IndependentAssetSettings struct)
+        asset_settings: Map<ContractAddress, IndependentAssetSettings>,
         // Source-agreement tolerance (ray), shared by all independent assets; the single
         // tolerance of this adapter — it gates the Exempt path (and nothing else)
         epsilon: Ray,
@@ -208,7 +205,7 @@ pub mod independent_oracle {
     #[abi(embed_v0)]
     impl IIndependentOracleImpl of IIndependentOracle<ContractState> {
         fn get_pair_settings(self: @ContractState, asset: ContractAddress) -> PairSettings {
-            self.pair_settings.read(asset)
+            self.asset_settings.read(asset).pair_settings
         }
 
         fn get_epsilon(self: @ContractState) -> Ray {
@@ -271,8 +268,7 @@ pub mod independent_oracle {
             let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
             assert(asset_decimals <= WAD_DECIMALS, 'IND: Too many decimals');
 
-            self.pair_settings.write(asset, pair_settings);
-            self.asset_decimals.write(asset, asset_decimals);
+            self.asset_settings.write(asset, IndependentAssetSettings { pair_settings, decimals: asset_decimals });
 
             self.emit(PairSettingsUpdated { asset, pair_settings });
         }
@@ -326,9 +322,10 @@ pub mod independent_oracle {
             let mut known_assets: Array<AssetInfo> = Default::default();
             for asset in assets {
                 let asset: ContractAddress = *asset;
-                let pair_settings: PairSettings = self.pair_settings.read(asset);
+                let asset_settings: IndependentAssetSettings = self.asset_settings.read(asset);
+                let pair_settings: PairSettings = asset_settings.pair_settings;
                 if pair_settings.pair_id.is_non_zero() {
-                    known_assets.append(AssetInfo { address: asset, decimals: self.asset_decimals.read(asset) });
+                    known_assets.append(AssetInfo { address: asset, decimals: asset_settings.decimals });
                 }
                 settings_per_asset.append(pair_settings);
             }

@@ -18,7 +18,9 @@ const TWO_POW_64_U128: u128 = 0x10000000000000000;
 const TWO_POW_72_U128: u128 = 0x1000000000000000000;
 const TWO_POW_96_U128: u128 = 0x1000000000000000000000000;
 
+const TWO_POW_8_U64: u64 = 0x100;
 const TWO_POW_32_U64: u64 = 0x100000000;
+const TWO_POW_40_U64: u64 = 0x10000000000;
 
 pub impl DislayUsingDebug<T, impl TDebug: Debug<T>> of Display<T> {
     fn fmt(self: @T, ref f: Formatter) -> Result<(), Error> {
@@ -222,9 +224,12 @@ pub struct AssetInfo {
 //
 
 pub mod pragma {
-    #[derive(Copy, Drop, PartialEq, Serde, starknet::Store)]
+    use core::traits::DivRem;
+    use starknet::storage_access::StorePacking;
+    use super::{TWO_POW_32_U64, TWO_POW_40_U64, TWO_POW_8_U64};
+
+    #[derive(Copy, Drop, PartialEq, Serde)]
     pub enum AggregationMode {
-        #[default]
         Median,
         Mean,
         ConversionRate,
@@ -247,7 +252,7 @@ pub mod pragma {
         pub expiration_timestamp: Option<u64>,
     }
 
-    #[derive(Copy, Drop, PartialEq, Serde, starknet::Store)]
+    #[derive(Copy, Drop, PartialEq, Serde)]
     pub struct PairSettings {
         pub pair_id: felt252,
         pub aggregation_mode: AggregationMode,
@@ -256,6 +261,50 @@ pub mod pragma {
         // set on a per-collateral basis for backwards compatiblity of collateral
         // types with 1 source
         pub sources: u32,
+    }
+
+    // An Independent asset's Pragma pair settings, and its decimals, read from the token once at
+    // configuration so that pricing makes no token calls
+    #[derive(Copy, Drop, PartialEq)]
+    pub struct IndependentAssetSettings {
+        pub pair_settings: PairSettings,
+        pub decimals: u8,
+    }
+
+    // Two slots instead of the derived four: the pair ID takes a full felt, and the rest fits a u64
+    // with the sources in bits 0-31, the decimals in bits 32-39 and the aggregation mode (Median = 0,
+    // Mean = 1, ConversionRate = 2, Error = 3) in bits 40-41, so an asset never configured reads as
+    // pair ID 0
+    impl IndependentAssetSettingsStorePacking of StorePacking<IndependentAssetSettings, (felt252, u64)> {
+        fn pack(value: IndependentAssetSettings) -> (felt252, u64) {
+            let PairSettings { pair_id, aggregation_mode, sources } = value.pair_settings;
+            let aggregation_mode_index: u64 = match aggregation_mode {
+                AggregationMode::Median => 0,
+                AggregationMode::Mean => 1,
+                AggregationMode::ConversionRate => 2,
+                AggregationMode::Error => 3,
+            };
+
+            (pair_id, sources.into() + value.decimals.into() * TWO_POW_32_U64 + aggregation_mode_index * TWO_POW_40_U64)
+        }
+
+        fn unpack(value: (felt252, u64)) -> IndependentAssetSettings {
+            let (pair_id, packed) = value;
+            let (rest, sources) = DivRem::div_rem(packed, TWO_POW_32_U64.try_into().unwrap());
+            let (aggregation_mode_index, decimals) = DivRem::div_rem(rest, TWO_POW_8_U64.try_into().unwrap());
+            let aggregation_mode: AggregationMode = match aggregation_mode_index {
+                0 => AggregationMode::Median,
+                1 => AggregationMode::Mean,
+                2 => AggregationMode::ConversionRate,
+                3 => AggregationMode::Error,
+                _ => core::panic_with_felt252('Invalid aggregation mode'),
+            };
+
+            IndependentAssetSettings {
+                pair_settings: PairSettings { pair_id, aggregation_mode, sources: sources.try_into().unwrap() },
+                decimals: decimals.try_into().unwrap(),
+            }
+        }
     }
 }
 

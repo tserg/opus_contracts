@@ -1,4 +1,5 @@
 use core::num::traits::Bounded;
+use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings};
 use opus::types::{
     ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, Provision, ReferencePoolState, Request,
     Trove, YangBalance,
@@ -127,6 +128,45 @@ fn test_reference_pool_state_packing_round_trip(consecutive_live_obs: u8, last_o
     let state = ReferencePoolState { consecutive_live_obs, last_obs_ts, was_degraded: was_degraded % 2 == 1 };
     let unpacked: ReferencePoolState = StorePacking::unpack(StorePacking::pack(state));
     assert_eq!(state, unpacked, "ref pool state round trip failed");
+}
+
+// A slot pair never written reads as an unconfigured asset (pair ID 0), and every field keeps its
+// full packed width under each aggregation mode
+#[test]
+fn test_independent_asset_settings_packing() {
+    let unconfigured = IndependentAssetSettings {
+        pair_settings: PairSettings { pair_id: 0, aggregation_mode: AggregationMode::Median, sources: 0 }, decimals: 0,
+    };
+    let unpacked: IndependentAssetSettings = StorePacking::unpack((0, 0_u64));
+    assert(unpacked == unconfigured, 'zero slots not unconfigured');
+
+    let modes: Array<AggregationMode> = array![
+        AggregationMode::Median, AggregationMode::Mean, AggregationMode::ConversionRate, AggregationMode::Error,
+    ];
+    for aggregation_mode in modes {
+        let settings = IndependentAssetSettings {
+            pair_settings: PairSettings { pair_id: -1, aggregation_mode, sources: Bounded::<u32>::MAX },
+            decimals: Bounded::<u8>::MAX,
+        };
+        let unpacked: IndependentAssetSettings = StorePacking::unpack(StorePacking::pack(settings));
+        assert(unpacked == settings, 'asset settings packing failed');
+    }
+}
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261110)]
+fn test_independent_asset_settings_packing_round_trip(pair_id: felt252, mode: u8, sources: u32, decimals: u8) {
+    let aggregation_mode: AggregationMode = match mode % 4 {
+        0 => AggregationMode::Median,
+        1 => AggregationMode::Mean,
+        2 => AggregationMode::ConversionRate,
+        _ => AggregationMode::Error,
+    };
+    let settings = IndependentAssetSettings {
+        pair_settings: PairSettings { pair_id, aggregation_mode, sources }, decimals,
+    };
+    let unpacked: IndependentAssetSettings = StorePacking::unpack(StorePacking::pack(settings));
+    assert(unpacked == settings, 'asset settings round trip');
 }
 
 // A slot never written reads as no streak, and every kind keeps its count at the full width
