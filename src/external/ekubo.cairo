@@ -60,6 +60,10 @@ pub mod ekubo {
         InvalidPriceUpdate: InvalidPriceUpdate,
     }
 
+    // Not authoritative for monitoring: `fetch_prices` is permissionless and prices with the
+    // caller-supplied decimals, so a third party can produce this event for any address (bogus
+    // decimals floor healthy quotes to zero). The Seer's `PriceUpdateMissed`, emitted from the
+    // adapters' configuration-cached decimals, is the authoritative unpriced-yang signal
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct InvalidPriceUpdate {
         #[key]
