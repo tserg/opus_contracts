@@ -7,12 +7,12 @@ pub mod seer {
     use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IERC4626::{IERC4626Dispatcher, IERC4626DispatcherTrait};
+    use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
     use opus::interfaces::ISeer::ISeer;
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{
-        BoundDirective, ConsecutiveClamps, ConversionRateInfo, GuardParams, InternalPriceType, PriceType,
-        YangOracleClass, YangSuspensionStatus,
+        BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangConfig, YangOracleClass, YangSuspensionStatus,
     };
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{
@@ -57,14 +57,14 @@ pub mod seer {
         shrine: IShrineDispatcher,
         // Sentinel associated with the Shrine and this module
         sentinel: ISentinelDispatcher,
-        // Mapping of a yang to its price type
-        yang_price_types: Map<ContractAddress, InternalPriceType>,
+        // Each yang's class, price type and the cached scaling inputs of its Sentinel entry
+        yang_configs: Map<ContractAddress, YangConfig>,
+        // The underlying asset of a Vault yang, read only for Vault yangs
+        vault_assets: Map<ContractAddress, ContractAddress>,
         // Exactly one adapter per class; both accessors reject `None`, and the constructor sets
         // both classes, so a read never sees an unset entry.
         // Any fallback occurs within the class adapter itself.
         class_adapters: Map<YangOracleClass, IClassOracleDispatcher>,
-        // Mapping of a yang to its class; `None` de-lists the yang from pricing
-        yang_oracle_classes: Map<ContractAddress, YangOracleClass>,
         // Block timestamp of the last `update_prices_internal` execution
         last_update_prices_call_timestamp: u64,
         // The minimal time difference in seconds of how often we
@@ -187,7 +187,7 @@ pub mod seer {
         }
 
         fn get_yang_oracle_class(self: @ContractState, yang: ContractAddress) -> YangOracleClass {
-            self.yang_oracle_classes.read(yang)
+            self.yang_configs.read(yang).class
         }
 
         fn get_update_frequency(self: @ContractState) -> u64 {
@@ -195,10 +195,7 @@ pub mod seer {
         }
 
         fn get_yang_price_type(self: @ContractState, yang: ContractAddress) -> PriceType {
-            match self.yang_price_types.read(yang) {
-                InternalPriceType::Direct => PriceType::Direct,
-                InternalPriceType::Vault(_) => PriceType::Vault,
-            }
+            self.yang_configs.read(yang).price_type
         }
 
         fn set_class_adapter(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
@@ -210,8 +207,24 @@ pub mod seer {
         fn set_yang_oracle_class(ref self: ContractState, yang: ContractAddress, class: YangOracleClass) {
             self.access_control.assert_has_role(seer_roles::SET_YANG_ORACLE_CLASS);
 
-            // `None` is allowed: it de-lists the yang from pricing
-            self.yang_oracle_classes.write(yang, class);
+            // Classing caches the gate holding the yang's assets and the scale of its decimals, so
+            // price updates call the gate directly and scale to wad without a `decimals()` call;
+            // both are fixed once the yang is in the Sentinel. `None` de-lists the yang from pricing
+            let (gate, asset_amt_scale): (ContractAddress, u128) = if class == YangOracleClass::None {
+                (Zero::zero(), 0)
+            } else {
+                let gate: ContractAddress = self.sentinel.read().get_gate_address(yang);
+                assert(gate.is_non_zero(), 'SEER: Yang not in Sentinel');
+
+                // at most 18 for any yang the Sentinel admits
+                let decimals: u8 = IERC20Dispatcher { contract_address: yang }.decimals();
+                (gate, 10_u128.pow((WAD_DECIMALS - decimals).into()))
+            };
+
+            let YangConfig { price_type, conversion_rate_scale, .. } = self.yang_configs.read(yang);
+            self
+                .yang_configs
+                .write(yang, YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate });
 
             self.emit(YangOracleClassSet { yang, class });
         }
@@ -225,9 +238,8 @@ pub mod seer {
         fn set_yang_price_type(ref self: ContractState, yang: ContractAddress, price_type: PriceType) {
             self.access_control.assert_has_role(seer_roles::SET_YANG_PRICE_TYPE);
 
-            let internal_price_type = match price_type {
-                // toggling to vault type
-                PriceType::Direct => { InternalPriceType::Direct },
+            let (conversion_rate_scale, asset): (u128, ContractAddress) = match price_type {
+                PriceType::Direct => (0, Zero::zero()),
                 PriceType::Vault => {
                     assert(
                         IERC20Dispatcher { contract_address: yang }.decimals() == WAD_DECIMALS, 'SEER: Not wad scale',
@@ -241,13 +253,16 @@ pub mod seer {
 
                     let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
                     assert(asset_decimals <= WAD_DECIMALS, 'SEER: Too many decimals');
-                    let conversion_rate_scale: u128 = 10_u128.pow((WAD_DECIMALS - asset_decimals).into());
 
-                    InternalPriceType::Vault(ConversionRateInfo { asset, conversion_rate_scale })
+                    (10_u128.pow((WAD_DECIMALS - asset_decimals).into()), asset)
                 },
             };
 
-            self.yang_price_types.write(yang, internal_price_type);
+            let YangConfig { class, asset_amt_scale, gate, .. } = self.yang_configs.read(yang);
+            self
+                .yang_configs
+                .write(yang, YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate });
+            self.vault_assets.write(yang, asset);
 
             self.emit(YangPriceTypeUpdated { yang, price_type });
         }
@@ -323,7 +338,7 @@ pub mod seer {
             // First pass: resolve each live yang's class and price-bearing asset, gathering the
             // assets of each class into one batch. A `None`-classed yang (de-listed) emits
             // `YangNotConfigured` and is skipped
-            let mut classed_yangs: Array<(ContractAddress, YangOracleClass, InternalPriceType)> = Default::default();
+            let mut classed_yangs: Array<(ContractAddress, YangConfig)> = Default::default();
             let mut independent_assets: Array<ContractAddress> = Default::default();
             let mut native_assets: Array<ContractAddress> = Default::default();
             for yang in sentinel.get_yang_addresses() {
@@ -332,24 +347,23 @@ pub mod seer {
                     continue;
                 }
 
-                let class: YangOracleClass = self.yang_oracle_classes.read(yang);
-                if class == YangOracleClass::None {
+                let config: YangConfig = self.yang_configs.read(yang);
+                if config.class == YangOracleClass::None {
                     self.emit(YangNotConfigured { yang });
                     continue;
                 }
 
-                let price_type: InternalPriceType = self.yang_price_types.read(yang);
-                let asset: ContractAddress = match price_type {
-                    InternalPriceType::Direct => yang,
-                    InternalPriceType::Vault(info) => info.asset,
+                let asset: ContractAddress = match config.price_type {
+                    PriceType::Direct => yang,
+                    PriceType::Vault => self.vault_assets.read(yang),
                 };
 
-                if class == YangOracleClass::Native {
+                if config.class == YangOracleClass::Native {
                     native_assets.append(asset);
                 } else {
                     independent_assets.append(asset);
                 }
-                classed_yangs.append((yang, class, price_type));
+                classed_yangs.append((yang, config));
             }
 
             // One call per class adapter for all of its assets
@@ -370,8 +384,8 @@ pub mod seer {
             // genuine state changes (e.g. the Purger's post-redistribution gate rebase,
             // which appreciates `asset_amt_per_yang`) take effect immediately.
             for classed_yang in classed_yangs {
-                let (yang, class, price_type) = classed_yang;
-                let (adapter, result) = if class == YangOracleClass::Native {
+                let (yang, config) = classed_yang;
+                let (adapter, result) = if config.class == YangOracleClass::Native {
                     (native_adapter, *native_results.pop_front().unwrap())
                 } else {
                     (independent_adapter, *independent_results.pop_front().unwrap())
@@ -381,14 +395,14 @@ pub mod seer {
                     Result::Ok((
                         oracle_price, directive,
                     )) => {
-                        let asset_price: Option<Wad> = match price_type {
-                            InternalPriceType::Direct => Option::Some(oracle_price),
-                            InternalPriceType::Vault(info) => scale_vault_price(yang, info, oracle_price),
+                        let asset_price: Option<Wad> = match config.price_type {
+                            PriceType::Direct => Option::Some(oracle_price),
+                            PriceType::Vault => scale_vault_price(yang, config.conversion_rate_scale, oracle_price),
                         };
 
                         match asset_price {
                             Option::Some(asset_price) => {
-                                let candidate: Wad = asset_price * sentinel.get_asset_amt_per_yang(yang);
+                                let candidate: Wad = asset_price * asset_amt_per_yang(config);
                                 let price: Wad = if directive == BoundDirective::Exempt {
                                     // agreeing independent sources: accept uncapped and
                                     // clear the consecutive-clamp counters
@@ -396,7 +410,7 @@ pub mod seer {
 
                                     candidate
                                 } else {
-                                    self.price_guard.bound(yang, candidate, directive, class, shrine)
+                                    self.price_guard.bound(yang, candidate, directive, config.class, shrine)
                                 };
                                 shrine.advance(yang, price);
 
@@ -431,19 +445,28 @@ pub mod seer {
         }
     }
 
+    // The Gate's `get_asset_amt_per_yang`, without the Sentinel hop or the Gate's per-call
+    // `decimals()`: the gate converts one wad of yang to assets by its own accounting, and the
+    // Seer scales that amount to wad with the decimals cached when the yang was classed
+    fn asset_amt_per_yang(config: YangConfig) -> Wad {
+        let asset_amt: u128 = IGateDispatcher { contract_address: config.gate }.convert_to_assets(WAD_ONE.into());
+
+        (asset_amt * config.asset_amt_scale).into()
+    }
+
     // Vault-share scaling with value checks instead of a naked `convert_to_assets` unwrap:
     // a zero or overflow-bound conversion rate becomes a missed update instead of a revert
     // that would block every other yang in the loop.
-    fn scale_vault_price(yang: ContractAddress, info: ConversionRateInfo, oracle_price: Wad) -> Option<Wad> {
+    fn scale_vault_price(yang: ContractAddress, conversion_rate_scale: u128, oracle_price: Wad) -> Option<Wad> {
         let rate: u256 = IERC4626Dispatcher { contract_address: yang }.convert_to_assets(WAD_ONE.into());
         if rate.is_zero() {
             return Option::None;
         }
-        let max_rate: u256 = (Bounded::<u128>::MAX / info.conversion_rate_scale).into();
+        let max_rate: u256 = (Bounded::<u128>::MAX / conversion_rate_scale).into();
         if rate > max_rate {
             return Option::None;
         }
-        let scaled_rate: u128 = rate.try_into().unwrap() * info.conversion_rate_scale;
+        let scaled_rate: u128 = rate.try_into().unwrap() * conversion_rate_scale;
         Option::Some(oracle_price * scaled_rate.into())
     }
 }

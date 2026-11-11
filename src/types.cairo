@@ -12,6 +12,7 @@ const TWO_POW_64: felt252 = 0x10000000000000000;
 const TWO_POW_72: felt252 = 0x1000000000000000000;
 const TWO_POW_123: felt252 = 0x8000000000000000000000000000000;
 const TWO_POW_128: felt252 = 0x100000000000000000000000000000000;
+const TWO_POW_136: felt252 = 0x10000000000000000000000000000000000;
 
 const TWO_POW_8_U128: u128 = 0x100;
 const TWO_POW_32_U128: u128 = 0x100000000;
@@ -314,30 +315,80 @@ pub mod pragma {
 // Seer
 //
 
-#[derive(Copy, Default, Drop, Debug, PartialEq, Serde, starknet::Store)]
+#[derive(Copy, Default, Drop, Debug, PartialEq, Serde)]
 pub enum PriceType {
     #[default]
     Direct,
     Vault,
 }
 
-#[derive(Copy, Default, Drop, Debug, PartialEq, Serde, starknet::Store)]
-pub enum InternalPriceType {
-    #[default]
-    Direct,
-    Vault: ConversionRateInfo,
+// The Seer's configuration of one yang: its oracle class, how its token maps to a priced asset,
+// and what the Seer needs from the yang's Sentinel entry to scale a price to the yang — the gate
+// holding its assets and the scale of its decimals, both fixed once the yang is added and
+// cached when it is classed. A Vault yang's underlying asset is stored beside this, read only
+// for Vault yangs
+#[derive(Copy, Drop, Debug, PartialEq)]
+pub struct YangConfig {
+    pub class: YangOracleClass,
+    pub price_type: PriceType,
+    // 10^(18 - the yang token's decimals): multiplied with an asset amount in the token's
+    // decimals to get wad precision; zero until the yang is classed
+    pub asset_amt_scale: u128,
+    // 10^(18 - the underlying asset's decimals) of a Vault yang: multiplied with the vault's
+    // conversion rate to assets to get wad precision; zero for a Direct yang
+    pub conversion_rate_scale: u128,
+    // The gate holding the yang's assets; zero until the yang is classed
+    pub gate: ContractAddress,
 }
 
+// Two slots, read for every yang on every update: the two scales take 64 bits each (both are
+// powers of ten up to 10^18, inside 2^64, and the width is asserted here) with the class (0 None,
+// 1 Independent, 2 Native) and the price type (0 Direct, 1 Vault) above them, and the gate takes
+// the second slot; slots never written read as an unclassed Direct yang
+impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddress)> {
+    fn pack(value: YangConfig) -> (felt252, ContractAddress) {
+        let YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate } = value;
+        assert(
+            asset_amt_scale < TWO_POW_64_U128 && conversion_rate_scale < TWO_POW_64_U128, 'YangConfig field too wide',
+        );
+        let class_index: felt252 = match class {
+            YangOracleClass::None => 0,
+            YangOracleClass::Independent => 1,
+            YangOracleClass::Native => 2,
+        };
+        let price_type_index: felt252 = match price_type {
+            PriceType::Direct => 0,
+            PriceType::Vault => 1,
+        };
 
-// Used for ERC-4626 vault assets with an underlying asset and a conversion
-// rate
-#[derive(Copy, Drop, Debug, PartialEq, Serde, starknet::Store)]
-pub struct ConversionRateInfo {
-    // Address of the underlying asset
-    pub asset: ContractAddress,
-    // Scale that must be multiplied with the conversion rate to assets
-    // to get wad precision.
-    pub conversion_rate_scale: u128,
+        (
+            asset_amt_scale.into()
+                + conversion_rate_scale.into() * TWO_POW_64
+                + class_index * TWO_POW_128
+                + price_type_index * TWO_POW_136,
+            gate,
+        )
+    }
+
+    fn unpack(value: (felt252, ContractAddress)) -> YangConfig {
+        let (packed_fields, gate) = value;
+        let u256 { low: scales, high: class_and_price_type } = packed_fields.into();
+        let (conversion_rate_scale, asset_amt_scale) = DivRem::div_rem(scales, TWO_POW_64_U128.try_into().unwrap());
+        let (price_type_index, class_index) = DivRem::div_rem(class_and_price_type, TWO_POW_8_U128.try_into().unwrap());
+        let class: YangOracleClass = match class_index {
+            0 => YangOracleClass::None,
+            1 => YangOracleClass::Independent,
+            2 => YangOracleClass::Native,
+            _ => core::panic_with_felt252('Invalid yang oracle class'),
+        };
+        let price_type: PriceType = match price_type_index {
+            0 => PriceType::Direct,
+            1 => PriceType::Vault,
+            _ => core::panic_with_felt252('Invalid price type'),
+        };
+
+        YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate }
+    }
 }
 
 
@@ -345,7 +396,7 @@ pub struct ConversionRateInfo {
 // Seer class dispatch, price guard and oracle adapter types
 //
 
-#[derive(Copy, Default, Drop, Debug, Hash, PartialEq, Serde, starknet::Store)]
+#[derive(Copy, Default, Drop, Debug, Hash, PartialEq, Serde)]
 pub enum YangOracleClass {
     #[default]
     None, // unset → Seer treats as Err (PriceUpdateMissed)

@@ -2,8 +2,8 @@ use core::num::traits::{Bounded, Zero};
 use opus::types::ekubo::PoolKey;
 use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings};
 use opus::types::{
-    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, Provision, ReferencePool, ReferencePoolState,
-    Request, Trove, YangBalance,
+    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, PriceType, Provision, ReferencePool,
+    ReferencePoolState, Request, Trove, YangBalance, YangConfig, YangOracleClass,
 };
 use starknet::ContractAddress;
 use starknet::storage_access::StorePacking;
@@ -191,6 +191,63 @@ fn test_reference_pool_packing_rejects_wide_tick_spacing() {
     let _packed: (ContractAddress, ContractAddress, ContractAddress, felt252, u128) = StorePacking::pack(
         reference_pool,
     );
+}
+
+fn sample_yang_config(
+    class: YangOracleClass, price_type: PriceType, asset_amt_scale: u128, conversion_rate_scale: u128,
+) -> YangConfig {
+    YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate: 'gate'.try_into().unwrap() }
+}
+
+// Slots never written read as an unclassed Direct yang, and both scales keep their full 64-bit
+// width under every class and price type
+#[test]
+fn test_yang_config_packing() {
+    let unclassed = YangConfig {
+        class: YangOracleClass::None,
+        price_type: PriceType::Direct,
+        asset_amt_scale: 0,
+        conversion_rate_scale: 0,
+        gate: Zero::zero(),
+    };
+    let unpacked: YangConfig = StorePacking::unpack((0, Zero::zero()));
+    assert_eq!(unpacked, unclassed, "zero slots are not unclassed");
+
+    let classes: Array<YangOracleClass> = array![
+        YangOracleClass::None, YangOracleClass::Independent, YangOracleClass::Native,
+    ];
+    for class in classes {
+        for price_type in array![PriceType::Direct, PriceType::Vault] {
+            let widest = sample_yang_config(class, price_type, Bounded::<u64>::MAX.into(), Bounded::<u64>::MAX.into());
+            let unpacked: YangConfig = StorePacking::unpack(StorePacking::pack(widest));
+            assert_eq!(unpacked, widest, "yang config packing failed");
+        }
+    }
+}
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261111)]
+fn test_yang_config_packing_round_trip(class: u8, price_type: u8, asset_amt_scale: u64, conversion_rate_scale: u64) {
+    let class: YangOracleClass = match class % 3 {
+        0 => YangOracleClass::None,
+        1 => YangOracleClass::Independent,
+        _ => YangOracleClass::Native,
+    };
+    let price_type: PriceType = if price_type % 2 == 0 {
+        PriceType::Direct
+    } else {
+        PriceType::Vault
+    };
+    let config = sample_yang_config(class, price_type, asset_amt_scale.into(), conversion_rate_scale.into());
+    let unpacked: YangConfig = StorePacking::unpack(StorePacking::pack(config));
+    assert_eq!(unpacked, config, "yang config round trip failed");
+}
+
+#[test]
+#[should_panic(expected: 'YangConfig field too wide')]
+fn test_yang_config_packing_rejects_wide_scale() {
+    let config = sample_yang_config(YangOracleClass::Independent, PriceType::Direct, 0x10000000000000000, 1);
+    let _packed: (felt252, ContractAddress) = StorePacking::pack(config);
 }
 
 // A slot pair never written reads as an unconfigured asset (pair ID 0), and every field keeps its

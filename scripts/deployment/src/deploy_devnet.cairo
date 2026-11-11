@@ -82,10 +82,6 @@ fn main() {
     let wbtc_gate: ContractAddress = core_deployment::deploy_gate(gate_class_hash, shrine, wbtc, sentinel, "WBTC");
     let strk_gate: ContractAddress = core_deployment::deploy_gate(gate_class_hash, shrine, strk, sentinel, "STRK");
 
-    utils::set_yang_oracle_class(seer, eth, YangOracleClass::Independent, "ETH");
-    utils::set_yang_oracle_class(seer, wbtc, YangOracleClass::Independent, "WBTC");
-    utils::set_yang_oracle_class(seer, strk, YangOracleClass::Independent, "STRK");
-
     // Grant roles
     println!("Setting up roles");
 
@@ -144,6 +140,11 @@ fn main() {
         constants::INITIAL_STRK_PRICE,
         constants::INITIAL_STRK_BASE_RATE,
     );
+
+    // Classing caches each yang's gate from the Sentinel, so it follows `add_yang`
+    utils::set_yang_oracle_class(seer, eth, YangOracleClass::Independent, "ETH");
+    utils::set_yang_oracle_class(seer, wbtc, YangOracleClass::Independent, "WBTC");
+    utils::set_yang_oracle_class(seer, strk, YangOracleClass::Independent, "STRK");
 
     // Set up debt ceiling and minimum trove value in Shrine
     let debt_ceiling: u128 = constants::INITIAL_DEBT_CEILING;

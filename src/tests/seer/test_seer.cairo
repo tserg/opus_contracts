@@ -174,6 +174,20 @@ mod test_seer {
             );
     }
 
+    // Classing caches the yang's gate from the Sentinel, so a token the Sentinel does not hold
+    // cannot be classed
+    #[test]
+    #[should_panic(expected: 'SEER: Yang not in Sentinel')]
+    fn test_set_yang_oracle_class_not_in_sentinel_fail() {
+        let cfg = seer_utils::deploy_full();
+        let token: ContractAddress = common::deploy_token(
+            'Token', 'TKN', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_yang_oracle_class(token, YangOracleClass::Independent);
+    }
+
     #[test]
     fn test_set_guard_params() {
         let cfg = seer_utils::deploy_full();
@@ -973,6 +987,28 @@ mod test_seer {
 
         let expected_stored: Wad = last + wadray::rmul_rw((25 * RAY_PERCENT).into(), last);
         assert(current_price(cfg, cfg.eth) == expected_stored, 'rebase not clamped');
+    }
+
+    // The Seer scales a candidate by the gate's asset ratio exactly as the Gate computes it: with
+    // more yang against the same assets, the ratio of the 8-decimal WBTC is an inexact quotient,
+    // and the stored price is the market price times the Sentinel's ratio to the wei
+    #[test]
+    fn test_candidate_scales_by_gate_ratio_exactly() {
+        let cfg = setup_synced();
+
+        start_cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN);
+        cfg.shrine.deposit(cfg.wbtc, common::TROVE_1, 123456789012345_u128.into());
+        stop_cheat_caller_address(cfg.shrine.contract_address);
+        let ratio: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.wbtc);
+        assert(ratio != WAD_ONE.into(), 'ratio unchanged');
+
+        common::advance_intervals(1);
+        let market: Wad = seer_utils::WBTC_INIT_PRICE.into();
+        seer_utils::refresh_independent(cfg, cfg.eth, seer_utils::ETH_INIT_PRICE.into());
+        seer_utils::refresh_independent(cfg, cfg.wbtc, market);
+        update_prices(cfg);
+
+        assert_eq!(current_price(cfg, cfg.wbtc), market * ratio, "price not scaled by the gate ratio");
     }
 
     //
