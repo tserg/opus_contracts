@@ -1,10 +1,8 @@
-use core::num::traits::{Pow, Zero};
-use wadray::{Ray, WAD_DECIMALS, WAD_SCALE, Wad, rmul_rw, u128_rdiv, u128_rmul};
+use core::num::traits::{Pow, WideMul, Zero};
+use wadray::{Ray, WAD_DECIMALS, Wad, rmul_rw, u128_rdiv, u128_rmul};
 
-
-const TWO_POW_128: u256 = 0x100000000000000000000000000000000;
-
-
+// The Gate, the Sentinel and the Transmuters compile `fixed_point_to_wad` and `wad_to_fixed_point`
+// as deployed, so both stay unchanged; the oracle stack converts with `pragma_price_to_wad`
 pub fn fixed_point_to_wad(n: u128, decimals: u8) -> Wad {
     assert(decimals <= WAD_DECIMALS, 'More than 18 decimals');
     let scale: u128 = 10_u128.pow((WAD_DECIMALS - decimals).into());
@@ -31,16 +29,19 @@ pub fn div_u128_by_ray(lhs: u128, rhs: Ray) -> u128 {
 // for conversion of x128 values from the Ekubo Core. However, take note that
 // Ekubo oracle extension already gives the squared price.
 pub fn convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decimals: u8) -> Wad {
-    // Adjust the scale based on the difference in precision between the base asset
-    // and the quote asset
-    let adjusted_scale: u256 = if quote_decimals <= base_decimals {
-        WAD_SCALE.into() * 10_u256.pow((base_decimals - quote_decimals).into())
-    } else {
-        WAD_SCALE.into() / 10_u256.pow((quote_decimals - base_decimals).into())
-    };
+    // n * 10^(18 + base - quote) / 2^128, exactly and without a 256-bit division: the high limb
+    // scales directly, and the low limb contributes the high limb of its 256-bit product
+    let scale: u128 = pow10(WAD_DECIMALS + base_decimals - quote_decimals);
+    (n.high * scale + n.low.wide_mul(scale).high).into()
+}
 
-    let val = n * adjusted_scale / TWO_POW_128;
-    val.try_into().unwrap()
+// Pragma reports a price in fixed point with `decimals` decimals
+#[inline(always)]
+pub fn pragma_price_to_wad(price: u128, decimals: u32) -> Wad {
+    let decimals: u8 = decimals.try_into().unwrap();
+    assert(decimals <= WAD_DECIMALS, 'More than 18 decimals');
+
+    (price * pow10(WAD_DECIMALS - decimals)).into()
 }
 
 // Deviation test used by the oracle stack: true iff `a` differs from `reference` by more
@@ -72,5 +73,50 @@ pub fn median_of_three<T, impl TPartialOrd: PartialOrd<T>, impl TDrop: Drop<T>, 
         a
     } else {
         c
+    }
+}
+
+// 10^exponent by lookup, for exponents up to 36 (18 + 18 decimals); `pow` costs more than the
+// whole table. A larger exponent means a token past 18 decimals, which configuration rejects
+fn pow10(exponent: u8) -> u128 {
+    match exponent {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        3 => 1000,
+        4 => 10000,
+        5 => 100000,
+        6 => 1000000,
+        7 => 10000000,
+        8 => 100000000,
+        9 => 1000000000,
+        10 => 10000000000,
+        11 => 100000000000,
+        12 => 1000000000000,
+        13 => 10000000000000,
+        14 => 100000000000000,
+        15 => 1000000000000000,
+        16 => 10000000000000000,
+        17 => 100000000000000000,
+        18 => 1000000000000000000,
+        19 => 10000000000000000000,
+        20 => 100000000000000000000,
+        21 => 1000000000000000000000,
+        22 => 10000000000000000000000,
+        23 => 100000000000000000000000,
+        24 => 1000000000000000000000000,
+        25 => 10000000000000000000000000,
+        26 => 100000000000000000000000000,
+        27 => 1000000000000000000000000000,
+        28 => 10000000000000000000000000000,
+        29 => 100000000000000000000000000000,
+        30 => 1000000000000000000000000000000,
+        31 => 10000000000000000000000000000000,
+        32 => 100000000000000000000000000000000,
+        33 => 1000000000000000000000000000000000,
+        34 => 10000000000000000000000000000000000,
+        35 => 100000000000000000000000000000000000,
+        36 => 1000000000000000000000000000000000000,
+        _ => core::panic_with_felt252('pow10 out of range'),
     }
 }

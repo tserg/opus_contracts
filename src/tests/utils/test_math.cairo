@@ -1,6 +1,7 @@
 mod test_math {
+    use core::num::traits::Pow;
     use opus::tests::common::assert_equalish;
-    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three};
+    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three, pragma_price_to_wad};
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
 
     #[test]
@@ -50,6 +51,52 @@ mod test_math {
         let actual = convert_ekubo_oracle_price_to_wad(x128_val, 18, 18);
         let expected: Wad = 148920851081247_u128.into(); // STRK/ETH price: 0.00014...
         assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #7');
+    }
+
+    // The table-and-limbs conversion equals the plain formula n * 10^(18 + base - quote) / 2^128
+    // for every pair of decimals up to 18, at limb-extreme prices: one wei, a full low limb, the
+    // first high-limb bit, and the widest price that still converts to a wad at the 10^36 scale
+    #[test]
+    fn test_convert_ekubo_oracle_price_to_wad_every_decimals_pair() {
+        let two_pow_128: u256 = 0x100000000000000000000000000000000;
+        let prices: Span<u256> = array![1, two_pow_128 - 1, two_pow_128, 340 * two_pow_128 - 1].span();
+
+        let mut base_decimals: u8 = 0;
+        while base_decimals != 19 {
+            let mut quote_decimals: u8 = 0;
+            while quote_decimals != 19 {
+                let scale: u256 = 10_u256.pow((18 + base_decimals - quote_decimals).into());
+                for price in prices {
+                    let expected: u128 = (*price * scale / two_pow_128).try_into().unwrap();
+                    let converted: u128 = convert_ekubo_oracle_price_to_wad(*price, base_decimals, quote_decimals)
+                        .into();
+                    assert_eq!(converted, expected, "conversion differs from the plain formula");
+                }
+                quote_decimals += 1;
+            }
+            base_decimals += 1;
+        }
+    }
+
+    // A scale past 10^36 means a token past 18 decimals, which configuration rejects everywhere
+    #[test]
+    #[should_panic(expected: 'pow10 out of range')]
+    fn test_convert_ekubo_oracle_price_to_wad_more_than_18_decimals_fail() {
+        let _wad: Wad = convert_ekubo_oracle_price_to_wad(0x100000000000000000000000000000000, 19, 0);
+    }
+
+    // Every decimals up to 18 scales by exactly 10^(18 - decimals), with the largest price that
+    // still fits a wad at 0 decimals
+    #[test]
+    fn test_pragma_price_to_wad_every_decimals() {
+        let price: u128 = 340282366920938463463;
+
+        let mut decimals: u32 = 0;
+        while decimals != 19 {
+            let scale: u128 = 10_u128.pow(18 - decimals);
+            assert_eq!(pragma_price_to_wad(price, decimals), (price * scale).into(), "price scaled wrongly");
+            decimals += 1;
+        }
     }
 
     #[test]

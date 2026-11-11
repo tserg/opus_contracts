@@ -36,7 +36,7 @@ pub mod independent_oracle {
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::types::pragma::{AggregationMode, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse};
     use opus::types::{AssetInfo, BoundDirective};
-    use opus::utils::math::{deviation_exceeds, fixed_point_to_wad};
+    use opus::utils::math::{deviation_exceeds, pragma_price_to_wad};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
@@ -355,9 +355,7 @@ pub mod independent_oracle {
                 // invalid reading is reported
                 let spot_response: PragmaPricesResponse = spot_oracle
                     .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
-                let spot_price: Wad = fixed_point_to_wad(
-                    spot_response.price, spot_response.decimals.try_into().unwrap(),
-                );
+                let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
                 let valid: bool = is_valid_price_update(
                     spot_response, pair_settings.sources, freshness, block_timestamp,
                 );
@@ -447,7 +445,7 @@ pub mod independent_oracle {
                 PRAGMA_TWAP_DURATION,
                 start_time,
             );
-        fixed_point_to_wad(twap, decimals.try_into().unwrap())
+        pragma_price_to_wad(twap, decimals)
     }
 
     fn is_valid_price_update(update: PragmaPricesResponse, sources: u32, freshness: u64, block_timestamp: u64) -> bool {
