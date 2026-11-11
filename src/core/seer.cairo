@@ -3,6 +3,7 @@ pub mod seer {
     use access_control::access_control_component;
     use core::num::traits::{Bounded, Pow, Zero};
     use opus::core::roles::seer_roles;
+    use opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD;
     use opus::external::interfaces::ITask;
     use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
@@ -209,7 +210,7 @@ pub mod seer {
 
             // Classing caches the gate holding the yang's assets and the scale of its decimals, so
             // price updates call the gate directly and scale to wad without a `decimals()` call;
-            // both are fixed once the yang is in the Sentinel. `None` de-lists the yang from pricing
+            // both are fixed once the yang is in the Sentinel. `None` stops pricing the yang
             let (gate, asset_amt_scale): (ContractAddress, u128) = if class == YangOracleClass::None {
                 (Zero::zero(), 0)
             } else {
@@ -221,10 +222,8 @@ pub mod seer {
                 (gate, 10_u128.pow((WAD_DECIMALS - decimals).into()))
             };
 
-            let YangConfig { price_type, conversion_rate_scale, .. } = self.yang_configs.read(yang);
-            self
-                .yang_configs
-                .write(yang, YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate });
+            let config: YangConfig = self.yang_configs.read(yang);
+            self.yang_configs.write(yang, YangConfig { class, asset_amt_scale, gate, ..config });
 
             self.emit(YangOracleClassSet { yang, class });
         }
@@ -258,10 +257,8 @@ pub mod seer {
                 },
             };
 
-            let YangConfig { class, asset_amt_scale, gate, .. } = self.yang_configs.read(yang);
-            self
-                .yang_configs
-                .write(yang, YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate });
+            let config: YangConfig = self.yang_configs.read(yang);
+            self.yang_configs.write(yang, YangConfig { price_type, conversion_rate_scale, ..config });
             self.vault_assets.write(yang, asset);
 
             self.emit(YangPriceTypeUpdated { yang, price_type });
@@ -334,20 +331,39 @@ pub mod seer {
         fn update_prices_internal(ref self: ContractState) {
             let shrine: IShrineDispatcher = self.shrine.read();
             let sentinel: ISentinelDispatcher = self.sentinel.read();
+            let now: u64 = get_block_timestamp();
 
-            // First pass: resolve each live yang's class and price-bearing asset, gathering the
-            // assets of each class into one batch. A `None`-classed yang (de-listed) emits
-            // `YangNotConfigured` and is skipped
+            // First pass: resolve each yang's class and price-bearing asset, gathering the assets of
+            // each class into one batch. A permanently suspended yang is skipped, and a yang
+            // without a class emits `YangNotConfigured` and is skipped
             let mut classed_yangs: Array<(ContractAddress, YangConfig)> = Default::default();
             let mut independent_assets: Array<ContractAddress> = Default::default();
             let mut native_assets: Array<ContractAddress> = Default::default();
             for yang in sentinel.get_yang_addresses() {
                 let yang: ContractAddress = *yang;
-                if shrine.get_yang_suspension_status(yang) == YangSuspensionStatus::Permanent {
+                let config: YangConfig = self.yang_configs.read(yang);
+                if config.delisted {
                     continue;
                 }
 
-                let config: YangConfig = self.yang_configs.read(yang);
+                // The Shrine suspends only an unsuspended yang and makes a suspension permanent a
+                // fixed grace period later, so a yang read unsuspended cannot be permanently
+                // suspended until that period has passed: its status is re-read only from then. A
+                // temporary suspension is re-read at every update, and a permanent one is final
+                if now >= config.next_suspension_check {
+                    match shrine.get_yang_suspension_status(yang) {
+                        YangSuspensionStatus::None => {
+                            let next_suspension_check: u64 = now + SUSPENSION_GRACE_PERIOD;
+                            self.yang_configs.write(yang, YangConfig { next_suspension_check, ..config });
+                        },
+                        YangSuspensionStatus::Temporary => {},
+                        YangSuspensionStatus::Permanent => {
+                            self.yang_configs.write(yang, YangConfig { delisted: true, ..config });
+                            continue;
+                        },
+                    }
+                }
+
                 if config.class == YangOracleClass::None {
                     self.emit(YangNotConfigured { yang });
                     continue;
@@ -428,7 +444,7 @@ pub mod seer {
                 }
             }
 
-            self.last_update_prices_call_timestamp.write(get_block_timestamp());
+            self.last_update_prices_call_timestamp.write(now);
 
             self.emit(UpdatePricesDone {});
         }

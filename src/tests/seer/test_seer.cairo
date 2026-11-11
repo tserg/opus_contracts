@@ -688,6 +688,64 @@ mod test_seer {
         assert(eth_slot == eth_price, 'active yang not advanced');
     }
 
+    // The price stored for `yang` in the current interval's Shrine slot (zero if none was stored)
+    fn current_slot_price(cfg: SeerTestConfig, yang: ContractAddress) -> Wad {
+        let (slot_price, _) = cfg.shrine.get_yang_price(yang, get_block_timestamp() / SHRINE_INTERVAL);
+        slot_price
+    }
+
+    fn update_at(cfg: SeerTestConfig, timestamp: u64) {
+        start_cheat_block_timestamp_global(timestamp);
+        seer_utils::refresh_independent(cfg, cfg.eth, seer_utils::ETH_INIT_PRICE.into());
+        seer_utils::refresh_independent(cfg, cfg.wbtc, seer_utils::WBTC_INIT_PRICE.into());
+        update_prices(cfg);
+    }
+
+    // The Seer re-reads a yang's suspension only once the grace period has passed since it read the
+    // yang unsuspended. Suspended in the very block of that reading, the yang turns permanent
+    // exactly at the deadline: it is priced one interval before and skipped at the deadline itself
+    #[test]
+    fn test_suspension_permanent_at_deadline_skips_yang() {
+        let cfg = setup_synced();
+        let deadline: u64 = get_block_timestamp() + opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD;
+
+        cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.shrine.suspend_yang(cfg.wbtc);
+
+        update_at(cfg, deadline - SHRINE_INTERVAL);
+        assert(cfg.shrine.get_yang_suspension_status(cfg.wbtc) == YangSuspensionStatus::Temporary, 'not temporary');
+        let expected: Wad = seer_utils::WBTC_INIT_PRICE.into() * cfg.sentinel.get_asset_amt_per_yang(cfg.wbtc);
+        assert_eq!(current_slot_price(cfg, cfg.wbtc), expected, "temporarily suspended yang not priced");
+
+        let mut spy = spy_events();
+        update_at(cfg, deadline);
+        assert(cfg.shrine.get_yang_suspension_status(cfg.wbtc) == YangSuspensionStatus::Permanent, 'not permanent');
+        assert(current_slot_price(cfg, cfg.wbtc).is_zero(), 'delisted yang advanced');
+        spy.assert_not_emitted(@array![price_update_missed_event(cfg, cfg.wbtc)]);
+    }
+
+    // A suspension the Seer reads while it is temporary keeps the yang priced and is re-read at every
+    // update, so the yang is skipped from the first update at which the suspension is permanent,
+    // even though that comes a grace period after the Seer's last unsuspended reading
+    #[test]
+    fn test_temporary_suspension_rechecked_every_update() {
+        let cfg = setup_synced();
+        let deadline: u64 = get_block_timestamp() + opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD;
+
+        let suspension_ts: u64 = get_block_timestamp() + SHRINE_INTERVAL;
+        start_cheat_block_timestamp_global(suspension_ts);
+        cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.shrine.suspend_yang(cfg.wbtc);
+
+        update_at(cfg, deadline);
+        assert(cfg.shrine.get_yang_suspension_status(cfg.wbtc) == YangSuspensionStatus::Temporary, 'not temporary');
+        assert(current_slot_price(cfg, cfg.wbtc).is_non_zero(), 'temporary suspension not priced');
+
+        update_at(cfg, suspension_ts + opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD);
+        assert(cfg.shrine.get_yang_suspension_status(cfg.wbtc) == YangSuspensionStatus::Permanent, 'not permanent');
+        assert(current_slot_price(cfg, cfg.wbtc).is_zero(), 'delisted yang advanced');
+    }
+
 
     //
     // Task / frequency behavior

@@ -194,13 +194,27 @@ fn test_reference_pool_packing_rejects_wide_tick_spacing() {
 }
 
 fn sample_yang_config(
-    class: YangOracleClass, price_type: PriceType, asset_amt_scale: u128, conversion_rate_scale: u128,
+    class: YangOracleClass,
+    price_type: PriceType,
+    asset_amt_scale: u128,
+    conversion_rate_scale: u128,
+    next_suspension_check: u64,
+    delisted: bool,
 ) -> YangConfig {
-    YangConfig { class, price_type, asset_amt_scale, conversion_rate_scale, gate: 'gate'.try_into().unwrap() }
+    YangConfig {
+        class,
+        price_type,
+        asset_amt_scale,
+        conversion_rate_scale,
+        gate: 'gate'.try_into().unwrap(),
+        next_suspension_check,
+        delisted,
+    }
 }
 
-// Slots never written read as an unclassed Direct yang, and both scales keep their full 64-bit
-// width under every class and price type
+// Slots never written read as an unclassed Direct yang with its suspension unread, and the scales
+// and the next suspension check keep their full 64-bit width under every class, price type and
+// delisted flag
 #[test]
 fn test_yang_config_packing() {
     let unclassed = YangConfig {
@@ -209,25 +223,39 @@ fn test_yang_config_packing() {
         asset_amt_scale: 0,
         conversion_rate_scale: 0,
         gate: Zero::zero(),
+        next_suspension_check: 0,
+        delisted: false,
     };
     let unpacked: YangConfig = StorePacking::unpack((0, Zero::zero()));
     assert_eq!(unpacked, unclassed, "zero slots are not unclassed");
 
+    let widest_scale: u128 = Bounded::<u64>::MAX.into();
     let classes: Array<YangOracleClass> = array![
         YangOracleClass::None, YangOracleClass::Independent, YangOracleClass::Native,
     ];
     for class in classes {
         for price_type in array![PriceType::Direct, PriceType::Vault] {
-            let widest = sample_yang_config(class, price_type, Bounded::<u64>::MAX.into(), Bounded::<u64>::MAX.into());
-            let unpacked: YangConfig = StorePacking::unpack(StorePacking::pack(widest));
-            assert_eq!(unpacked, widest, "yang config packing failed");
+            for delisted in array![false, true] {
+                let widest = sample_yang_config(
+                    class, price_type, widest_scale, widest_scale, Bounded::<u64>::MAX, delisted,
+                );
+                let unpacked: YangConfig = StorePacking::unpack(StorePacking::pack(widest));
+                assert_eq!(unpacked, widest, "yang config packing failed");
+            }
         }
     }
 }
 
 #[test]
 #[fuzzer(runs: 256, seed: 20261111)]
-fn test_yang_config_packing_round_trip(class: u8, price_type: u8, asset_amt_scale: u64, conversion_rate_scale: u64) {
+fn test_yang_config_packing_round_trip(
+    class: u8,
+    price_type: u8,
+    asset_amt_scale: u64,
+    conversion_rate_scale: u64,
+    next_suspension_check: u64,
+    delisted: u8,
+) {
     let class: YangOracleClass = match class % 3 {
         0 => YangOracleClass::None,
         1 => YangOracleClass::Independent,
@@ -238,7 +266,14 @@ fn test_yang_config_packing_round_trip(class: u8, price_type: u8, asset_amt_scal
     } else {
         PriceType::Vault
     };
-    let config = sample_yang_config(class, price_type, asset_amt_scale.into(), conversion_rate_scale.into());
+    let config = sample_yang_config(
+        class,
+        price_type,
+        asset_amt_scale.into(),
+        conversion_rate_scale.into(),
+        next_suspension_check,
+        delisted % 2 == 1,
+    );
     let unpacked: YangConfig = StorePacking::unpack(StorePacking::pack(config));
     assert_eq!(unpacked, config, "yang config round trip failed");
 }
@@ -246,7 +281,7 @@ fn test_yang_config_packing_round_trip(class: u8, price_type: u8, asset_amt_scal
 #[test]
 #[should_panic(expected: 'YangConfig field too wide')]
 fn test_yang_config_packing_rejects_wide_scale() {
-    let config = sample_yang_config(YangOracleClass::Independent, PriceType::Direct, 0x10000000000000000, 1);
+    let config = sample_yang_config(YangOracleClass::Independent, PriceType::Direct, 0x10000000000000000, 1, 0, false);
     let _packed: (felt252, ContractAddress) = StorePacking::pack(config);
 }
 
