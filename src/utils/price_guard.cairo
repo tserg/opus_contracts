@@ -22,8 +22,8 @@ pub mod price_guard_component {
     use opus::core::shrine::shrine::TIME_INTERVAL;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{Bound, BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
+    use starknet::ContractAddress;
     use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
-    use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
 
     //
@@ -190,18 +190,19 @@ pub mod price_guard_component {
             self.consecutive_clamps.write(yang, ConsecutiveClamps::None);
         }
 
-        // Bounds `candidate` for `yang` under `directive`, using the parameter set of `class`
-        // and the price history of `shrine`. Returns the price to store.
+        // Bounds `candidate` for `yang` under `directive`, using the parameter set of `class`, the
+        // block timestamp `now` and the price history of `shrine`. Returns the price to store.
         fn bound(
             ref self: ComponentState<TContractState>,
             yang: ContractAddress,
             candidate: Wad,
             directive: BoundDirective,
             class: YangOracleClass,
+            now: u64,
             shrine: IShrineDispatcher,
         ) -> Wad {
             let (last_price, cumulative_last, interval_last) = shrine.get_current_yang_price(yang);
-            let interval_now: u64 = get_block_timestamp() / TIME_INTERVAL;
+            let interval_now: u64 = now / TIME_INTERVAL;
             // Interval idempotence: once a guarded price is stored for an interval, further
             // guarded updates in the same interval hold it (no event or counter writes), so
             // repeated calls can neither stack the speed band's per-interval caps nor escalate

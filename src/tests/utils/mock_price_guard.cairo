@@ -22,8 +22,8 @@ pub mod mock_price_guard {
     use opus::interfaces::IShrine::IShrineDispatcher;
     use opus::types::{BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
-    use starknet::ContractAddress;
     use starknet::storage::{StoragePointerReadAccess, StoragePointerWriteAccess};
+    use starknet::{ContractAddress, get_block_timestamp};
     use wadray::Wad;
     use super::IMockPriceGuard;
 
@@ -81,7 +81,7 @@ pub mod mock_price_guard {
             directive: BoundDirective,
             class: YangOracleClass,
         ) -> Wad {
-            self.price_guard.bound(yang, candidate, directive, class, self.shrine.read())
+            self.price_guard.bound(yang, candidate, directive, class, get_block_timestamp(), self.shrine.read())
         }
     }
 }
