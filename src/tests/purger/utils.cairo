@@ -359,7 +359,7 @@ pub mod purger_utils {
             classes.token,
         );
         let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: independent }.get_ekubo_oracle();
-        let (native, _mock_core) = seer_utils::deploy_native_stack(ekubo, classes.token);
+        let (native, _mock_core) = seer_utils::deploy_native_stack(ekubo);
         let seer = seer_utils::deploy_seer(
             classes.seer, shrine.contract_address, sentinel.contract_address, independent, native,
         );

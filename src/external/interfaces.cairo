@@ -9,6 +9,8 @@ pub trait IEkuboOracleExtension<TContractState> {
     fn get_price_x128_over_last(
         self: @TContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64,
     ) -> u256;
+    // Returns the set oracle token
+    fn get_oracle_token(self: @TContractState) -> ContractAddress;
 }
 
 #[starknet::interface]

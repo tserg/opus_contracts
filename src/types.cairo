@@ -281,7 +281,7 @@ pub mod pragma {
     // pair ID 0
     impl IndependentAssetSettingsStorePacking of StorePacking<IndependentAssetSettings, (felt252, u64)> {
         fn pack(value: IndependentAssetSettings) -> (felt252, u64) {
-            let PairSettings { pair_id, aggregation_mode, sources } = value.pair_settings;
+            let PairSettings { pair_id, aggregation_mode, sources }: PairSettings = value.pair_settings;
             let aggregation_mode_index: u64 = match aggregation_mode {
                 AggregationMode::Median => 0,
                 AggregationMode::Mean => 1,
@@ -293,9 +293,11 @@ pub mod pragma {
         }
 
         fn unpack(value: (felt252, u64)) -> IndependentAssetSettings {
-            let (pair_id, packed) = value;
-            let (rest, sources) = DivRem::div_rem(packed, TWO_POW_32_U64.try_into().unwrap());
-            let (aggregation_mode_index, decimals) = DivRem::div_rem(rest, TWO_POW_8_U64.try_into().unwrap());
+            let (pair_id, packed): (felt252, u64) = value;
+            let (rest, sources): (u64, u64) = DivRem::div_rem(packed, TWO_POW_32_U64.try_into().unwrap());
+            let (aggregation_mode_index, decimals): (u64, u64) = DivRem::div_rem(
+                rest, TWO_POW_8_U64.try_into().unwrap(),
+            );
             let aggregation_mode: AggregationMode = match aggregation_mode_index {
                 0 => AggregationMode::Median,
                 1 => AggregationMode::Mean,
@@ -356,7 +358,7 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
     fn pack(value: YangConfig) -> (felt252, ContractAddress) {
         let YangConfig {
             class, price_type, asset_amt_scale, conversion_rate_scale, gate, next_suspension_check, delisted,
-        } = value;
+        }: YangConfig = value;
         assert(
             asset_amt_scale < TWO_POW_64_U128 && conversion_rate_scale < TWO_POW_64_U128, 'YangConfig field too wide',
         );
@@ -384,12 +386,16 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
     }
 
     fn unpack(value: (felt252, ContractAddress)) -> YangConfig {
-        let (packed_fields, gate) = value;
-        let u256 { low: scales, high: flags } = packed_fields.into();
-        let (conversion_rate_scale, asset_amt_scale) = DivRem::div_rem(scales, TWO_POW_64_U128.try_into().unwrap());
-        let (rest, class_index) = DivRem::div_rem(flags, TWO_POW_8_U128.try_into().unwrap());
-        let (rest, price_type_index) = DivRem::div_rem(rest, TWO_POW_8_U128.try_into().unwrap());
-        let (delisted_index, next_suspension_check) = DivRem::div_rem(rest, TWO_POW_64_U128.try_into().unwrap());
+        let (packed_fields, gate): (felt252, ContractAddress) = value;
+        let u256 { low: scales, high: flags }: u256 = packed_fields.into();
+        let (conversion_rate_scale, asset_amt_scale): (u128, u128) = DivRem::div_rem(
+            scales, TWO_POW_64_U128.try_into().unwrap(),
+        );
+        let (rest, class_index): (u128, u128) = DivRem::div_rem(flags, TWO_POW_8_U128.try_into().unwrap());
+        let (rest, price_type_index): (u128, u128) = DivRem::div_rem(rest, TWO_POW_8_U128.try_into().unwrap());
+        let (delisted_index, next_suspension_check): (u128, u128) = DivRem::div_rem(
+            rest, TWO_POW_64_U128.try_into().unwrap(),
+        );
         let class: YangOracleClass = match class_index {
             0 => YangOracleClass::None,
             1 => YangOracleClass::Independent,
@@ -472,7 +478,7 @@ impl ConsecutiveClampsStorePacking of StorePacking<ConsecutiveClamps, u64> {
     }
 
     fn unpack(value: u64) -> ConsecutiveClamps {
-        let (kind, count) = DivRem::div_rem(value, TWO_POW_32_U64.try_into().unwrap());
+        let (kind, count): (u64, u64) = DivRem::div_rem(value, TWO_POW_32_U64.try_into().unwrap());
         let count: u32 = count.try_into().unwrap();
 
         match kind {
@@ -529,9 +535,14 @@ impl GuardParamsStorePacking of StorePacking<GuardParams, (felt252, felt252)> {
     }
 
     fn unpack(value: (felt252, felt252)) -> GuardParams {
-        let (first, second) = value;
-        let (up_speed_limit, down_speed_limit, minimum_depth_band_intervals) = unpack_guard_params_slot(first);
-        let (depth_band_ceiling, depth_band_floor, max_lookback_intervals) = unpack_guard_params_slot(second);
+        let (first, second): (felt252, felt252) = value;
+        let (up_speed_limit, down_speed_limit, minimum_depth_band_intervals): (Ray, Ray, u64) =
+            unpack_guard_params_slot(
+            first,
+        );
+        let (depth_band_ceiling, depth_band_floor, max_lookback_intervals): (Ray, Ray, u64) = unpack_guard_params_slot(
+            second,
+        );
 
         GuardParams {
             up_speed_limit,
@@ -554,8 +565,8 @@ fn pack_guard_params_slot(low_ray: Ray, high_ray: Ray, interval: u64) -> felt252
 }
 
 fn unpack_guard_params_slot(slot: felt252) -> (Ray, Ray, u64) {
-    let u256 { low, high } = slot.into();
-    let (interval, low_ray) = DivRem::div_rem(low, TWO_POW_96_U128.try_into().unwrap());
+    let u256 { low, high }: u256 = slot.into();
+    let (interval, low_ray): (u128, u128) = DivRem::div_rem(low, TWO_POW_96_U128.try_into().unwrap());
 
     (low_ray.into(), high.into(), interval.try_into().unwrap())
 }
@@ -581,8 +592,8 @@ impl ReferencePoolStorePacking of StorePacking<
     ReferencePool, (ContractAddress, ContractAddress, ContractAddress, felt252, u128),
 > {
     fn pack(value: ReferencePool) -> (ContractAddress, ContractAddress, ContractAddress, felt252, u128) {
-        let ReferencePool { pool_key, minimum_liquidity, token0_decimals, token1_decimals } = value;
-        let ekubo::PoolKey { token0, token1, fee, tick_spacing, extension } = pool_key;
+        let ReferencePool { pool_key, minimum_liquidity, token0_decimals, token1_decimals }: ReferencePool = value;
+        let ekubo::PoolKey { token0, token1, fee, tick_spacing, extension }: ekubo::PoolKey = pool_key;
         assert(tick_spacing < TWO_POW_32_U128, 'ReferencePool field too wide');
 
         let tick_spacing_and_decimals: u128 = tick_spacing
@@ -592,10 +603,17 @@ impl ReferencePoolStorePacking of StorePacking<
     }
 
     fn unpack(value: (ContractAddress, ContractAddress, ContractAddress, felt252, u128)) -> ReferencePool {
-        let (token0, token1, extension, packed_fields, minimum_liquidity) = value;
-        let u256 { low: fee, high: tick_spacing_and_decimals } = packed_fields.into();
-        let (decimals, tick_spacing) = DivRem::div_rem(tick_spacing_and_decimals, TWO_POW_32_U128.try_into().unwrap());
-        let (token1_decimals, token0_decimals) = DivRem::div_rem(decimals, TWO_POW_8_U128.try_into().unwrap());
+        let (
+            token0, token1, extension, packed_fields, minimum_liquidity,
+        ): (ContractAddress, ContractAddress, ContractAddress, felt252, u128) =
+            value;
+        let u256 { low: fee, high: tick_spacing_and_decimals }: u256 = packed_fields.into();
+        let (decimals, tick_spacing): (u128, u128) = DivRem::div_rem(
+            tick_spacing_and_decimals, TWO_POW_32_U128.try_into().unwrap(),
+        );
+        let (token1_decimals, token0_decimals): (u128, u128) = DivRem::div_rem(
+            decimals, TWO_POW_8_U128.try_into().unwrap(),
+        );
 
         ReferencePool {
             pool_key: ekubo::PoolKey { token0, token1, fee, tick_spacing, extension },
@@ -626,8 +644,10 @@ impl ReferencePoolStateStorePacking of StorePacking<ReferencePoolState, u128> {
     }
 
     fn unpack(value: u128) -> ReferencePoolState {
-        let (rest, last_obs_ts) = DivRem::div_rem(value, TWO_POW_64_U128.try_into().unwrap());
-        let (was_degraded, consecutive_live_obs) = DivRem::div_rem(rest, TWO_POW_8_U128.try_into().unwrap());
+        let (rest, last_obs_ts): (u128, u128) = DivRem::div_rem(value, TWO_POW_64_U128.try_into().unwrap());
+        let (was_degraded, consecutive_live_obs): (u128, u128) = DivRem::div_rem(
+            rest, TWO_POW_8_U128.try_into().unwrap(),
+        );
 
         ReferencePoolState {
             consecutive_live_obs: consecutive_live_obs.try_into().unwrap(),

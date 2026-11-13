@@ -5,15 +5,14 @@ pub mod seer_utils {
     use opus::external::native_oracle::native_oracle::REQUIRED_LIVE_OBS;
     use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
     use opus::interfaces::IClassOracle::IClassOracleDispatcher;
-    use opus::interfaces::IERC20::IERC20DispatcherTrait;
     use opus::interfaces::ISeer::{ISeerDispatcher, ISeerDispatcherTrait};
     use opus::interfaces::ISentinel::ISentinelDispatcher;
     use opus::interfaces::IShrine::IShrineDispatcher;
     use opus::mock::mock_ekubo_core::{IMockEkuboCoreDispatcher, IMockEkuboCoreDispatcherTrait};
-    use opus::mock::mock_ekubo_oracle_extension::{IMockEkuboOracleExtensionDispatcher, set_next_ekubo_prices};
+    use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::mock::mock_pragma::IMockPragmaDispatcher;
     use opus::tests::common;
-    use opus::tests::external::utils::pragma_utils;
+    use opus::tests::external::utils::{ekubo_utils, pragma_utils};
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::ekubo::PoolKey;
     use opus::types::pragma::{AggregationMode, PairSettings};
@@ -142,10 +141,10 @@ pub mod seer_utils {
         assert(yangs.len() == init_prices.len(), 'unequal len');
 
         let mock_pragma: IMockPragmaDispatcher = pragma_utils::mock_pragma_deploy(mock_pragma_class);
-        let mock_ext: IMockEkuboOracleExtensionDispatcher = common::mock_ekubo_oracle_extension_deploy(
-            mock_ekubo_class,
-        );
         let quote_tokens: Span<ContractAddress> = common::quote_tokens(token_class);
+        let mock_ext: IMockEkuboOracleExtensionDispatcher = ekubo_utils::mock_extension_deploy(
+            mock_ekubo_class, token_class, quote_tokens,
+        );
 
         let mut ekubo_calldata: Array<felt252> = array![
             common::EKUBO_ADMIN.into(), mock_ext.contract_address.into(), EKUBO_TWAP_DURATION.into(),
@@ -190,17 +189,17 @@ pub mod seer_utils {
         }
     }
 
-    // Deploys the Native oracle stack against `ekubo`: a mock Ekubo Core and a mock oracle
-    // token; reference-pool config and classification are the caller's concern
-    pub fn deploy_native_stack(
-        ekubo: ContractAddress, token_class: Option<ContractClass>,
-    ) -> (ContractAddress, IMockEkuboCoreDispatcher) {
+    // Deploys the Native oracle stack against `ekubo`: a mock Ekubo Core, and the oracle token
+    // of the extension behind `ekubo`; reference-pool config and classification are the
+    // caller's concern
+    pub fn deploy_native_stack(ekubo: ContractAddress) -> (ContractAddress, IMockEkuboCoreDispatcher) {
         let mock_core_class = *declare("mock_ekubo_core").unwrap().contract_class();
         let (mock_core_addr, _) = mock_core_class.deploy(@array![]).expect('mock core deploy failed');
 
-        let ekubo_token: ContractAddress = common::deploy_token(
-            'Ekubo', 'EKUBO', 18, (1000 * WAD_ONE).into(), common::ADMIN, token_class,
-        );
+        let mock_ext = IMockEkuboOracleExtensionDispatcher {
+            contract_address: IEkuboOracleAdapterDispatcher { contract_address: ekubo }.get_oracle_extension(),
+        };
+        let ekubo_token: ContractAddress = ekubo_utils::oracle_token(mock_ext);
         let native_class = *declare("native_oracle").unwrap().contract_class();
         let native_calldata: Array<felt252> = array![
             common::SEER_ADMIN.into(), mock_core_addr.into(), ekubo.into(), ekubo_token.into(),
@@ -228,14 +227,11 @@ pub mod seer_utils {
 
         let ekubo = IEkuboOracleAdapterDispatcher { contract_address: independent.get_ekubo_oracle() };
         let mock_ext = IMockEkuboOracleExtensionDispatcher { contract_address: ekubo.get_oracle_extension() };
-        let base_decimals: u8 = common::erc20(yang).decimals();
         let mut quote_tokens: Array<ContractAddress> = Default::default();
-        let mut prices: Array<u256> = Default::default();
         for info in ekubo.get_quote_tokens() {
             quote_tokens.append(*info.address);
-            prices.append(wad_to_x128(price, base_decimals, *info.decimals));
         }
-        set_next_ekubo_prices(mock_ext, yang, quote_tokens.span(), prices.span());
+        ekubo_utils::set_uniform_wad_price(mock_ext, yang, quote_tokens.span(), price);
     }
 
     // Full deployment: shrine + sentinel with ETH/WBTC gates, a LORDS yang (18 decimals),
@@ -275,7 +271,7 @@ pub mod seer_utils {
             classes.token,
         );
         let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: independent }.get_ekubo_oracle();
-        let (native, mock_core) = deploy_native_stack(ekubo, classes.token);
+        let (native, mock_core) = deploy_native_stack(ekubo);
 
         let seer: ISeerDispatcher = deploy_seer(
             Option::None, shrine.contract_address, sentinel.contract_address, independent, native,
@@ -357,16 +353,11 @@ pub mod seer_utils {
         }
     }
 
-    // Sets the same wad price for `asset` against all three quote tokens in the extension
-    // mock's period-less map (read by every TWAP duration)
+    // Prices `asset` at exactly `price` in every quote token at both TWAP durations, composed and
+    // as a direct pair, which the LORDS agreement leg against DAI reads
     pub fn set_ekubo_prices(cfg: SeerTestConfig, asset: ContractAddress, price: Wad) {
-        let base_decimals: u8 = common::erc20(asset).decimals();
-        let mut prices: Array<u256> = Default::default();
-        for quote in cfg.quote_tokens {
-            let quote_decimals: u8 = common::erc20(*quote).decimals();
-            prices.append(wad_to_x128(price, base_decimals, quote_decimals));
-        }
-        set_next_ekubo_prices(cfg.mock_ext, asset, cfg.quote_tokens, prices.span());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ext, asset, cfg.quote_tokens, price);
+        ekubo_utils::set_pair_wad_prices(cfg.mock_ext, asset, cfg.quote_tokens, price);
     }
 
     // sqrt_ratio such that squaring and shifting right by 128 reproduces `ratio_x128`
@@ -400,7 +391,7 @@ pub mod seer_utils {
     // extension prices, so the Independent adapter sees agreeing sources
     pub fn refresh_independent(cfg: SeerTestConfig, yang: ContractAddress, price: Wad) {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, yang, price, get_block_timestamp());
-        set_ekubo_prices(cfg, yang, price);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ext, yang, cfg.quote_tokens, price);
     }
 
     // Eight periodic live observations, 6h (12 intervals) apart; leaves the asset's

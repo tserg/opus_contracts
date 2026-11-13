@@ -24,13 +24,13 @@ pub fn deploy_mock_pragma() -> ContractAddress {
     deploy_mock_pragma.contract_address
 }
 
-pub fn deploy_mock_ekubo_oracle_extension() -> ContractAddress {
+pub fn deploy_mock_ekubo_oracle_extension(oracle_token: ContractAddress) -> ContractAddress {
     let declare_mock_ekubo = declare("mock_ekubo_oracle_extension", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed mock ekubo declare');
 
     let deploy_mock_ekubo = deploy(
         *declare_mock_ekubo.class_hash(),
-        array![],
+        array![oracle_token.into()],
         Option::None,
         true,
         FeeSettingsTrait::max_fee(MAX_FEE),

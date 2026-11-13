@@ -3,17 +3,18 @@ mod test_ekubo_oracle_adapter {
     use opus::constants;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::mock::mock_ekubo_oracle_extension::{
-        IMockEkuboOracleExtensionDispatcher, set_next_ekubo_prices, set_next_ekubo_prices_for_period,
+        IMockEkuboOracleExtensionDispatcher, IMockEkuboOracleExtensionDispatcherTrait,
     };
     use opus::tests::common;
+    use opus::tests::external::utils::ekubo_utils;
     use opus::tests::utils::mock_ekubo_oracle_adapter::mock_ekubo_oracle_adapter;
     use opus::types::AssetInfo;
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::{
         EkuboOracleAdapterHelpers, MIN_TWAP_DURATION,
     };
     use opus::utils::math::convert_ekubo_oracle_price_to_wad;
-    use snforge_std::{ContractClass, EventSpyTrait, spy_events};
-    use starknet::ContractAddress;
+    use snforge_std::{ContractClass, EventSpyTrait, spy_events, start_cheat_block_timestamp_global};
+    use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{WAD_DECIMALS, WAD_ONE, Wad};
 
     fn state() -> mock_ekubo_oracle_adapter::ContractState {
@@ -28,7 +29,7 @@ mod test_ekubo_oracle_adapter {
     fn test_set_oracle_extension() {
         let mut state = state();
 
-        let mock_ekubo = common::mock_ekubo_oracle_extension_deploy(Option::None);
+        let mock_ekubo = ekubo_utils::mock_extension_deploy(Option::None, Option::None, array![].span());
         state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
 
         assert_eq!(
@@ -44,6 +45,15 @@ mod test_ekubo_oracle_adapter {
         let mut state = state();
 
         state.ekubo_oracle_adapter.set_oracle_extension(Zero::zero());
+    }
+
+    #[test]
+    #[should_panic(expected: 'EOC: Zero oracle token')]
+    fn test_set_oracle_extension_zero_oracle_token() {
+        let mut state = state();
+
+        let mock_ekubo = common::mock_ekubo_oracle_extension_deploy(Option::None, Zero::zero());
+        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
     }
 
     #[test]
@@ -140,11 +150,10 @@ mod test_ekubo_oracle_adapter {
     fn test_get_quotes() {
         let mut state = state();
 
-        let mock_ekubo = common::mock_ekubo_oracle_extension_deploy(Option::None);
-        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
-
         let token_class = common::declare_token();
         let quote_tokens = common::quote_tokens(Option::Some(token_class));
+        let mock_ekubo = ekubo_utils::mock_extension_deploy(Option::None, Option::Some(token_class), quote_tokens);
+        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
         state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
@@ -155,7 +164,7 @@ mod test_ekubo_oracle_adapter {
         let eth_usdt_x128_price: u256 = 1134582885198987280493503591381;
         let prices = array![eth_dai_x128_price, eth_usdc_x128_price, eth_usdt_x128_price].span();
 
-        set_next_ekubo_prices(mock_ekubo, eth, quote_tokens, prices);
+        ekubo_utils::set_x128_quotes(mock_ekubo, eth, quote_tokens, prices);
 
         let exact_eth_dai_price: Wad = convert_ekubo_oracle_price_to_wad(
             eth_dai_x128_price, WAD_DECIMALS, constants::DAI_DECIMALS,
@@ -178,7 +187,7 @@ mod test_ekubo_oracle_adapter {
         let wbtc_usdt_x128_price: u256 = 317746236343423991390061019847542458957558;
         let prices = array![wbtc_dai_x128_price, wbtc_usdc_x128_price, wbtc_usdt_x128_price].span();
 
-        set_next_ekubo_prices(mock_ekubo, wbtc, quote_tokens, prices);
+        ekubo_utils::set_x128_quotes(mock_ekubo, wbtc, quote_tokens, prices);
 
         let exact_wbtc_dai_price: Wad = convert_ekubo_oracle_price_to_wad(
             wbtc_dai_x128_price, constants::WBTC_DECIMALS, constants::DAI_DECIMALS,
@@ -195,26 +204,28 @@ mod test_ekubo_oracle_adapter {
     }
 
     const LONG_TWAP_DURATION: u64 = 6 * 60 * 60;
+    const OTHER_TWAP_DURATION: u64 = 2 * 60 * 60;
 
     // Real ETH/stable x128 prices, all converting to ~3333 wad
     const ETH_DAI_X128: u256 = 1136300885434234067297094194169939045041922;
     const ETH_USDC_X128: u256 = 1135036808904793908619842566045;
     const ETH_USDT_X128: u256 = 1134582885198987280493503591381;
 
-    // Deploys the mock extension and configures the adapter with quote tokens and
-    // `LONG_TWAP_DURATION` as the stored TWAP duration; returns the fixtures
+    // Deploys the mock extension and configures the adapter with quote tokens and `LONG_TWAP_DURATION` as the
+    // stored TWAP duration, then moves the clock off zero, where the empty cache entry would read as cached; returns
+    // the fixtures
     fn pessimistic_setup(
         ref state: mock_ekubo_oracle_adapter::ContractState,
     ) -> (IMockEkuboOracleExtensionDispatcher, Span<ContractAddress>, ContractAddress) {
-        let mock_ekubo = common::mock_ekubo_oracle_extension_deploy(Option::None);
-        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
-
         let token_class = common::declare_token();
         let quote_tokens = common::quote_tokens(Option::Some(token_class));
+        let mock_ekubo = ekubo_utils::mock_extension_deploy(Option::None, Option::Some(token_class), quote_tokens);
+        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
         state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
         state.ekubo_oracle_adapter.set_twap_duration(LONG_TWAP_DURATION);
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
+        start_cheat_block_timestamp_global(get_block_timestamp() + 1);
 
         (mock_ekubo, quote_tokens, eth)
     }
@@ -223,41 +234,154 @@ mod test_ekubo_oracle_adapter {
         convert_ekubo_oracle_price_to_wad(x128_price, WAD_DECIMALS, quote_decimals)
     }
 
+    // ETH's quotes when it is worth exactly one oracle token and the oracle token `multiple` times the real
+    // ETH/stable prices
+    fn expected_quotes(multiple: u256) -> Span<Wad> {
+        array![
+            converted(multiple * ETH_DAI_X128, constants::DAI_DECIMALS),
+            converted(multiple * ETH_USDC_X128, constants::USDC_DECIMALS),
+            converted(multiple * ETH_USDT_X128, constants::USDT_DECIMALS),
+        ]
+            .span()
+    }
+
+    // Makes ETH worth exactly one oracle token, and the oracle token `multiple` times the real ETH/stable prices,
+    // over the last `duration` seconds
+    fn set_oracle_token_prices(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher,
+        eth: ContractAddress,
+        quote_tokens: Span<ContractAddress>,
+        multiple: u256,
+        duration: u64,
+    ) {
+        let legs = array![multiple * ETH_DAI_X128, multiple * ETH_USDC_X128, multiple * ETH_USDT_X128];
+        ekubo_utils::set_x128_quotes_for_period(mock_ekubo, eth, quote_tokens, legs.span(), duration);
+    }
+
+    // As `set_oracle_token_prices`, over the spot window and over `LONG_TWAP_DURATION`
+    fn set_spot_and_twap_oracle_token_prices(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher,
+        eth: ContractAddress,
+        quote_tokens: Span<ContractAddress>,
+        spot_multiple: u256,
+        twap_multiple: u256,
+    ) {
+        set_oracle_token_prices(mock_ekubo, eth, quote_tokens, spot_multiple, SPOT_TWAP_DURATION);
+        set_oracle_token_prices(mock_ekubo, eth, quote_tokens, twap_multiple, LONG_TWAP_DURATION);
+    }
+
+    // ETH's quotes over the spot window and over `twap_duration`, from a one-asset batch
+    fn fetch_quotes(
+        ref state: mock_ekubo_oracle_adapter::ContractState, eth: ContractAddress, twap_duration: u64,
+    ) -> (Span<Wad>, Span<Wad>) {
+        let quotes_per_asset: Span<Span<Span<Wad>>> = state
+            .ekubo_oracle_adapter
+            .get_quotes_for_durations(
+                array![AssetInfo { address: eth, decimals: 18 }].span(),
+                array![SPOT_TWAP_DURATION, twap_duration].span(),
+            );
+        let quotes_per_duration: Span<Span<Wad>> = *quotes_per_asset.at(0);
+        (*quotes_per_duration.at(0), *quotes_per_duration.at(1))
+    }
+
     #[test]
     fn test_get_quotes_for_durations() {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
 
-        // Different prices per period: spot (60s) prices are double the long TWAP prices
-        let spot_prices = array![2 * ETH_DAI_X128, 2 * ETH_USDC_X128, 2 * ETH_USDT_X128].span();
-        let long_prices = array![ETH_DAI_X128, ETH_USDC_X128, ETH_USDT_X128].span();
-        set_next_ekubo_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
-        set_next_ekubo_prices_for_period(mock_ekubo, eth, quote_tokens, long_prices, LONG_TWAP_DURATION);
-
-        let expected_spot: Span<Wad> = array![
-            converted(2 * ETH_DAI_X128, constants::DAI_DECIMALS),
-            converted(2 * ETH_USDC_X128, constants::USDC_DECIMALS),
-            converted(2 * ETH_USDT_X128, constants::USDT_DECIMALS),
-        ]
-            .span();
-        let expected_long: Span<Wad> = array![
-            converted(ETH_DAI_X128, constants::DAI_DECIMALS),
-            converted(ETH_USDC_X128, constants::USDC_DECIMALS),
-            converted(ETH_USDT_X128, constants::USDT_DECIMALS),
-        ]
-            .span();
-
-        // batched: both durations in one call, in input order
-        let quotes_per_asset: Span<Span<Span<Wad>>> = state
-            .ekubo_oracle_adapter
-            .get_quotes_for_durations(
-                array![AssetInfo { address: eth, decimals: 18 }].span(),
-                array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span(),
+        // The TWAP quotes are the real ETH/stable prices. Over the spot window ETH is worth two oracle tokens and
+        // each oracle token three times as many quote tokens, so each spot quote is six times its TWAP quote only if
+        // both legs are read per duration
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 3, 1);
+        mock_ekubo
+            .next_get_price_x128_over_last_for_period(
+                eth, ekubo_utils::oracle_token(mock_ekubo), SPOT_TWAP_DURATION, 2 * ekubo_utils::TWO_POW_128,
             );
-        let quotes_per_duration: Span<Span<Wad>> = *quotes_per_asset.at(0);
-        assert_eq!(*quotes_per_duration.at(0), expected_spot, "wrong batched spot quotes");
-        assert_eq!(*quotes_per_duration.at(1), expected_long, "wrong batched long quotes");
-        // `get_quotes` uses the stored TWAP duration
-        assert_eq!(state.ekubo_oracle_adapter.get_quotes(eth), expected_long, "wrong stored duration quotes");
+
+        assert_eq!(
+            fetch_quotes(ref state, eth, LONG_TWAP_DURATION), (expected_quotes(6), expected_quotes(1)), "wrong quotes",
+        );
+        // `get_quotes` reads the stored TWAP duration alone
+        assert_eq!(state.ekubo_oracle_adapter.get_quotes(eth), expected_quotes(1), "wrong stored duration quotes");
+    }
+
+    // The extension returns the same prices throughout a timestamp, so the batches after a reading batch take the
+    // oracle token's prices cached by it
+    #[test]
+    fn test_get_quotes_for_durations_takes_cached_oracle_token_prices() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+
+        // distinct prices per duration, so a batch taking one duration's cached prices for another would show
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
+        assert_eq!(
+            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_quotes(2), expected_quotes(1)),
+            "wrong reading batch",
+        );
+
+        // a change the extension cannot make within a timestamp: every later batch takes the cached prices instead
+        // of reading it
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, 3);
+        assert_eq!(
+            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_quotes(2), expected_quotes(1)),
+            "cached prices not taken",
+        );
+        assert_eq!(
+            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_quotes(2), expected_quotes(1)),
+            "cached prices taken once",
+        );
+    }
+
+    #[test]
+    fn test_clear_cached_oracle_token_prices() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
+        fetch_quotes(ref state, eth, LONG_TWAP_DURATION);
+
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, 3);
+        state
+            .ekubo_oracle_adapter
+            .clear_cached_oracle_token_prices(array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
+        assert_eq!(
+            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_quotes(4), expected_quotes(3)),
+            "cleared prices taken",
+        );
+    }
+
+    #[test]
+    fn test_get_quotes_for_durations_ignores_oracle_token_prices_cached_at_earlier_timestamp() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
+        fetch_quotes(ref state, eth, LONG_TWAP_DURATION);
+
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, 3);
+        start_cheat_block_timestamp_global(get_block_timestamp() + 1);
+        assert_eq!(
+            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_quotes(4), expected_quotes(3)),
+            "earlier cached prices taken",
+        );
+    }
+
+    // Cached prices are matched per duration: a batch at another TWAP duration takes the spot window's cached
+    // prices and reads its own, so a TWAP duration change needs no invalidation
+    #[test]
+    fn test_get_quotes_for_durations_caches_oracle_token_prices_per_duration() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
+        fetch_quotes(ref state, eth, LONG_TWAP_DURATION);
+
+        set_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, SPOT_TWAP_DURATION);
+        set_oracle_token_prices(mock_ekubo, eth, quote_tokens, 5, OTHER_TWAP_DURATION);
+        assert_eq!(
+            fetch_quotes(ref state, eth, OTHER_TWAP_DURATION), (expected_quotes(2), expected_quotes(5)), "wrong quotes",
+        );
     }
 }

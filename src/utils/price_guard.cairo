@@ -201,7 +201,7 @@ pub mod price_guard_component {
             now: u64,
             shrine: IShrineDispatcher,
         ) -> Wad {
-            let (last_price, cumulative_last, interval_last) = shrine.get_current_yang_price(yang);
+            let (last_price, cumulative_last, interval_last): (Wad, Wad, u64) = shrine.get_current_yang_price(yang);
             let interval_now: u64 = now / TIME_INTERVAL;
             // Interval idempotence: once a guarded price is stored for an interval, further
             // guarded updates in the same interval hold it (no event or counter writes), so
@@ -232,7 +232,7 @@ pub mod price_guard_component {
                 let stop: u64 = target - params.max_lookback_intervals;
                 let mut i: u64 = target;
                 loop {
-                    let (tail_price, cumulative_tail) = shrine.get_yang_price(yang, i);
+                    let (tail_price, cumulative_tail): (Wad, Wad) = shrine.get_yang_price(yang, i);
                     if tail_price.is_non_zero() {
                         let num_intervals: u128 = (interval_last - i).into();
                         trailing_avg_price = ((cumulative_last - cumulative_tail).into() / num_intervals).into();

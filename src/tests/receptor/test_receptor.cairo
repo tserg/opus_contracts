@@ -7,8 +7,8 @@ mod test_receptor {
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
     use opus::interfaces::IReceptor::IReceptorDispatcherTrait;
     use opus::interfaces::IShrine::IShrineDispatcherTrait;
-    use opus::mock::mock_ekubo_oracle_extension::set_next_ekubo_prices;
     use opus::tests::common;
+    use opus::tests::external::utils::ekubo_utils;
     use opus::tests::receptor::utils::receptor_utils;
     use opus::tests::receptor::utils::receptor_utils::ReceptorTestConfig;
     use opus::types::QuoteTokenInfo;
@@ -156,7 +156,7 @@ mod test_receptor {
             340328625112763872478829777 // 1.000135940607925 USDT / CASH
         ]
             .span();
-        set_next_ekubo_prices(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
+        ekubo_utils::set_x128_quotes(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
 
         let next_ts = get_block_timestamp() + receptor_utils::INITIAL_UPDATE_FREQUENCY;
         start_cheat_block_timestamp_global(next_ts);
@@ -209,7 +209,7 @@ mod test_receptor {
             340328625112763872478829777 // 1.000271899695698999556601210 USDT / CASH
         ]
             .span();
-        set_next_ekubo_prices(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
+        ekubo_utils::set_x128_quotes(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
 
         let next_ts = get_block_timestamp() + receptor_utils::INITIAL_UPDATE_FREQUENCY;
         start_cheat_block_timestamp_global(next_ts);
@@ -244,7 +244,7 @@ mod test_receptor {
             340328625112763872478829777 // 1.000271899695698999556601210 USDT / CASH
         ]
             .span();
-        set_next_ekubo_prices(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
+        ekubo_utils::set_x128_quotes(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
 
         let next_ts = get_block_timestamp() + receptor_utils::INITIAL_UPDATE_FREQUENCY;
         start_cheat_block_timestamp_global(next_ts);
@@ -272,7 +272,7 @@ mod test_receptor {
             340328625112763872478829777 // 1.000271899695698999556601210 USDT / CASH
         ]
             .span();
-        set_next_ekubo_prices(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
+        ekubo_utils::set_x128_quotes(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
 
         let task = ITaskDispatcher { contract_address: receptor.contract_address };
         assert(task.probe_task(), 'should be ready 1');

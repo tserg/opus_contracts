@@ -251,7 +251,7 @@ pub mod independent_oracle {
             assert(response.decimals <= 18, 'IND: Spot too many decimals');
 
             let start_time: u64 = get_block_timestamp() - PRAGMA_TWAP_DURATION;
-            let (_, decimals) = self
+            let (_, decimals): (u128, u32) = self
                 .twap_oracle
                 .read()
                 .calculate_twap(
@@ -438,7 +438,7 @@ pub mod independent_oracle {
         twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings, block_timestamp: u64,
     ) -> Wad {
         let start_time: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
-        let (twap, decimals) = twap_oracle
+        let (twap, decimals): (u128, u32) = twap_oracle
             .calculate_twap(
                 DataType::SpotEntry(pair_settings.pair_id),
                 pair_settings.aggregation_mode,
@@ -450,7 +450,7 @@ pub mod independent_oracle {
 
     fn is_valid_price_update(update: PragmaPricesResponse, sources: u32, freshness: u64, block_timestamp: u64) -> bool {
         // check if the update is from enough sources
-        let has_enough_sources = sources <= update.num_sources_aggregated;
+        let has_enough_sources: bool = sources <= update.num_sources_aggregated;
 
         // it is possible that the last_updated_ts is greater than the block_timestamp (in other words,
         // it is from the future from the chain's perspective), because the update timestamp is coming
@@ -471,7 +471,7 @@ pub mod independent_oracle {
 
         // the result of `block_timestamp - last_updated_timestamp` can
         // never be negative if the code reaches here
-        let is_fresh = (block_timestamp - last_updated_timestamp) <= freshness;
+        let is_fresh: bool = (block_timestamp - last_updated_timestamp) <= freshness;
 
         has_enough_sources && is_fresh
     }

@@ -183,9 +183,9 @@ pub fn declare_mock_ekubo_oracle_extension() -> ContractClass {
 }
 
 pub fn mock_ekubo_oracle_extension_deploy(
-    mock_ekubo_oracle_extension_class: Option<ContractClass>,
+    mock_ekubo_oracle_extension_class: Option<ContractClass>, oracle_token: ContractAddress,
 ) -> IMockEkuboOracleExtensionDispatcher {
-    let mut calldata: Array<felt252> = ArrayTrait::new();
+    let calldata: Array<felt252> = array![oracle_token.into()];
 
     let mock_ekubo_oracle_extension_class = mock_ekubo_oracle_extension_class
         .unwrap_or(declare_mock_ekubo_oracle_extension());

@@ -1,11 +1,12 @@
 mod test_ekubo {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
-    use opus::external::ekubo::ekubo as ekubo_contract;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait, ekubo as ekubo_contract};
     use opus::external::roles::ekubo_roles;
     use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
+    use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
     use opus::tests::external::utils::ekubo_utils::EkuboTestConfig;
@@ -114,14 +115,10 @@ mod test_ekubo {
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
-        // first quote token (DAI) leg is left unset (zero); the other two are non-zero
-        let second_quote: ContractAddress = *quote_tokens.at(1);
-        let third_quote: ContractAddress = *quote_tokens.at(2);
-        let periods: Span<u64> = array![SPOT_TWAP_DURATION, ekubo_utils::EKUBO_TWAP_DURATION].span();
-        for period in periods {
-            ekubo_utils::set_pair_wad_price_for_period(mock_ekubo, eth, second_quote, *period, (1000 * WAD_ONE).into());
-            ekubo_utils::set_pair_wad_price_for_period(mock_ekubo, eth, third_quote, *period, (1010 * WAD_ONE).into());
-        }
+        // the first quote token's (DAI) quote is zero at both durations; the other two are non-zero
+        let prices: Span<Wad> = array![Zero::zero(), (1000 * WAD_ONE).into(), (1010 * WAD_ONE).into()].span();
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, prices, SPOT_TWAP_DURATION);
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, prices, ekubo_utils::EKUBO_TWAP_DURATION);
 
         let result: Result<Wad, felt252> = *oracle
             .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
@@ -143,19 +140,13 @@ mod test_ekubo {
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
-        // spot: DAI unset, USDC 2000, USDT 3000 -> median = min of the non-zero pair = 2000
-        ekubo_utils::set_pair_wad_price_for_period(
-            mock_ekubo, eth, *quote_tokens.at(1), SPOT_TWAP_DURATION, (2000 * WAD_ONE).into(),
-        );
-        ekubo_utils::set_pair_wad_price_for_period(
-            mock_ekubo, eth, *quote_tokens.at(2), SPOT_TWAP_DURATION, (3000 * WAD_ONE).into(),
-        );
-        // long: USDC unset, DAI 4000, USDT 5000 -> median = min of the non-zero pair = 4000
-        ekubo_utils::set_pair_wad_price_for_period(
-            mock_ekubo, eth, *quote_tokens.at(0), ekubo_utils::EKUBO_TWAP_DURATION, (4000 * WAD_ONE).into(),
-        );
-        ekubo_utils::set_pair_wad_price_for_period(
-            mock_ekubo, eth, *quote_tokens.at(2), ekubo_utils::EKUBO_TWAP_DURATION, (5000 * WAD_ONE).into(),
+        // spot: DAI zero, USDC 2000, USDT 3000 -> median = min of the non-zero pair = 2000
+        let spot_prices: Span<Wad> = array![Zero::zero(), (2000 * WAD_ONE).into(), (3000 * WAD_ONE).into()].span();
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
+        // long: DAI 4000, USDC zero, USDT 5000 -> median = min of the non-zero pair = 4000
+        let long_prices: Span<Wad> = array![(4000 * WAD_ONE).into(), Zero::zero(), (5000 * WAD_ONE).into()].span();
+        ekubo_utils::set_wad_prices_for_period(
+            mock_ekubo, eth, quote_tokens, long_prices, ekubo_utils::EKUBO_TWAP_DURATION,
         );
 
         let result: Result<Wad, felt252> = *oracle
@@ -250,9 +241,12 @@ mod test_ekubo {
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
-        let spot_prices: Span<Wad> = array![(1000 * WAD_ONE).into(), (1001 * WAD_ONE).into(), (1002 * WAD_ONE).into()]
-            .span();
-        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
+        ekubo_utils::set_pair_wad_price_for_period(
+            mock_ekubo, eth, *quote_tokens.at(1), SPOT_TWAP_DURATION, (1001 * WAD_ONE).into(),
+        );
+        ekubo_utils::set_pair_wad_price_for_period(
+            mock_ekubo, eth, *quote_tokens.at(0), SPOT_TWAP_DURATION, (1000 * WAD_ONE).into(),
+        );
 
         // converted pair prices in input order, against any counterpart token; an unpriced pair
         // returns zero (ETH 18, DAI 18, USDC 6, WBTC 8 decimals)
@@ -266,6 +260,53 @@ mod test_ekubo {
         let prices: Span<Wad> = pair_price_view.get_pair_prices(pairs, SPOT_TWAP_DURATION);
         assert_eq!(
             prices, array![(1001 * WAD_ONE).into(), Zero::zero(), (1000 * WAD_ONE).into()].span(), "wrong pair prices",
+        );
+    }
+
+    //
+    // Tests - Cached oracle token prices
+    //
+
+    // Any caller may clear, since clearing only makes the next batch read the extension again; the Seer clears at the
+    // end of every update. The oracle token prices at min(spot, TWAP) of its prices in the quote tokens, so a clear
+    // that left either window cached would show
+    #[test]
+    fn test_clear_cached_oracle_token_prices() {
+        let EkuboTestConfig { ekubo, mock_ekubo, quote_tokens } = ekubo_utils::ekubo_deploy(Option::None, Option::None);
+        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        let batch: Span<AssetInfo> = array![
+            AssetInfo { address: oracle_token, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
+        ]
+            .span();
+
+        set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, 2, 1);
+        oracle.fetch_prices(batch);
+
+        set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, 4, 3);
+        cheat_caller_address(ekubo, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        IEkuboOracleDispatcher { contract_address: ekubo }.clear_cached_oracle_token_prices();
+
+        // min(4, 3); a cached spot window would price min(2, 3) and a cached TWAP window min(4, 1)
+        assert_eq!((*oracle.fetch_prices(batch).at(0)).unwrap(), (3 * WAD_ONE).into(), "cached prices outlived clear");
+    }
+
+    // The oracle token's price in every quote token: `spot_price` over the spot window and `twap_price` over the
+    // stored TWAP duration
+    fn set_oracle_token_prices(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher,
+        oracle_token: ContractAddress,
+        quote_tokens: Span<ContractAddress>,
+        spot_price: u128,
+        twap_price: u128,
+    ) {
+        let spot: Wad = (spot_price * WAD_ONE).into();
+        let twap: Wad = (twap_price * WAD_ONE).into();
+        ekubo_utils::set_wad_prices_for_period(
+            mock_ekubo, oracle_token, quote_tokens, array![spot, spot, spot].span(), SPOT_TWAP_DURATION,
+        );
+        ekubo_utils::set_wad_prices_for_period(
+            mock_ekubo, oracle_token, quote_tokens, array![twap, twap, twap].span(), ekubo_utils::EKUBO_TWAP_DURATION,
         );
     }
 }

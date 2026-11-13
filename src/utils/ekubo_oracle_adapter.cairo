@@ -15,15 +15,17 @@ pub trait IEkuboOracleAdapter<TContractState> {
 
 #[starknet::component]
 pub mod ekubo_oracle_adapter_component {
-    use core::num::traits::Zero;
+    use core::integer::u512;
+    use core::num::traits::{WideMul, Zero};
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::types::{AssetInfo, QuoteTokenInfo};
     use opus::utils::math::convert_ekubo_oracle_price_to_wad;
-    use starknet::ContractAddress;
     use starknet::storage::{
-        Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
+        Map, Mutable, StorageMapReadAccess, StorageMapWriteAccess, StoragePath, StoragePathEntry,
+        StoragePointerReadAccess, StoragePointerWriteAccess,
     };
+    use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{WAD_DECIMALS, Wad};
 
     //
@@ -35,6 +37,9 @@ pub mod ekubo_oracle_adapter_component {
 
     pub const MIN_TWAP_DURATION: u64 = 60; // seconds; acts as a sanity check
 
+    // A price of exactly one, as an x128 ratio
+    const ONE_X128: u256 = 0x100000000000000000000000000000000;
+
     //
     // Storage
     //
@@ -43,12 +48,26 @@ pub mod ekubo_oracle_adapter_component {
     pub struct Storage {
         // Ekubo oracle extension for reading TWAP
         oracle_extension: IEkuboOracleExtensionDispatcher,
+        // The extension's oracle token, which every extension pool pairs with; each quote is
+        // composed from two prices against it
+        oracle_token: ContractAddress,
         // Collection of quote tokens, in no particular order
         // Starts from 1
         // (idx) -> (token to be quoted per yang)
         quote_tokens: Map<u32, QuoteTokenInfo>,
         // The duration in seconds for reading TWAP from Ekubo
         twap_duration: u64,
+        // The oracle token's prices in the quote tokens at each duration, cached by the first batch of quotes at a
+        // timestamp for the later batches at that timestamp; keyed by duration
+        cached_oracle_token_prices: Map<u64, CachedOracleTokenPrices>,
+    }
+
+    // The oracle token's price in each quote token, in quote-token order, as the extension returned them at
+    // `timestamp`
+    #[derive(Copy, Default, Drop, starknet::Store)]
+    struct CachedOracleTokenPrices {
+        timestamp: u64,
+        prices: (u256, u256, u256),
     }
 
     //
@@ -105,42 +124,85 @@ pub mod ekubo_oracle_adapter_component {
         // Reads the asset's decimals from the token, for callers without them cached (the receptor)
         fn get_quotes(self: @ComponentState<TContractState>, asset: ContractAddress) -> Span<Wad> {
             let decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
-            let durations: Span<u64> = array![self.twap_duration.read()].span();
-            *(*self.get_quotes_for_durations(array![AssetInfo { address: asset, decimals }].span(), durations).at(0))
-                .at(0)
+            let oracle_extension = self.oracle_extension.read();
+            let oracle_token: ContractAddress = self.oracle_token.read();
+            let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
+            let twap_duration: u64 = self.twap_duration.read();
+
+            let oracle_token_prices: Span<u256> = read_oracle_token_prices(
+                oracle_extension, oracle_token, quote_tokens, twap_duration,
+            );
+            compose_quotes(
+                oracle_extension,
+                oracle_token,
+                quote_tokens,
+                AssetInfo { address: asset, decimals },
+                twap_duration,
+                oracle_token_prices,
+            )
         }
 
-        // Quotes for each of `assets` at each of `durations`, indexed [asset][duration][quote
-        // token]; the extension and the quote tokens are read once for the whole batch, and each
-        // asset's decimals come from the caller
+        // Quotes for each of `assets` at each of `durations`, indexed [asset][duration][quote token]; each asset's
+        // decimals come from the caller. The oracle token's prices in the quote tokens, shared by every asset, are
+        // cached per duration: the first batch at a timestamp reads them from the extension, and the later batches at
+        // that timestamp take them until `clear_cached_oracle_token_prices`
         fn get_quotes_for_durations(
-            self: @ComponentState<TContractState>, assets: Span<AssetInfo>, durations: Span<u64>,
+            ref self: ComponentState<TContractState>, assets: Span<AssetInfo>, durations: Span<u64>,
         ) -> Span<Span<Span<Wad>>> {
-            let oracle_extension = self.oracle_extension.read();
+            let now: u64 = get_block_timestamp();
+            let oracle_extension: IEkuboOracleExtensionDispatcher = self.oracle_extension.read();
+            let oracle_token: ContractAddress = self.oracle_token.read();
             let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
 
-            let mut quotes_per_asset: Array<Span<Span<Wad>>> = Default::default();
-            for asset_info in assets {
-                let AssetInfo { address: asset, decimals: base_decimals } = *asset_info;
+            let mut oracle_token_prices_per_duration: Array<Span<u256>> = Default::default();
+            for duration in durations {
+                oracle_token_prices_per_duration
+                    .append(
+                        self
+                            .get_cached_oracle_token_prices(
+                                now, *duration, oracle_extension, oracle_token, quote_tokens,
+                            ),
+                    );
+            }
+            let oracle_token_prices_per_duration: Span<Span<u256>> = oracle_token_prices_per_duration.span();
 
+            let mut quotes_per_asset: Array<Span<Span<Wad>>> = Default::default();
+            for asset in assets {
                 let mut quotes_per_duration: Array<Span<Wad>> = Default::default();
+                let mut oracle_token_prices_per_duration: Span<Span<u256>> = oracle_token_prices_per_duration;
                 for duration in durations {
-                    let mut quotes: Array<Wad> = Default::default();
-                    for info in quote_tokens {
-                        let quote: u256 = oracle_extension.get_price_x128_over_last(asset, *info.address, *duration);
-                        quotes.append(convert_ekubo_oracle_price_to_wad(quote, base_decimals, *info.decimals));
-                    }
-                    quotes_per_duration.append(quotes.span());
+                    let oracle_token_prices: Span<u256> = *oracle_token_prices_per_duration.pop_front().unwrap();
+                    quotes_per_duration
+                        .append(
+                            compose_quotes(
+                                oracle_extension, oracle_token, quote_tokens, *asset, *duration, oracle_token_prices,
+                            ),
+                        );
                 }
                 quotes_per_asset.append(quotes_per_duration.span());
             }
             quotes_per_asset.span()
         }
 
+        // Zeroes the cached prices at each of `durations`, so an update that clears them once its batches are done
+        // leaves no state diff, however many batches it ran
+        fn clear_cached_oracle_token_prices(ref self: ComponentState<TContractState>, durations: Span<u64>) {
+            for duration in durations {
+                self.cached_oracle_token_prices.write(*duration, Default::default());
+            }
+        }
+
         fn set_oracle_extension(ref self: ComponentState<TContractState>, oracle_extension: ContractAddress) {
             assert(oracle_extension.is_non_zero(), 'EOC: Zero address for extension');
 
-            self.oracle_extension.write(IEkuboOracleExtensionDispatcher { contract_address: oracle_extension });
+            let oracle_extension: IEkuboOracleExtensionDispatcher = IEkuboOracleExtensionDispatcher {
+                contract_address: oracle_extension,
+            };
+            let oracle_token: ContractAddress = oracle_extension.get_oracle_token();
+            assert(oracle_token.is_non_zero(), 'EOC: Zero oracle token');
+
+            self.oracle_extension.write(oracle_extension);
+            self.oracle_token.write(oracle_token);
         }
 
         fn set_quote_tokens(ref self: ComponentState<TContractState>, quote_tokens: Span<ContractAddress>) {
@@ -170,5 +232,99 @@ pub mod ekubo_oracle_adapter_component {
 
             self.emit(TwapDurationUpdated { old_duration, new_duration: twap_duration });
         }
+    }
+
+    #[generate_trait]
+    impl EkuboOracleAdapterInternalFunctions<
+        TContractState, +HasComponent<TContractState>,
+    > of EkuboOracleAdapterInternalFunctionsTrait<TContractState> {
+        // The oracle token's prices at `duration` for `now`: those cached at `now` if an earlier batch read them,
+        // otherwise read from the extension and cached for the later batches. The extension returns the same prices
+        // throughout a timestamp, since a swap snapshots the tick that prevailed before it, and the extension and the
+        // quote tokens are assumed not to change within the block that cached them
+        fn get_cached_oracle_token_prices(
+            ref self: ComponentState<TContractState>,
+            now: u64,
+            duration: u64,
+            oracle_extension: IEkuboOracleExtensionDispatcher,
+            oracle_token: ContractAddress,
+            quote_tokens: Span<QuoteTokenInfo>,
+        ) -> Span<u256> {
+            let cached: StoragePath<Mutable<CachedOracleTokenPrices>> = self.cached_oracle_token_prices.entry(duration);
+            if cached.timestamp.read() == now {
+                prices_as_span(cached.prices.read())
+            } else {
+                let prices: Span<u256> = read_oracle_token_prices(
+                    oracle_extension, oracle_token, quote_tokens, duration,
+                );
+                cached.write(CachedOracleTokenPrices { timestamp: now, prices: prices_as_tuple(prices) });
+                prices
+            }
+        }
+    }
+
+    // The oracle token's price in each of `quote_tokens` over the last `duration` seconds
+    fn read_oracle_token_prices(
+        oracle_extension: IEkuboOracleExtensionDispatcher,
+        oracle_token: ContractAddress,
+        quote_tokens: Span<QuoteTokenInfo>,
+        duration: u64,
+    ) -> Span<u256> {
+        let mut oracle_token_prices: Array<u256> = Default::default();
+        for info in quote_tokens {
+            oracle_token_prices.append(price_x128(oracle_extension, oracle_token, *info.address, duration));
+        }
+        oracle_token_prices.span()
+    }
+
+    // `asset`'s quote in each of `quote_tokens` over the last `duration` seconds. The extension prices a pair of
+    // other tokens by adding their two ticks against its oracle token, so each quote is composed here from the
+    // asset's price in the oracle token and the oracle token's price in the quote token, `oracle_token_prices`
+    fn compose_quotes(
+        oracle_extension: IEkuboOracleExtensionDispatcher,
+        oracle_token: ContractAddress,
+        quote_tokens: Span<QuoteTokenInfo>,
+        asset: AssetInfo,
+        duration: u64,
+        mut oracle_token_prices: Span<u256>,
+    ) -> Span<Wad> {
+        let price_in_oracle_token: u256 = price_x128(oracle_extension, asset.address, oracle_token, duration);
+        let mut quotes: Array<Wad> = Default::default();
+        for info in quote_tokens {
+            let quote: u256 = mul_x128(price_in_oracle_token, *oracle_token_prices.pop_front().unwrap());
+            quotes.append(convert_ekubo_oracle_price_to_wad(quote, asset.decimals, *info.decimals));
+        }
+        quotes.span()
+    }
+
+    fn prices_as_tuple(prices: Span<u256>) -> (u256, u256, u256) {
+        (*prices[0], *prices[1], *prices[2])
+    }
+
+    fn prices_as_span(prices: (u256, u256, u256)) -> Span<u256> {
+        let (first, second, third): (u256, u256, u256) = prices;
+        array![first, second, third].span()
+    }
+
+    // `base`'s price in `quote` over the last `duration` seconds, as an x128 ratio. Composition pairs
+    // the oracle token with itself when it is the asset (the EKUBO yang) or a quote token, and no
+    // pool pairs a token with itself: the extension would revert ('Pool not initialized') and abort
+    // the whole update. Exactly one leaves those quotes at the oracle pool's own price, bit for bit
+    fn price_x128(
+        oracle_extension: IEkuboOracleExtensionDispatcher, base: ContractAddress, quote: ContractAddress, duration: u64,
+    ) -> u256 {
+        if base == quote {
+            return ONE_X128;
+        }
+        oracle_extension.get_price_x128_over_last(base, quote, duration)
+    }
+
+    // The product of two x128 ratios. It stays below 2^256 while the composed price lies within
+    // Ekubo's tick range; beyond it, the extension's own quote of the pair reverts, and so does this
+    fn mul_x128(lhs: u256, rhs: u256) -> u256 {
+        let product: u512 = lhs.wide_mul(rhs);
+        assert(product.limb3.is_zero(), 'EOC: Quote out of range');
+
+        u256 { low: product.limb1, high: product.limb2 }
     }
 }

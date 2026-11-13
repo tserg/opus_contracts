@@ -6,7 +6,7 @@ pub trait IMockEkuboOracleExtension<TContractState> {
     fn next_get_price_x128_over_last(
         ref self: TContractState, base_token: ContractAddress, quote_token: ContractAddress, price: u256,
     );
-    // Period-aware overlay: takes precedence over the period-less price when non-zero
+    // Period-aware overlay: once set, takes precedence over the period-less price, zero included
     fn next_get_price_x128_over_last_for_period(
         ref self: TContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64, price: u256,
     );
@@ -14,19 +14,28 @@ pub trait IMockEkuboOracleExtension<TContractState> {
 
 #[starknet::contract]
 pub mod mock_ekubo_oracle_extension {
-    use core::num::traits::Zero;
     use opus::external::interfaces::IEkuboOracleExtension;
     use starknet::ContractAddress;
-    use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
+    use starknet::storage::{
+        Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
+    };
     use super::IMockEkuboOracleExtension;
 
     #[storage]
     struct Storage {
+        // The token every extension pool pairs with, which the oracle adapter composes quotes through
+        oracle_token: ContractAddress,
         // Mapping from (base token, quote token) to x128 price
         price: Map<(ContractAddress, ContractAddress), u256>,
-        // Mapping from (base token, quote token, period) to x128 price;
-        // non-zero entries take precedence over `price`
+        // Mapping from (base token, quote token, period) to x128 price, and whether it is set;
+        // a set entry takes precedence over `price`
         period_price: Map<(ContractAddress, ContractAddress, u64), u256>,
+        period_price_set: Map<(ContractAddress, ContractAddress, u64), bool>,
+    }
+
+    #[constructor]
+    fn constructor(ref self: ContractState, oracle_token: ContractAddress) {
+        self.oracle_token.write(oracle_token);
     }
 
     #[abi(embed_v0)]
@@ -45,6 +54,7 @@ pub mod mock_ekubo_oracle_extension {
             price: u256,
         ) {
             self.period_price.write((base_token, quote_token, period), price);
+            self.period_price_set.write((base_token, quote_token, period), true);
         }
     }
 
@@ -53,41 +63,14 @@ pub mod mock_ekubo_oracle_extension {
         fn get_price_x128_over_last(
             self: @ContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64,
         ) -> u256 {
-            let period_price: u256 = self.period_price.read((base_token, quote_token, period));
-            if period_price.is_non_zero() {
-                return period_price;
+            if self.period_price_set.read((base_token, quote_token, period)) {
+                return self.period_price.read((base_token, quote_token, period));
             }
             self.price.read((base_token, quote_token))
         }
-    }
-}
 
-
-pub fn set_next_ekubo_prices(
-    mock_ekubo_oracle_extension: IMockEkuboOracleExtensionDispatcher,
-    base_token: ContractAddress,
-    quote_tokens: Span<ContractAddress>,
-    mut prices: Span<u256>,
-) {
-    assert(quote_tokens.len() == prices.len(), 'unequal len');
-
-    for quote_token in quote_tokens {
-        mock_ekubo_oracle_extension
-            .next_get_price_x128_over_last(base_token, *quote_token, *prices.pop_front().unwrap());
-    }
-}
-
-pub fn set_next_ekubo_prices_for_period(
-    mock_ekubo_oracle_extension: IMockEkuboOracleExtensionDispatcher,
-    base_token: ContractAddress,
-    quote_tokens: Span<ContractAddress>,
-    mut prices: Span<u256>,
-    period: u64,
-) {
-    assert(quote_tokens.len() == prices.len(), 'unequal len');
-
-    for quote_token in quote_tokens {
-        mock_ekubo_oracle_extension
-            .next_get_price_x128_over_last_for_period(base_token, *quote_token, period, *prices.pop_front().unwrap());
+        fn get_oracle_token(self: @ContractState) -> ContractAddress {
+            self.oracle_token.read()
+        }
     }
 }

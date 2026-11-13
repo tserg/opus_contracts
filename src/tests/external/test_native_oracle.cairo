@@ -226,7 +226,6 @@ mod test_native_oracle {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let class = IClassOracleDispatcher { contract_address: cfg.native };
         let price: Wad = native_utils::ETH_PRICE.into();
-        native_utils::setup_oracle_token(cfg);
         // reference spot 1 wad; the extension leg agrees at 1 wad
         native_utils::setup_eth(cfg);
 
@@ -564,8 +563,6 @@ mod test_native_oracle {
         let native = INativeOracleDispatcher { contract_address: cfg.native };
         let class = IClassOracleDispatcher { contract_address: cfg.native };
 
-        native_utils::setup_oracle_token(cfg);
-
         let (price, directive) = common::fetch_one(class, cfg.oracle_token).unwrap();
         assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::DownAccelerated, 'wrong directive');
@@ -637,8 +634,6 @@ mod test_native_oracle {
     fn test_fetch_requires_fetch_role() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let class = IClassOracleDispatcher { contract_address: cfg.native };
-
-        native_utils::setup_oracle_token(cfg);
 
         cheat_caller_address(cfg.native, 'no role caller'.try_into().unwrap(), CheatSpan::TargetCalls(1));
         common::fetch_one(class, cfg.oracle_token).unwrap();

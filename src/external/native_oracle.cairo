@@ -5,6 +5,7 @@ use starknet::ContractAddress;
 #[starknet::interface]
 pub trait INativeOracle<TContractState> {
     // getters
+    fn get_ekubo_oracle(self: @TContractState) -> ContractAddress;
     fn get_reference_pool(self: @TContractState, asset: ContractAddress) -> ReferencePool;
     fn get_reference_pool_state(self: @TContractState, asset: ContractAddress) -> ReferencePoolState;
     // setters
@@ -184,6 +185,10 @@ pub mod native_oracle {
 
     #[abi(embed_v0)]
     impl INativeOracleImpl of INativeOracle<ContractState> {
+        fn get_ekubo_oracle(self: @ContractState) -> ContractAddress {
+            self.ekubo_oracle.read().contract_address
+        }
+
         fn get_reference_pool(self: @ContractState, asset: ContractAddress) -> ReferencePool {
             self.reference_pool.read(asset)
         }
@@ -223,7 +228,9 @@ pub mod native_oracle {
             let token1_decimals: u8 = IERC20Dispatcher { contract_address: pool_key.token1 }.decimals();
             assert(token0_decimals <= WAD_DECIMALS && token1_decimals <= WAD_DECIMALS, 'NAT: Too many decimals');
 
-            let reference_pool = ReferencePool { pool_key, minimum_liquidity, token0_decimals, token1_decimals };
+            let reference_pool: ReferencePool = ReferencePool {
+                pool_key, minimum_liquidity, token0_decimals, token1_decimals,
+            };
             self.reference_pool.write(asset, reference_pool);
 
             // A swapped-in venue starts with no liveness attested: zeroing the counters blocks a
@@ -374,7 +381,7 @@ pub mod native_oracle {
             ekubo_core: IEkuboCoreDispatcher,
             now_ts: u64,
         ) -> Result<(Wad, BoundDirective), felt252> {
-            let ReferencePoolCheck { asset, price, reference_pool } = pending;
+            let ReferencePoolCheck { asset, price, reference_pool }: ReferencePoolCheck = pending;
             let pool_key: PoolKey = reference_pool.pool_key;
 
             // (1) live-market observation — rate-limited: at most one state write per

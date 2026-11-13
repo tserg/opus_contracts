@@ -4,6 +4,7 @@ pub mod receptor_utils {
     use opus::interfaces::IShrine::IShrineDispatcher;
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
+    use opus::tests::external::utils::ekubo_utils;
     use opus::tests::shrine::utils::shrine_utils;
     use snforge_std::{
         ContractClass, ContractClassTrait, DeclareResultTrait, declare, start_cheat_block_timestamp_global,
@@ -44,9 +45,8 @@ pub mod receptor_utils {
         let quote_tokens = common::quote_tokens(token_class);
 
         let shrine: IShrineDispatcher = shrine_utils::shrine_deploy_with_dummy_yangs(Option::None);
-        let mock_ekubo_oracle_extension: IMockEkuboOracleExtensionDispatcher =
-            common::mock_ekubo_oracle_extension_deploy(
-            Option::None,
+        let mock_ekubo_oracle_extension: IMockEkuboOracleExtensionDispatcher = ekubo_utils::mock_extension_deploy(
+            Option::None, token_class, quote_tokens,
         );
 
         let mut calldata: Array<felt252> = array![

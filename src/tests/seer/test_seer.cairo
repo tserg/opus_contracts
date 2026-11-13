@@ -4,7 +4,6 @@ mod test_seer {
     use opus::core::roles::seer_roles;
     use opus::core::seer::seer as seer_contract;
     use opus::core::shrine::shrine::TIME_INTERVAL as SHRINE_INTERVAL;
-    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20DispatcherTrait, IMintableDispatcher, IMintableDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
@@ -12,10 +11,9 @@ mod test_seer {
     use opus::interfaces::ISentinel::ISentinelDispatcherTrait;
     use opus::interfaces::IShrine::IShrineDispatcherTrait;
     use opus::mock::erc4626_mintable::{IMockERC4626Dispatcher, IMockERC4626DispatcherTrait};
-    use opus::mock::mock_ekubo_oracle_extension::set_next_ekubo_prices;
     use opus::mock::mock_pragma::IMockPragmaDispatcherTrait;
     use opus::tests::common;
-    use opus::tests::external::utils::pragma_utils;
+    use opus::tests::external::utils::{ekubo_utils, pragma_utils};
     use opus::tests::seer::utils::seer_utils;
     use opus::tests::seer::utils::seer_utils::SeerTestConfig;
     use opus::tests::sentinel::utils::sentinel_utils;
@@ -23,7 +21,6 @@ mod test_seer {
     use opus::types::{
         AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangOracleClass, YangSuspensionStatus,
     };
-    use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
@@ -150,6 +147,22 @@ mod test_seer {
                     ),
                 ],
             );
+    }
+
+    // The class batches share the oracle token's prices through the Ekubo oracle's cache, which each update clears
+    // once its batches are done, so a later batch in the same block reads the extension
+    #[test]
+    fn test_update_prices_clears_cached_oracle_token_prices() {
+        let cfg = setup_synced();
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(cfg.mock_ext);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ext, oracle_token, cfg.quote_tokens, (2 * WAD_ONE).into());
+
+        let batch: Span<AssetInfo> = array![
+            AssetInfo { address: oracle_token, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
+        ]
+            .span();
+        let price: Wad = (*IOracleDispatcher { contract_address: cfg.ekubo }.fetch_prices(batch).at(0)).unwrap();
+        assert_eq!(price, (2 * WAD_ONE).into(), "cached prices outlived the update");
     }
 
     #[test]
@@ -379,15 +392,6 @@ mod test_seer {
         // the NATIVE set
         let lords_candidate: Wad = (lords_last.into() * 10_u128).into();
         seer_utils::set_lords_market(cfg, lords_candidate);
-        // the candidate the Native adapter sees is the ekubo min-of-medians, which carries
-        // sub-wei truncation from the x128 round trip on 6-decimal quote legs — read it
-        // from the same source instead of assuming the exact mock input
-        let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: cfg.independent }
-            .get_ekubo_oracle();
-        let lords_fetched: Wad = (*IOracleDispatcher { contract_address: ekubo }
-            .fetch_prices(array![AssetInfo { address: cfg.lords, decimals: 18 }].span())
-            .at(0))
-            .unwrap();
 
         let mut spy = spy_events();
         update_prices(cfg);
@@ -406,7 +410,7 @@ mod test_seer {
                         cfg, cfg.independent, cfg.eth, expected_eth, eth_candidate, BoundDirective::Standard,
                     ),
                     price_update_event(
-                        cfg, cfg.native, cfg.lords, expected_lords, lords_fetched, BoundDirective::DownAccelerated,
+                        cfg, cfg.native, cfg.lords, expected_lords, lords_candidate, BoundDirective::DownAccelerated,
                     ),
                 ],
             );
@@ -458,10 +462,7 @@ mod test_seer {
             expiration_timestamp: Option::None,
         };
         cfg.mock_pragma.next_get_data(opus::constants::WBTC_USD_PAIR_ID, invalid_response);
-        let zero_prices: Span<u256> = array![0_u256, 0_u256, 0_u256].span();
-        opus::mock::mock_ekubo_oracle_extension::set_next_ekubo_prices(
-            cfg.mock_ext, cfg.wbtc, cfg.quote_tokens, zero_prices,
-        );
+        seer_utils::set_ekubo_prices(cfg, cfg.wbtc, Zero::zero());
 
         let mut spy = spy_events();
         update_prices(cfg);
@@ -933,22 +934,9 @@ mod test_seer {
 
         // drive the new stack into the same disagreeing + above-cap state
         pragma_utils::mock_valid_price_update(mock_pragma2, cfg.eth, doubled, get_block_timestamp());
-        let base_decimals: u8 = common::erc20(cfg.eth).decimals();
-        let mut prices: Array<u256> = Default::default();
-        let mut quotes: Array<ContractAddress> = Default::default();
-        let ekubo = IEkuboOracleAdapterDispatcher {
-            contract_address: IIndependentOracleDispatcher { contract_address: independent2 }.get_ekubo_oracle(),
-        };
-        for info in ekubo.get_quote_tokens() {
-            quotes.append(*info.address);
-            prices
-                .append(
-                    seer_utils::wad_to_x128(
-                        doubled - wadray::rmul_rw((50 * RAY_PERCENT).into(), doubled), base_decimals, *info.decimals,
-                    ),
-                );
-        }
-        set_next_ekubo_prices(mock_ext2, cfg.eth, quotes.span(), prices.span());
+        ekubo_utils::set_uniform_wad_price(
+            mock_ext2, cfg.eth, quote_tokens2, doubled - wadray::rmul_rw((50 * RAY_PERCENT).into(), doubled),
+        );
         common::advance_intervals(1);
         update_prices(cfg);
 

@@ -4,7 +4,9 @@ pub mod seer {
     use core::num::traits::{Bounded, Pow, Zero};
     use opus::core::roles::seer_roles;
     use opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD;
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::ITask;
+    use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
     use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IERC4626::{IERC4626Dispatcher, IERC4626DispatcherTrait};
@@ -386,8 +388,19 @@ pub mod seer {
             let independent_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Independent);
             let native_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Native);
 
-            let mut independent_results = fetch_batch(independent_adapter, independent_assets.span());
-            let mut native_results = fetch_batch(native_adapter, native_assets.span());
+            let mut independent_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
+                independent_adapter, independent_assets.span(),
+            );
+            let mut native_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
+                native_adapter, native_assets.span(),
+            );
+            // The batches share the oracle token's prices through the cache of the Ekubo oracle that the Native
+            // adapter quotes through, which lasts only for this update
+            let ekubo_oracle: ContractAddress = INativeOracleDispatcher {
+                contract_address: native_adapter.contract_address,
+            }
+                .get_ekubo_oracle();
+            IEkuboOracleDispatcher { contract_address: ekubo_oracle }.clear_cached_oracle_token_prices();
 
             // Second pass, in the Sentinel's yang order: scale each yang's result, guard the
             // candidate, then call shrine.advance(). Any per-yang fetch/scaling failure emits
@@ -400,8 +413,9 @@ pub mod seer {
             // genuine state changes (e.g. the Purger's post-redistribution gate rebase,
             // which appreciates `asset_amt_per_yang`) take effect immediately.
             for classed_yang in classed_yangs {
-                let (yang, config) = classed_yang;
-                let (adapter, result) = if config.class == YangOracleClass::Native {
+                let (yang, config): (ContractAddress, YangConfig) = classed_yang;
+                let is_native: bool = config.class == YangOracleClass::Native;
+                let (adapter, result): (IClassOracleDispatcher, Result<(Wad, BoundDirective), felt252>) = if is_native {
                     (native_adapter, *native_results.pop_front().unwrap())
                 } else {
                     (independent_adapter, *independent_results.pop_front().unwrap())

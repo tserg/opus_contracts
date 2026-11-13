@@ -77,14 +77,17 @@ pub mod pragma_utils {
 pub mod ekubo_utils {
     use core::num::traits::Pow;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
+    use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::{
         IMockEkuboOracleExtensionDispatcher, IMockEkuboOracleExtensionDispatcherTrait,
     };
     use opus::tests::common;
-    use snforge_std::{ContractClass, ContractClassTrait, DeclareResultTrait, declare};
+    use snforge_std::{
+        ContractClass, ContractClassTrait, DeclareResultTrait, declare, start_cheat_block_timestamp_global,
+    };
     use starknet::ContractAddress;
-    use wadray::{WAD_SCALE, Wad};
+    use wadray::{WAD_ONE, WAD_SCALE, Wad};
 
     #[derive(Copy, Drop)]
     pub struct EkuboTestConfig {
@@ -100,18 +103,26 @@ pub mod ekubo_utils {
     pub const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours
     pub const DEPLOYMENT_TS: u64 = 1700000000;
     pub const TWO_POW_128: u256 = 0x100000000000000000000000000000000;
+    // The mock extension's oracle token has no more decimals than any quote token, so its price of
+    // exactly one quote token is an exact x128 integer, and the quotes composed through it convert
+    // exactly
+    pub const ORACLE_TOKEN_DECIMALS: u8 = 6;
 
     //
     // Test setup helpers
     //
 
+    // Deploys at `DEPLOYMENT_TS`: the oracle matches cached prices by block timestamp, and the empty cache entry
+    // reads as cached at timestamp zero
     pub fn ekubo_deploy(
         mock_ekubo_oracle_extension_class: Option<ContractClass>, token_class: Option<ContractClass>,
     ) -> EkuboTestConfig {
-        let mock_ekubo: IMockEkuboOracleExtensionDispatcher = common::mock_ekubo_oracle_extension_deploy(
-            mock_ekubo_oracle_extension_class,
-        );
+        start_cheat_block_timestamp_global(DEPLOYMENT_TS);
+
         let quote_tokens: Span<ContractAddress> = common::quote_tokens(token_class);
+        let mock_ekubo: IMockEkuboOracleExtensionDispatcher = mock_extension_deploy(
+            mock_ekubo_oracle_extension_class, token_class, quote_tokens,
+        );
         let mut calldata: Array<felt252> = array![
             common::EKUBO_ADMIN.into(), mock_ekubo.contract_address.into(), EKUBO_TWAP_DURATION.into(),
         ];
@@ -121,6 +132,25 @@ pub mod ekubo_utils {
         let (ekubo, _) = ekubo_class.deploy(@calldata).expect('ekubo deploy failed');
 
         EkuboTestConfig { ekubo, mock_ekubo, quote_tokens }
+    }
+
+    // Deploys the mock extension around a fresh oracle token, worth exactly one of each of
+    // `quote_tokens` at every duration
+    pub fn mock_extension_deploy(
+        mock_ekubo_oracle_extension_class: Option<ContractClass>,
+        token_class: Option<ContractClass>,
+        quote_tokens: Span<ContractAddress>,
+    ) -> IMockEkuboOracleExtensionDispatcher {
+        let oracle_token: ContractAddress = common::deploy_token(
+            'Ekubo Token', 'EKUBO', ORACLE_TOKEN_DECIMALS.into(), WAD_ONE.into(), common::ADMIN, token_class,
+        );
+        let mock_ekubo = common::mock_ekubo_oracle_extension_deploy(mock_ekubo_oracle_extension_class, oracle_token);
+        for quote_token in quote_tokens {
+            let quote_decimals: u8 = IERC20Dispatcher { contract_address: *quote_token }.decimals();
+            let unit_price: u256 = TWO_POW_128 * 10_u256.pow((quote_decimals - ORACLE_TOKEN_DECIMALS).into());
+            mock_ekubo.next_get_price_x128_over_last(oracle_token, *quote_token, unit_price);
+        }
+        mock_ekubo
     }
 
     //
@@ -142,8 +172,13 @@ pub mod ekubo_utils {
         (n + scale - 1) / scale
     }
 
-    // Sets the mock extension quote of `asset` in `quote_token` over `period` such that the
-    // converted leg is exactly `price`
+    pub fn oracle_token(mock_ekubo: IMockEkuboOracleExtensionDispatcher) -> ContractAddress {
+        IEkuboOracleExtensionDispatcher { contract_address: mock_ekubo.contract_address }.get_oracle_token()
+    }
+
+    // Sets the mock extension's price of `asset` in `quote_token` over `period` such that the
+    // converted price is exactly `price`; quotes against the quote tokens are composed through the
+    // oracle token instead, so this prices the pairs read directly (e.g. the agreement leg)
     pub fn set_pair_wad_price_for_period(
         mock_ekubo: IMockEkuboOracleExtensionDispatcher,
         asset: ContractAddress,
@@ -159,6 +194,50 @@ pub mod ekubo_utils {
             );
     }
 
+    // Sets `asset`'s quotes in `quote_tokens` over `period` to exactly `prices` (x128): the asset is
+    // worth exactly one oracle token, and the oracle token's price in each quote token carries that
+    // quote, which moves every other asset's quotes over `period` with it
+    pub fn set_x128_quotes_for_period(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher,
+        asset: ContractAddress,
+        quote_tokens: Span<ContractAddress>,
+        mut prices: Span<u256>,
+        period: u64,
+    ) {
+        assert(quote_tokens.len() == prices.len(), 'unequal len');
+
+        let oracle_token: ContractAddress = oracle_token(mock_ekubo);
+        if asset != oracle_token {
+            mock_ekubo.next_get_price_x128_over_last_for_period(asset, oracle_token, period, TWO_POW_128);
+        }
+        for quote_token in quote_tokens {
+            mock_ekubo
+                .next_get_price_x128_over_last_for_period(
+                    oracle_token, *quote_token, period, *prices.pop_front().unwrap(),
+                );
+        }
+    }
+
+    // As `set_x128_quotes_for_period`, at every duration
+    pub fn set_x128_quotes(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher,
+        asset: ContractAddress,
+        quote_tokens: Span<ContractAddress>,
+        mut prices: Span<u256>,
+    ) {
+        assert(quote_tokens.len() == prices.len(), 'unequal len');
+
+        let oracle_token: ContractAddress = oracle_token(mock_ekubo);
+        if asset != oracle_token {
+            mock_ekubo.next_get_price_x128_over_last(asset, oracle_token, TWO_POW_128);
+        }
+        for quote_token in quote_tokens {
+            mock_ekubo.next_get_price_x128_over_last(oracle_token, *quote_token, *prices.pop_front().unwrap());
+        }
+    }
+
+    // Sets `asset`'s quotes in `quote_tokens` over `period` to exactly `prices` (wad), as
+    // `set_x128_quotes_for_period` does
     pub fn set_wad_prices_for_period(
         mock_ekubo: IMockEkuboOracleExtensionDispatcher,
         asset: ContractAddress,
@@ -168,22 +247,54 @@ pub mod ekubo_utils {
     ) {
         assert(quote_tokens.len() == prices.len(), 'unequal len');
 
+        let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
+        let mut x128_prices: Array<u256> = Default::default();
         for quote_token in quote_tokens {
-            set_pair_wad_price_for_period(mock_ekubo, asset, *quote_token, period, *prices.pop_front().unwrap());
+            let quote_decimals: u8 = IERC20Dispatcher { contract_address: *quote_token }.decimals();
+            x128_prices.append(wad_to_x128(*prices.pop_front().unwrap(), base_decimals, quote_decimals));
         }
+        set_x128_quotes_for_period(mock_ekubo, asset, quote_tokens, x128_prices.span(), period);
     }
 
-    // Sets all three quote-token legs of `asset` to exactly `price` for both the spot (60s)
-    // and the long (6h) durations, making the pessimistic median exactly `price`
+    // Prices `asset` at exactly `price` in every quote token at both the spot (60s) and the long
+    // (6h) durations, through its price in the oracle token, which is worth exactly one of each
+    // quote token as deployed. The oracle token itself is priced through its price in each quote
+    // token, which moves every other asset's quotes with it
     pub fn set_uniform_wad_price(
         mock_ekubo: IMockEkuboOracleExtensionDispatcher,
         asset: ContractAddress,
         quote_tokens: Span<ContractAddress>,
         price: Wad,
     ) {
-        let prices: Span<Wad> = array![price, price, price].span();
-        set_wad_prices_for_period(mock_ekubo, asset, quote_tokens, prices, SPOT_TWAP_DURATION);
-        set_wad_prices_for_period(mock_ekubo, asset, quote_tokens, prices, EKUBO_TWAP_DURATION);
+        let oracle_token: ContractAddress = oracle_token(mock_ekubo);
+        if asset == oracle_token {
+            let prices: Span<Wad> = array![price, price, price].span();
+            set_wad_prices_for_period(mock_ekubo, asset, quote_tokens, prices, SPOT_TWAP_DURATION);
+            set_wad_prices_for_period(mock_ekubo, asset, quote_tokens, prices, EKUBO_TWAP_DURATION);
+            return;
+        }
+
+        let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
+        let asset_price: u256 = wad_to_x128(price, base_decimals, ORACLE_TOKEN_DECIMALS);
+        mock_ekubo.next_get_price_x128_over_last_for_period(asset, oracle_token, SPOT_TWAP_DURATION, asset_price);
+        mock_ekubo.next_get_price_x128_over_last_for_period(asset, oracle_token, EKUBO_TWAP_DURATION, asset_price);
+    }
+
+    // Prices `asset` at exactly `price` against each of `quote_tokens` as a pair read directly at
+    // every duration, as the extension reports it to a pair query (e.g. an agreement leg against a
+    // quote token); quotes are composed through the oracle token instead
+    pub fn set_pair_wad_prices(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher,
+        asset: ContractAddress,
+        quote_tokens: Span<ContractAddress>,
+        price: Wad,
+    ) {
+        let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
+        for quote_token in quote_tokens {
+            let quote_decimals: u8 = IERC20Dispatcher { contract_address: *quote_token }.decimals();
+            mock_ekubo
+                .next_get_price_x128_over_last(asset, *quote_token, wad_to_x128(price, base_decimals, quote_decimals));
+        }
     }
 }
 
@@ -330,8 +441,9 @@ pub mod native_utils {
     pub const ETH_PRICE: u128 = 2000 * WAD_ONE;
     // Price of ETH vs the reference pool counterpart token (sqrt_ratio = 2^128 at equal decimals)
     pub const REF_PRICE: u128 = WAD_ONE;
-    // Pessimistic median price of the oracle token vs the stable quote tokens
-    pub const ORACLE_TOKEN_PRICE: u128 = 5 * WAD_ONE;
+    // Pessimistic median price of the oracle token vs the stable quote tokens: exactly one of
+    // each, as the mock extension is deployed
+    pub const ORACLE_TOKEN_PRICE: u128 = WAD_ONE;
 
     //
     // Test setup helpers
@@ -347,9 +459,7 @@ pub mod native_utils {
         let (mock_core_addr, _) = mock_core_class.deploy(@array![]).expect('mock core deploy failed');
         let mock_core = IMockEkuboCoreDispatcher { contract_address: mock_core_addr };
 
-        let oracle_token: ContractAddress = common::deploy_token(
-            'Ekubo Token', 'EKUBO', 18, WAD_ONE.into(), common::ADMIN, Option::Some(token_class),
-        );
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(ekubo_cfg.mock_ekubo);
         let eth: ContractAddress = common::eth_token_deploy(Option::Some(token_class));
         let ref_quote: ContractAddress = common::deploy_token(
             'Reference Quote', 'REFQ', 18, WAD_ONE.into(), common::ADMIN, Option::Some(token_class),
@@ -402,13 +512,6 @@ pub mod native_utils {
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, REF_PRICE.into(),
         );
         pool
-    }
-
-    // Configures the oracle token: uniform pricing legs vs the stables
-    pub fn setup_oracle_token(cfg: NativeTestConfig) {
-        ekubo_utils::set_uniform_wad_price(
-            cfg.mock_ekubo, cfg.oracle_token, cfg.quote_tokens, ORACLE_TOKEN_PRICE.into(),
-        );
     }
 
     // Performs `count` fetches spaced OBS_PERIOD apart (one periodic liveness observation each),

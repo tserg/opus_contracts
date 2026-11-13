@@ -25,7 +25,6 @@ fn main() {
     // Deploy mocks
     println!("Deploying mocks");
     let mock_pragma: ContractAddress = mock_deployment::deploy_mock_pragma();
-    let mock_ekubo_oracle_extension: ContractAddress = mock_deployment::deploy_mock_ekubo_oracle_extension();
     let mock_ekubo_core: ContractAddress = mock_deployment::deploy_mock_ekubo_core();
 
     let erc20_mintable_class_hash: ClassHash = mock_deployment::declare_erc20_mintable();
@@ -42,10 +41,12 @@ fn main() {
     let usdt: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Tether USD', 'USDT', USDT_DECIMALS, constants::USDT_INITIAL_SUPPLY, admin,
     );
-    // The oracle extension's oracle token, for the Native adapter
+    // The oracle extension's oracle token: the pessimistic oracle composes its quotes through it,
+    // and the Native adapter prices it without a reference pool
     let ekubo_token: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Ekubo', 'EKUBO', 18, constants::EKUBO_INITIAL_SUPPLY, admin,
     );
+    let mock_ekubo_oracle_extension: ContractAddress = mock_deployment::deploy_mock_ekubo_oracle_extension(ekubo_token);
 
     // Oracles (before the Seer: its constructor wires both class adapters)
     println!("Deploying oracles");
