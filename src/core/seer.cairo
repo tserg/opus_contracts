@@ -73,6 +73,9 @@ pub mod seer {
         // The minimal time difference in seconds of how often we
         // want to fetch from the oracle.
         update_frequency: u64,
+        // The Ekubo oracle the Native adapter quotes through, read from the adapter when it is
+        // set: an adapter fixes its Ekubo oracle at construction, so only a swap changes it
+        ekubo_oracle: IEkuboOracleDispatcher,
     }
 
     //
@@ -325,6 +328,14 @@ pub mod seer {
             assert(adapter.is_non_zero(), 'SEER: Zero address');
             assert(class != YangOracleClass::None, 'SEER: Invalid class');
 
+            // The Native adapter's Ekubo oracle is resolved at configuration rather than per update, so an
+            // address that cannot report one reverts here instead of in every later update
+            if class == YangOracleClass::Native {
+                let native_adapter: INativeOracleDispatcher = INativeOracleDispatcher { contract_address: adapter };
+                let ekubo_oracle: ContractAddress = native_adapter.get_ekubo_oracle();
+                self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
+            }
+
             self.class_adapters.write(class, IClassOracleDispatcher { contract_address: adapter });
 
             self.emit(ClassAdapterSet { class, adapter });
@@ -394,13 +405,10 @@ pub mod seer {
             let mut native_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
                 native_adapter, native_assets.span(),
             );
+
             // The batches share the oracle token's prices through the cache of the Ekubo oracle that the Native
-            // adapter quotes through, which lasts only for this update
-            let ekubo_oracle: ContractAddress = INativeOracleDispatcher {
-                contract_address: native_adapter.contract_address,
-            }
-                .get_ekubo_oracle();
-            IEkuboOracleDispatcher { contract_address: ekubo_oracle }.clear_cached_oracle_token_prices();
+            // adapter quotes through; clearing it once they are done confines the cache to this update
+            self.ekubo_oracle.read().clear_cached_oracle_token_prices();
 
             // Second pass, in the Sentinel's yang order: scale each yang's result, guard the
             // candidate, then call shrine.advance(). Any per-yang fetch/scaling failure emits

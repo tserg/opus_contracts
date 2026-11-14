@@ -4,27 +4,31 @@ mod test_seer {
     use opus::core::roles::seer_roles;
     use opus::core::seer::seer as seer_contract;
     use opus::core::shrine::shrine::TIME_INTERVAL as SHRINE_INTERVAL;
+    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
+    use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20DispatcherTrait, IMintableDispatcher, IMintableDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::interfaces::ISeer::ISeerDispatcherTrait;
     use opus::interfaces::ISentinel::ISentinelDispatcherTrait;
     use opus::interfaces::IShrine::IShrineDispatcherTrait;
     use opus::mock::erc4626_mintable::{IMockERC4626Dispatcher, IMockERC4626DispatcherTrait};
+    use opus::mock::mock_ekubo_core::IMockEkuboCoreDispatcherTrait;
     use opus::mock::mock_pragma::IMockPragmaDispatcherTrait;
     use opus::tests::common;
     use opus::tests::external::utils::{ekubo_utils, pragma_utils};
     use opus::tests::seer::utils::seer_utils;
     use opus::tests::seer::utils::seer_utils::SeerTestConfig;
     use opus::tests::sentinel::utils::sentinel_utils;
+    use opus::types::ekubo::PoolKey;
     use opus::types::pragma::PragmaPricesResponse;
     use opus::types::{
         AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangOracleClass, YangSuspensionStatus,
     };
     use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
-        CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
-        start_cheat_caller_address, stop_cheat_caller_address,
+        CheatSpan, EventSpyAssertionsTrait, EventSpyTrait, cheat_caller_address, spy_events,
+        start_cheat_block_timestamp_global, start_cheat_caller_address, stop_cheat_caller_address,
     };
     use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{RAY_PERCENT, WAD_ONE, Wad};
@@ -128,12 +132,12 @@ mod test_seer {
         let cfg = seer_utils::deploy_full();
         let mut spy = spy_events();
 
-        // any non-zero address is accepted as the new adapter
+        // any non-zero address is accepted as the Independent adapter
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::Native, common::NON_ZERO_ADDR);
+        cfg.seer.set_class_adapter(YangOracleClass::Independent, common::NON_ZERO_ADDR);
 
-        assert(cfg.seer.get_class_adapter(YangOracleClass::Native) == common::NON_ZERO_ADDR, 'adapter not set');
-        assert(cfg.seer.get_class_adapter(YangOracleClass::Independent) == cfg.independent, 'wrong slot written');
+        assert(cfg.seer.get_class_adapter(YangOracleClass::Independent) == common::NON_ZERO_ADDR, 'adapter not set');
+        assert(cfg.seer.get_class_adapter(YangOracleClass::Native) == cfg.native, 'wrong slot written');
         spy
             .assert_emitted(
                 @array![
@@ -141,7 +145,7 @@ mod test_seer {
                         cfg.seer.contract_address,
                         seer_contract::Event::ClassAdapterSet(
                             seer_contract::ClassAdapterSet {
-                                class: YangOracleClass::Native, adapter: common::NON_ZERO_ADDR,
+                                class: YangOracleClass::Independent, adapter: common::NON_ZERO_ADDR,
                             },
                         ),
                     ),
@@ -836,6 +840,15 @@ mod test_seer {
         cfg.seer.set_class_adapter(YangOracleClass::Independent, Zero::zero());
     }
 
+    // The Shrine has no `get_ekubo_oracle`, so it cannot be the Native adapter
+    #[test]
+    #[should_panic(expected: 'ENTRYPOINT_NOT_FOUND')]
+    fn test_set_class_adapter_native_without_ekubo_oracle_fail() {
+        let cfg = seer_utils::deploy_full();
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_class_adapter(YangOracleClass::Native, cfg.shrine.contract_address);
+    }
+
     //
     // Memory continuity across a Seer redeploy and an adapter swap (design §6, §12):
     // the memory lives in Shrine, so it survives both — only the clamp counters reset
@@ -950,6 +963,83 @@ mod test_seer {
         let stored: Wad = current_price(cfg, cfg.eth);
         assert(stored > last, 'no repricing after swap');
         assert(stored < rate_step, 'memory lost: bookmark fallback');
+    }
+
+    // The Seer caches the Ekubo oracle address the Native adapter resolves, so a Native
+    // adapter swap redirects the per-update cache clear to the new stack's oracle: the prices
+    // the swap's first update caches never outlive it
+    #[test]
+    fn test_ekubo_oracle_follows_native_adapter_swap() {
+        let cfg = setup_synced();
+
+        // A second Native stack on its own Ekubo oracle, with the LORDS market and reference
+        // pool re-created on its mocks
+        let (independent2, _, mock_ext2, quote_tokens2) = seer_utils::deploy_independent_stack(
+            array![].span(), array![].span(), Option::None, Option::None, Option::None, Option::None, Option::None,
+        );
+        let ekubo2: ContractAddress = IIndependentOracleDispatcher { contract_address: independent2 }
+            .get_ekubo_oracle();
+        let (native2, mock_core2) = seer_utils::deploy_native_stack(ekubo2);
+        common::grant_role_for_address(
+            native2, opus::external::roles::native_oracle_roles::FETCH, cfg.seer.contract_address,
+        );
+
+        let market: Wad = seer_utils::LORDS_INIT_PRICE.into();
+        ekubo_utils::set_uniform_wad_price(mock_ext2, cfg.lords, quote_tokens2, market);
+        ekubo_utils::set_pair_wad_prices(mock_ext2, cfg.lords, quote_tokens2, market);
+
+        let dai2: ContractAddress = *quote_tokens2.at(0);
+        let (token0, token1) = seer_utils::sorted_pool_tokens(cfg.lords, dai2);
+        let ref_pool2: PoolKey = PoolKey {
+            token0,
+            token1,
+            fee: 0,
+            tick_spacing: seer_utils::REF_POOL_TICK_SPACING,
+            extension: seer_utils::REF_POOL_EXTENSION,
+        };
+        let ratio_x128: u256 = if ref_pool2.token0 == cfg.lords {
+            seer_utils::wad_to_x128(market, 18, 18)
+        } else {
+            seer_utils::wad_to_x128(WAD_ONE.into() / market, 18, 18)
+        };
+        mock_core2.set_pool_liquidity(ref_pool2, seer_utils::REF_POOL_LIQUIDITY);
+        mock_core2.set_pool_price(ref_pool2, seer_utils::sqrt_ratio_from_x128(ratio_x128));
+        cheat_caller_address(native2, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        INativeOracleDispatcher { contract_address: native2 }
+            .set_reference_pool(cfg.lords, ref_pool2, seer_utils::REF_POOL_LIQUIDITY);
+
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.set_class_adapter(YangOracleClass::Native, native2);
+
+        let mut spy = spy_events();
+        common::advance_intervals(1);
+        update_prices(cfg);
+
+        // The update priced LORDS through the swapped-in stack
+        let lords: felt252 = cfg.lords.into();
+        let native2_felt: felt252 = native2.into();
+        let events = spy.get_events();
+        let mut priced_through_new_stack: bool = false;
+        let mut i: u32 = 0;
+        while i != events.events.len() {
+            let (_, event) = events.events.at(i);
+            if *event.keys[0] == selector!("PriceUpdate") && *event.keys[1] == lords && *event.data[0] == native2_felt {
+                priced_through_new_stack = true;
+            }
+            i += 1;
+        }
+        assert(priced_through_new_stack, 'not priced via new stack');
+
+        // A later batch in the same block must read the extension: the update's clear reached
+        // the swapped-in stack's oracle
+        let oracle_token2: ContractAddress = ekubo_utils::oracle_token(mock_ext2);
+        ekubo_utils::set_uniform_wad_price(mock_ext2, oracle_token2, quote_tokens2, (2 * WAD_ONE).into());
+        let batch: Span<AssetInfo> = array![
+            AssetInfo { address: oracle_token2, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
+        ]
+            .span();
+        let price: Wad = (*IOracleDispatcher { contract_address: ekubo2 }.fetch_prices(batch).at(0)).unwrap();
+        assert_eq!(price, (2 * WAD_ONE).into(), "cached prices outlived the update");
     }
 
     //
