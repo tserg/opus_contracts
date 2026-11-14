@@ -212,7 +212,7 @@ pub mod receptor {
                 }
             }
 
-            let yin_price: Wad = median_of_three(quotes);
+            let yin_price: Wad = median_of_three((*quotes.at(0), *quotes.at(1), *quotes.at(2)));
             self.shrine.read().update_yin_spot_price(yin_price);
 
             self.last_update_yin_price_call_timestamp.write(get_block_timestamp());

@@ -158,19 +158,26 @@ pub mod ekubo {
             // duration's median unchanged (median of {0, a, b} = min(a, b)), so a single dead
             // pair cannot poison the other duration; a zero result means at least two quotes
             // of one duration are missing — no usable quote.
-            let mut quotes_per_asset: Span<Span<Span<Wad>>> = self
+            let mut quotes_per_asset: Span<Span<(Wad, Wad, Wad)>> = self
                 .ekubo_oracle_adapter
                 .get_quotes_for_durations(assets, self.quote_durations());
 
             let mut prices: Array<Result<Wad, felt252>> = Default::default();
             for asset in assets {
-                let quotes_per_duration: Span<Span<Wad>> = *quotes_per_asset.pop_front().unwrap();
-                let spot_quotes: Span<Wad> = *quotes_per_duration.at(0);
-                let long_quotes: Span<Wad> = *quotes_per_duration.at(1);
+                let quotes_per_duration: Span<(Wad, Wad, Wad)> = *quotes_per_asset.pop_front().unwrap();
+                let spot_quotes: (Wad, Wad, Wad) = *quotes_per_duration.at(0);
+                let long_quotes: (Wad, Wad, Wad) = *quotes_per_duration.at(1);
                 let median_price: Wad = min(median_of_three(spot_quotes), median_of_three(long_quotes));
 
                 let price: Result<Wad, felt252> = if median_price.is_zero() {
-                    self.emit(InvalidPriceUpdate { yang: *asset.address, spot_quotes, long_quotes });
+                    self
+                        .emit(
+                            InvalidPriceUpdate {
+                                yang: *asset.address,
+                                spot_quotes: quotes_as_span(spot_quotes),
+                                long_quotes: quotes_as_span(long_quotes),
+                            },
+                        );
                     Result::Err('EKB: Invalid price update')
                 } else {
                     Result::Ok(median_price)
@@ -223,5 +230,12 @@ pub mod ekubo {
         fn quote_durations(self: @ContractState) -> Span<u64> {
             array![SPOT_TWAP_DURATION, self.ekubo_oracle_adapter.get_twap_duration()].span()
         }
+    }
+
+    // The failure event's payload: one duration's three quotes, in quote-token order
+    fn quotes_as_span(quotes: (Wad, Wad, Wad)) -> Span<Wad> {
+        let (first, second, third): (Wad, Wad, Wad) = quotes;
+
+        array![first, second, third].span()
     }
 }

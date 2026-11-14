@@ -236,13 +236,12 @@ mod test_ekubo_oracle_adapter {
 
     // ETH's quotes when it is worth exactly one oracle token and the oracle token `multiple` times the real
     // ETH/stable prices
-    fn expected_quotes(multiple: u256) -> Span<Wad> {
-        array![
+    fn expected_quotes(multiple: u256) -> (Wad, Wad, Wad) {
+        (
             converted(multiple * ETH_DAI_X128, constants::DAI_DECIMALS),
             converted(multiple * ETH_USDC_X128, constants::USDC_DECIMALS),
             converted(multiple * ETH_USDT_X128, constants::USDT_DECIMALS),
-        ]
-            .span()
+        )
     }
 
     // Makes ETH worth exactly one oracle token, and the oracle token `multiple` times the real ETH/stable prices,
@@ -273,14 +272,15 @@ mod test_ekubo_oracle_adapter {
     // ETH's quotes over the spot window and over `twap_duration`, from a one-asset batch
     fn fetch_quotes(
         ref state: mock_ekubo_oracle_adapter::ContractState, eth: ContractAddress, twap_duration: u64,
-    ) -> (Span<Wad>, Span<Wad>) {
-        let quotes_per_asset: Span<Span<Span<Wad>>> = state
+    ) -> ((Wad, Wad, Wad), (Wad, Wad, Wad)) {
+        let quotes_per_asset: Span<Span<(Wad, Wad, Wad)>> = state
             .ekubo_oracle_adapter
             .get_quotes_for_durations(
                 array![AssetInfo { address: eth, decimals: 18 }].span(),
                 array![SPOT_TWAP_DURATION, twap_duration].span(),
             );
-        let quotes_per_duration: Span<Span<Wad>> = *quotes_per_asset.at(0);
+        let quotes_per_duration: Span<(Wad, Wad, Wad)> = *quotes_per_asset.at(0);
+
         (*quotes_per_duration.at(0), *quotes_per_duration.at(1))
     }
 
@@ -302,7 +302,12 @@ mod test_ekubo_oracle_adapter {
             fetch_quotes(ref state, eth, LONG_TWAP_DURATION), (expected_quotes(6), expected_quotes(1)), "wrong quotes",
         );
         // `get_quotes` reads the stored TWAP duration alone
-        assert_eq!(state.ekubo_oracle_adapter.get_quotes(eth), expected_quotes(1), "wrong stored duration quotes");
+        let (first, second, third): (Wad, Wad, Wad) = expected_quotes(1);
+        assert_eq!(
+            state.ekubo_oracle_adapter.get_quotes(eth),
+            array![first, second, third].span(),
+            "wrong stored duration quotes",
+        );
     }
 
     // The extension returns the same prices throughout a timestamp, so the batches after a reading batch take the

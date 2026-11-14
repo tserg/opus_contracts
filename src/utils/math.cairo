@@ -35,7 +35,7 @@ pub fn convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decim
     (n.high * scale + n.low.wide_mul(scale).high).into()
 }
 
-// A 0.128 fixed-point fraction, for Ekubo's values e.g. pool fee (1% is 2^128 / 100), as a Ray: 
+// A 0.128 fixed-point fraction, for Ekubo's values e.g. pool fee (1% is 2^128 / 100), as a Ray:
 // n * 10^27 / 2^128, the high limb of the 256-bit product
 pub fn x128_to_ray(n: u128) -> Ray {
     n.wide_mul(RAY_ONE).high.into()
@@ -67,11 +67,9 @@ pub fn deviation_exceeds(a: Wad, reference: Wad, tolerance: Ray) -> bool {
 
 
 pub fn median_of_three<T, impl TPartialOrd: PartialOrd<T>, impl TDrop: Drop<T>, impl TCopy: Copy<T>>(
-    values: Span<T>,
+    values: (T, T, T),
 ) -> T {
-    let a = *values[0];
-    let b = *values[1];
-    let c = *values[2];
+    let (a, b, c): (T, T, T) = values;
 
     if (a <= b && b <= c) || (c <= b && b <= a) {
         b

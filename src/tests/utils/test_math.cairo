@@ -103,14 +103,14 @@ mod test_math {
 
     #[test]
     fn test_median_of_three() {
-        let values: Span<u128> = array![1, 2, 3].span();
-        assert_eq!(median_of_three(values), 2, "wrong median #1");
+        let ascending: (u128, u128, u128) = (1, 2, 3);
+        assert_eq!(median_of_three(ascending), 2, "wrong median #1");
 
-        let values: Span<u128> = array![2, 2, 3].span();
-        assert_eq!(median_of_three(values), 2, "wrong median #1");
+        let tied: (u128, u128, u128) = (2, 2, 3);
+        assert_eq!(median_of_three(tied), 2, "wrong median #1");
 
-        let values: Span<u128> = array![2, 2, 2].span();
-        assert_eq!(median_of_three(values), 2, "wrong median #1");
+        let all_equal: (u128, u128, u128) = (2, 2, 2);
+        assert_eq!(median_of_three(all_equal), 2, "wrong median #1");
     }
 
     // A 0.128 fraction, as Ekubo encodes a pool fee: 1% is 2^128 / 100
