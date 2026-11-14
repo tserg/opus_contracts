@@ -1,7 +1,9 @@
 mod test_math {
-    use core::num::traits::Pow;
+    use core::num::traits::{Bounded, Pow, Zero};
     use opus::tests::common::assert_equalish;
-    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three, pragma_price_to_wad};
+    use opus::utils::math::{
+        convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three, pragma_price_to_wad, x128_to_ray,
+    };
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
 
     #[test]
@@ -109,6 +111,24 @@ mod test_math {
 
         let values: Span<u128> = array![2, 2, 2].span();
         assert_eq!(median_of_three(values), 2, "wrong median #1");
+    }
+
+    // A 0.128 fraction, as Ekubo encodes a pool fee: 1% is 2^128 / 100
+    #[test]
+    fn test_x128_to_ray() {
+        let two_pow_128: u256 = 0x100000000000000000000000000000000;
+
+        assert_eq!(x128_to_ray(0), Zero::zero(), "wrong zero");
+        // binary fractions convert exactly
+        let half: u128 = (two_pow_128 / 2).try_into().unwrap();
+        assert_eq!(x128_to_ray(half), (RAY_ONE / 2).into(), "wrong 50%");
+        let thirty_second: u128 = (two_pow_128 / 32).try_into().unwrap();
+        assert_eq!(x128_to_ray(thirty_second), (RAY_ONE / 32).into(), "wrong 3.125%");
+        // a decimal fraction floors to the Ray below it
+        let one_percent: u128 = (two_pow_128 / 100).try_into().unwrap();
+        assert_eq!(x128_to_ray(one_percent), (RAY_PERCENT - 1).into(), "wrong 1%");
+        // the largest fraction stays below one
+        assert_eq!(x128_to_ray(Bounded::MAX), (RAY_ONE - 1).into(), "wrong maximum");
     }
 
     #[test]

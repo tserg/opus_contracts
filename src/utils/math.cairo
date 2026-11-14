@@ -1,5 +1,5 @@
 use core::num::traits::{Pow, WideMul, Zero};
-use wadray::{Ray, WAD_DECIMALS, Wad, rmul_rw, u128_rdiv, u128_rmul};
+use wadray::{RAY_ONE, Ray, WAD_DECIMALS, Wad, rmul_rw, u128_rdiv, u128_rmul};
 
 // The Gate, the Sentinel and the Transmuters compile `fixed_point_to_wad` and `wad_to_fixed_point`
 // as deployed, so both stay unchanged; the oracle stack converts with `pragma_price_to_wad`
@@ -33,6 +33,12 @@ pub fn convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decim
     // scales directly, and the low limb contributes the high limb of its 256-bit product
     let scale: u128 = pow10(WAD_DECIMALS + base_decimals - quote_decimals);
     (n.high * scale + n.low.wide_mul(scale).high).into()
+}
+
+// A 0.128 fixed-point fraction, for Ekubo's values e.g. pool fee (1% is 2^128 / 100), as a Ray: 
+// n * 10^27 / 2^128, the high limb of the 256-bit product
+pub fn x128_to_ray(n: u128) -> Ray {
+    n.wide_mul(RAY_ONE).high.into()
 }
 
 // Pragma reports a price in fixed point with `decimals` decimals

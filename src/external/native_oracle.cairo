@@ -35,12 +35,12 @@ pub mod native_oracle {
     use opus::types::ekubo::{PoolKey, PoolPrice};
     use opus::types::{AssetInfo, BoundDirective, ReferencePool, ReferencePoolState, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
-    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds};
+    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, x128_to_ray};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
     use starknet::{ContractAddress, get_block_timestamp};
-    use wadray::{RAY_PERCENT, WAD_DECIMALS, WAD_ONE, Wad};
+    use wadray::{RAY_PERCENT, Ray, WAD_DECIMALS, WAD_ONE, Wad};
     use super::INativeOracle;
 
     //
@@ -52,8 +52,8 @@ pub mod native_oracle {
     //
 
     // Source-agreement tolerance (ray) between the priced venue (oracle extension spot price)
-    // and the independent reference pool spot — the Native counterpart of the Independent
-    // adapter's epsilon, hardcoded by design
+    // and the independent reference pool spot, on top of the reference pool's fee — the Native
+    // counterpart of the Independent adapter's epsilon, hardcoded by design
     pub const EPSILON: u128 = 5 * RAY_PERCENT;
 
     // K_b in the design doc: consecutive periodic live observations required before the
@@ -415,9 +415,13 @@ pub mod native_oracle {
                 return Result::Err('NAT: Invalid reference price');
             }
 
-            // a zero extension price (no data for the pair) deviates from any positive
-            // reference by 100% of it > EPSILON, so it needs no separate zero check
-            let agree: bool = !deviation_exceeds(extension_price, reference_price, EPSILON.into());
+            // Arbitrage closes a gap between the venues only once it exceeds the reference pool's
+            // fee, so the pool sits up to its fee away from the market with no one to correct it:
+            // the tolerance is EPSILON on top of the fee. A zero extension price (no data for the
+            // pair) deviates from any positive reference by 100% of it, beyond any tolerance, so
+            // it needs no separate zero check
+            let tolerance: Ray = EPSILON.into() + x128_to_ray(pool_key.fee);
+            let agree: bool = !deviation_exceeds(extension_price, reference_price, tolerance);
             if !agree {
                 self.emit(ReferencePriceDiverged { asset, extension_price, reference_price });
             }

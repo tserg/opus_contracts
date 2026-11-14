@@ -551,6 +551,43 @@ mod test_native_oracle {
         assert(directive == BoundDirective::UpFrozen, 'should degrade');
     }
 
+    // The agreement tolerance is EPSILON on top of the reference pool's fee: a 3.125% fee (2^128 / 32,
+    // an exact Ray) admits a gap of 8.125% that a fee-less pool would degrade on
+    #[test]
+    fn test_agreement_tolerance_adds_reference_pool_fee() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let class = IClassOracleDispatcher { contract_address: cfg.native };
+
+        // 2^128 / 32: a 3.125% fee
+        let fee: u128 = 0x8000000000000000000000000000000;
+        let pool = PoolKey { fee, ..native_utils::eth_ref_pool(cfg) };
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
+
+        // 6% off a 1-wad reference: beyond EPSILON alone, within EPSILON plus the fee
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 6 * WAD_ONE / 100).into(),
+        );
+        let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
+        assert(directive == BoundDirective::DownAccelerated, 'fee should widen tolerance');
+
+        // exactly at 8.125%: not exceeded; one wei above: exceeded
+        let at_tolerance: Wad = (WAD_ONE + 8125 * WAD_ONE / 100000).into();
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, at_tolerance,
+        );
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        assert(directive == BoundDirective::DownAccelerated, 'boundary should agree');
+
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, at_tolerance + 1_u128.into(),
+        );
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        assert(directive == BoundDirective::UpFrozen, 'should degrade');
+    }
+
     //
     // Tests - oracle token (zero per-asset config)
     //
