@@ -71,8 +71,8 @@ mod test_price_guard {
         guard: IPriceGuardDispatcher,
         yang: ContractAddress,
         candidate: Wad,
-        bounded: Wad,
-        trailing_avg_price: Wad,
+        final: Wad,
+        trailing_average: Wad,
         bound: Bound,
         consecutive_clamps: ConsecutiveClamps,
     ) -> (ContractAddress, mock_price_guard::Event) {
@@ -81,7 +81,7 @@ mod test_price_guard {
             mock_price_guard::Event::PriceGuardEvent(
                 price_guard_component::Event::CandidateBounded(
                     price_guard_component::CandidateBounded {
-                        yang, candidate, bounded, trailing_avg_price, bound, consecutive_clamps,
+                        yang, candidate, final, trailing_average, bound, consecutive_clamps,
                     },
                 ),
             ),

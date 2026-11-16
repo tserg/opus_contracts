@@ -2,7 +2,7 @@
 pub trait IEkuboOracle<TContractState> {
     // Clears the oracle token's prices cached by an update's class batches; the Seer calls it once its batches are
     // done
-    fn clear_cached_oracle_token_prices(ref self: TContractState);
+    fn clear_oracle_token_prices(ref self: TContractState);
 }
 
 #[starknet::contract]
@@ -195,9 +195,9 @@ pub mod ekubo {
     #[abi(embed_v0)]
     impl IEkuboOracleImpl of IEkuboOracle<ContractState> {
         // Clearing only makes the next batch read the extension again, so any caller may clear
-        fn clear_cached_oracle_token_prices(ref self: ContractState) {
+        fn clear_oracle_token_prices(ref self: ContractState) {
             let durations: Span<u64> = self.quote_durations();
-            self.ekubo_oracle_adapter.clear_cached_oracle_token_prices(durations);
+            self.ekubo_oracle_adapter.clear_oracle_token_prices(durations);
         }
     }
 

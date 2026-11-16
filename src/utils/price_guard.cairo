@@ -107,7 +107,7 @@ pub mod price_guard_component {
         GuardParamsUpdated: GuardParamsUpdated,
     }
 
-    // Emitted whenever the stored price differs from the candidate; `bounded` names the value
+    // Emitted whenever the stored price differs from the candidate; `final` names the value
     // stored instead and `consecutive_clamps` the streak this clamp extends or starts. A hold
     // at the last stored price counts as a consecutive clamp, so a `DownAccelerated` fall held
     // under a stale floor arms the acceleration that reopens the floor on the next update.
@@ -116,8 +116,8 @@ pub mod price_guard_component {
         #[key]
         pub yang: ContractAddress,
         pub candidate: Wad,
-        pub bounded: Wad,
-        pub trailing_avg_price: Wad,
+        pub final: Wad,
+        pub trailing_average: Wad,
         pub bound: Bound,
         pub consecutive_clamps: ConsecutiveClamps,
     }
@@ -226,7 +226,7 @@ pub mod price_guard_component {
             // a populated history slot at `now - max_lookback_intervals`, falling back to the
             // bookmark (the last stored price).
             // `interval_now >= minimum_depth_band_intervals + max_lookback_intervals` is assumed.
-            let mut trailing_avg_price: Wad = last_price;
+            let mut trailing_average: Wad = last_price;
             let target: u64 = interval_now - params.minimum_depth_band_intervals;
             if interval_last > target {
                 let stop: u64 = target - params.max_lookback_intervals;
@@ -235,7 +235,7 @@ pub mod price_guard_component {
                     let (tail_price, cumulative_tail): (Wad, Wad) = shrine.get_yang_price(yang, i);
                     if tail_price.is_non_zero() {
                         let num_intervals: u128 = (interval_last - i).into();
-                        trailing_avg_price = ((cumulative_last - cumulative_tail).into() / num_intervals).into();
+                        trailing_average = ((cumulative_last - cumulative_tail).into() / num_intervals).into();
                         break;
                     }
                     if i == stop {
@@ -252,7 +252,7 @@ pub mod price_guard_component {
                 let max_pct_increase: Ray = params.up_speed_limit * (n.into() * RAY_ONE).into();
                 let upper_speed_band: Wad = last_price + wadray::rmul_rw(max_pct_increase, last_price);
                 let upper_depth_band: Wad = wadray::rmul_rw(
-                    RAY_ONE.into() + params.depth_band_ceiling, trailing_avg_price,
+                    RAY_ONE.into() + params.depth_band_ceiling, trailing_average,
                 );
                 let upper: Wad = if directive == BoundDirective::UpFrozen {
                     last_price
@@ -279,7 +279,7 @@ pub mod price_guard_component {
                     self
                         .emit(
                             CandidateBounded {
-                                yang, candidate, bounded: upper, trailing_avg_price, bound, consecutive_clamps,
+                                yang, candidate, final: upper, trailing_average, bound, consecutive_clamps,
                             },
                         );
 
@@ -318,7 +318,7 @@ pub mod price_guard_component {
                     params.depth_band_floor
                 };
                 let lower_speed_band: Wad = last_price - wadray::rmul_rw(max_pct_decrease, last_price);
-                let lower_depth_band: Wad = wadray::rmul_rw(RAY_ONE.into() - depth_band_floor, trailing_avg_price);
+                let lower_depth_band: Wad = wadray::rmul_rw(RAY_ONE.into() - depth_band_floor, trailing_average);
                 // A floor above the last stored price holds the price rather than pushing it up
                 let lower: Wad = min(max(lower_speed_band, lower_depth_band), last_price);
 
@@ -344,7 +344,7 @@ pub mod price_guard_component {
                     self
                         .emit(
                             CandidateBounded {
-                                yang, candidate, bounded: lower, trailing_avg_price, bound, consecutive_clamps,
+                                yang, candidate, final: lower, trailing_average, bound, consecutive_clamps,
                             },
                         );
 

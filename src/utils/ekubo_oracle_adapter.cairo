@@ -59,13 +59,13 @@ pub mod ekubo_oracle_adapter_component {
         twap_duration: u64,
         // The oracle token's prices in the quote tokens at each duration, cached by the first batch of quotes at a
         // timestamp for the later batches at that timestamp; keyed by duration
-        cached_oracle_token_prices: Map<u64, CachedOracleTokenPrices>,
+        oracle_token_prices: Map<u64, OracleTokenPrices>,
     }
 
     // The oracle token's price in each quote token, in quote-token order, as the extension returned them at
     // `timestamp`
     #[derive(Copy, Default, Drop, starknet::Store)]
-    struct CachedOracleTokenPrices {
+    struct OracleTokenPrices {
         timestamp: u64,
         prices: (u256, u256, u256),
     }
@@ -147,7 +147,7 @@ pub mod ekubo_oracle_adapter_component {
         // Quotes for each of `assets` at each of `durations`, indexed [asset][duration], each entry a triple in
         // quote-token order; each asset's decimals come from the caller. The oracle token's prices in the quote
         // tokens, shared by every asset, are cached per duration: the first batch at a timestamp reads them from
-        // the extension, and the later batches at that timestamp take them until `clear_cached_oracle_token_prices`
+        // the extension, and the later batches at that timestamp take them until `clear_oracle_token_prices`
         fn get_quotes_for_durations(
             ref self: ComponentState<TContractState>, assets: Span<AssetInfo>, durations: Span<u64>,
         ) -> Span<Span<(Wad, Wad, Wad)>> {
@@ -159,12 +159,7 @@ pub mod ekubo_oracle_adapter_component {
             let mut oracle_token_prices_per_duration: Array<(u256, u256, u256)> = Default::default();
             for duration in durations {
                 oracle_token_prices_per_duration
-                    .append(
-                        self
-                            .get_cached_oracle_token_prices(
-                                now, *duration, oracle_extension, oracle_token, quote_tokens,
-                            ),
-                    );
+                    .append(self.get_oracle_token_prices(now, *duration, oracle_extension, oracle_token, quote_tokens));
             }
             let oracle_token_prices_per_duration: Span<(u256, u256, u256)> = oracle_token_prices_per_duration.span();
 
@@ -190,9 +185,9 @@ pub mod ekubo_oracle_adapter_component {
 
         // Zeroes the cached prices at each of `durations`, so an update that clears them once its batches are done
         // leaves no state diff, however many batches it ran
-        fn clear_cached_oracle_token_prices(ref self: ComponentState<TContractState>, durations: Span<u64>) {
+        fn clear_oracle_token_prices(ref self: ComponentState<TContractState>, durations: Span<u64>) {
             for duration in durations {
-                self.cached_oracle_token_prices.write(*duration, Default::default());
+                self.oracle_token_prices.write(*duration, Default::default());
             }
         }
 
@@ -246,7 +241,7 @@ pub mod ekubo_oracle_adapter_component {
         // otherwise read from the extension and cached for the later batches. The extension returns the same prices
         // throughout a timestamp, since a swap snapshots the tick that prevailed before it, and the extension and the
         // quote tokens are assumed not to change within the block that cached them
-        fn get_cached_oracle_token_prices(
+        fn get_oracle_token_prices(
             ref self: ComponentState<TContractState>,
             now: u64,
             duration: u64,
@@ -254,14 +249,14 @@ pub mod ekubo_oracle_adapter_component {
             oracle_token: ContractAddress,
             quote_tokens: Span<QuoteTokenInfo>,
         ) -> (u256, u256, u256) {
-            let cached: StoragePath<Mutable<CachedOracleTokenPrices>> = self.cached_oracle_token_prices.entry(duration);
+            let cached: StoragePath<Mutable<OracleTokenPrices>> = self.oracle_token_prices.entry(duration);
             if cached.timestamp.read() == now {
                 cached.prices.read()
             } else {
                 let prices: (u256, u256, u256) = read_oracle_token_prices(
                     oracle_extension, oracle_token, quote_tokens, duration,
                 );
-                cached.write(CachedOracleTokenPrices { timestamp: now, prices });
+                cached.write(OracleTokenPrices { timestamp: now, prices });
                 prices
             }
         }

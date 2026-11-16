@@ -341,16 +341,14 @@ mod test_ekubo_oracle_adapter {
     }
 
     #[test]
-    fn test_clear_cached_oracle_token_prices() {
+    fn test_clear_oracle_token_prices() {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
         fetch_quotes(ref state, eth, LONG_TWAP_DURATION);
 
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, 3);
-        state
-            .ekubo_oracle_adapter
-            .clear_cached_oracle_token_prices(array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
+        state.ekubo_oracle_adapter.clear_oracle_token_prices(array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
         assert_eq!(
             fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
             (expected_quotes(4), expected_quotes(3)),

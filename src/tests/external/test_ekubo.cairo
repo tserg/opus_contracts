@@ -271,7 +271,7 @@ mod test_ekubo {
     // end of every update. The oracle token prices at min(spot, TWAP) of its prices in the quote tokens, so a clear
     // that left either window cached would show
     #[test]
-    fn test_clear_cached_oracle_token_prices() {
+    fn test_clear_oracle_token_prices() {
         let EkuboTestConfig { ekubo, mock_ekubo, quote_tokens } = ekubo_utils::ekubo_deploy(Option::None, Option::None);
         let oracle = IOracleDispatcher { contract_address: ekubo };
         let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
@@ -285,7 +285,7 @@ mod test_ekubo {
 
         set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, 4, 3);
         cheat_caller_address(ekubo, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        IEkuboOracleDispatcher { contract_address: ekubo }.clear_cached_oracle_token_prices();
+        IEkuboOracleDispatcher { contract_address: ekubo }.clear_oracle_token_prices();
 
         // min(4, 3); a cached spot window would price min(2, 3) and a cached TWAP window min(4, 1)
         assert_eq!((*oracle.fetch_prices(batch).at(0)).unwrap(), (3 * WAD_ONE).into(), "cached prices outlived clear");

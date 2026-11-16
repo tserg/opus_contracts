@@ -491,17 +491,17 @@ impl ConsecutiveClampsStorePacking of StorePacking<ConsecutiveClamps, u64> {
     }
 }
 
-// The value stored in place of a bounded candidate: the speed band's edge (the per-interval
-// rate-of-change cap around the last stored price), the depth band's edge (the ceiling on an
-// Up bound, the floor on a Down bound, around the trailing-average memory — a candidate inside
-// the depth band is simply accepted), or the last stored price — under `UpFrozen`, which
-// freezes upward moves, or when the depth band's edge already lies beyond it, since the bounds
-// always contain the last stored price and so hold a move rather than reversing it. An edge
-// exactly at the last stored price reports the edge.
+// The reason for bounding a candidate
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub enum Bound {
+    // the per-interval rate-of-change cap around the last stored price
     SpeedBandEdge,
+    // the ceiling on an Up bound, the floor on a Down bound, around the trailing-average
+    // memory — a candidate inside the depth band is simply accepted
     DepthBandEdge,
+    // in `UpFrozen` directive, which freezes upward moves, or when the depth band's edge
+    // already lies beyond it since the bounds always contain the last stored price and so
+    // hold a move rather than reversing it. An edge exactly at the last stored price reports the edge.
     LastPrice,
 }
 

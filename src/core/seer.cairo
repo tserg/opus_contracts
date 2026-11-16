@@ -408,7 +408,7 @@ pub mod seer {
 
             // The batches share the oracle token's prices through the cache of the Ekubo oracle that the Native
             // adapter quotes through; clearing it once they are done confines the cache to this update
-            self.ekubo_oracle.read().clear_cached_oracle_token_prices();
+            self.ekubo_oracle.read().clear_oracle_token_prices();
 
             // Second pass, in the Sentinel's yang order: scale each yang's result, guard the
             // candidate, then call shrine.advance(). Any per-yang fetch/scaling failure emits
