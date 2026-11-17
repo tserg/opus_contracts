@@ -340,6 +340,7 @@ pub mod independent_oracle {
             let freshness: u64 = self.freshness.read();
             let epsilon: Ray = self.epsilon.read();
             let block_timestamp: u64 = get_block_timestamp();
+            let pragma_twap_start_time: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
 
             let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
             let mut settings_per_asset: Span<PairSettings> = settings_per_asset.span();
@@ -370,7 +371,7 @@ pub mod independent_oracle {
                 };
 
                 let result: Result<(Wad, BoundDirective), felt252> = if valid {
-                    let twap_price: Wad = fetch_twap_price(twap_oracle, pair_settings, block_timestamp);
+                    let twap_price: Wad = fetch_twap_price(twap_oracle, pair_settings, pragma_twap_start_time);
                     let pragma_price: Wad = min(spot_price, twap_price);
 
                     let directive: BoundDirective = if ekubo_price.is_zero() {
@@ -434,10 +435,7 @@ pub mod independent_oracle {
         }
     }
 
-    fn fetch_twap_price(
-        twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings, block_timestamp: u64,
-    ) -> Wad {
-        let start_time: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
+    fn fetch_twap_price(twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings, start_time: u64) -> Wad {
         let (twap, decimals): (u128, u32) = twap_oracle
             .calculate_twap(
                 DataType::SpotEntry(pair_settings.pair_id),
