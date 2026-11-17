@@ -406,7 +406,7 @@ pub mod seer {
                 native_adapter, native_assets.span(),
             );
 
-            // The batches share the oracle token's prices through the cache of the Ekubo oracle that the Native
+            // The batches share the oracle token's median prices through the cache of the Ekubo oracle that the Native
             // adapter quotes through; clearing it once they are done confines the cache to this update
             self.ekubo_oracle.read().clear_oracle_token_prices();
 

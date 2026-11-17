@@ -65,18 +65,26 @@ pub fn deviation_exceeds(a: Wad, reference: Wad, tolerance: Ray) -> bool {
     diff > rmul_rw(tolerance, reference)
 }
 
-
+// At most three comparisons: with `a` and `b` ordered, `c` lies below, between or above them
 pub fn median_of_three<T, impl TPartialOrd: PartialOrd<T>, impl TDrop: Drop<T>, impl TCopy: Copy<T>>(
     values: (T, T, T),
 ) -> T {
     let (a, b, c): (T, T, T) = values;
 
-    if (a <= b && b <= c) || (c <= b && b <= a) {
-        b
-    } else if (b <= a && a <= c) || (c <= a && a <= b) {
+    if a <= b {
+        if b <= c {
+            b
+        } else if a <= c {
+            c
+        } else {
+            a
+        }
+    } else if a <= c {
         a
-    } else {
+    } else if b <= c {
         c
+    } else {
+        b
     }
 }
 

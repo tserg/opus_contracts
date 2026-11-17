@@ -19,11 +19,10 @@ pub mod ekubo_oracle_adapter_component {
     use core::num::traits::{WideMul, Zero};
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
-    use opus::types::{AssetInfo, QuoteTokenInfo};
-    use opus::utils::math::convert_ekubo_oracle_price_to_wad;
+    use opus::types::{AssetInfo, MedianOracleTokenPrice, QuoteTokenInfo};
+    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
     use starknet::storage::{
-        Map, Mutable, StorageMapReadAccess, StorageMapWriteAccess, StoragePath, StoragePathEntry,
-        StoragePointerReadAccess, StoragePointerWriteAccess,
+        Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
     use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{WAD_DECIMALS, Wad};
@@ -57,17 +56,10 @@ pub mod ekubo_oracle_adapter_component {
         quote_tokens: Map<u32, QuoteTokenInfo>,
         // The duration in seconds for reading TWAP from Ekubo
         twap_duration: u64,
-        // The oracle token's prices in the quote tokens at each duration, cached by the first batch of quotes at a
-        // timestamp for the later batches at that timestamp; keyed by duration
-        oracle_token_prices: Map<u64, OracleTokenPrices>,
-    }
-
-    // The oracle token's price in each quote token, in quote-token order, as the extension returned them at
-    // `timestamp`
-    #[derive(Copy, Default, Drop, starknet::Store)]
-    struct OracleTokenPrices {
-        timestamp: u64,
-        prices: (u256, u256, u256),
+        // The oracle token's median price across the quote tokens at each duration, with its quote token's decimals,
+        // cached by the first batch of quotes at a timestamp for the later batches at that timestamp; keyed by
+        // duration
+        median_oracle_token_price: Map<u64, MedianOracleTokenPrice>,
     }
 
     //
@@ -124,7 +116,7 @@ pub mod ekubo_oracle_adapter_component {
         // Reads the asset's decimals from the token, for callers without them cached (the receptor)
         fn get_quotes(self: @ComponentState<TContractState>, asset: ContractAddress) -> Span<Wad> {
             let decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
-            let oracle_extension = self.oracle_extension.read();
+            let oracle_extension: IEkuboOracleExtensionDispatcher = self.oracle_extension.read();
             let oracle_token: ContractAddress = self.oracle_token.read();
             let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
             let twap_duration: u64 = self.twap_duration.read();
@@ -144,50 +136,53 @@ pub mod ekubo_oracle_adapter_component {
             array![first, second, third].span()
         }
 
-        // Quotes for each of `assets` at each of `durations`, indexed [asset][duration], each entry a triple in
-        // quote-token order; each asset's decimals come from the caller. The oracle token's prices in the quote
-        // tokens, shared by every asset, are cached per duration: the first batch at a timestamp reads them from
-        // the extension, and the later batches at that timestamp take them until `clear_oracle_token_prices`
-        fn get_quotes_for_durations(
+        // The median across the quote tokens of each of `assets`' quotes at each of `durations`, indexed
+        // [asset][duration]. An asset's quotes are its price in the oracle token times the oracle token's prices in
+        // the quote tokens, so the quote token holding the oracle token's median price carries every asset's median:
+        // it is found once per duration, and one quote is composed per asset and duration instead of three. Each
+        // composed quote is its exact value floored, or 1 wei less, so the result is within 1 wei of the median of
+        // all three composed quotes, unless two quote tokens price the oracle token within 1 wei of each other and
+        // either may carry the median. The median and its quote token's decimals are cached per duration: the first
+        // batch at a timestamp selects them from the extension's prices, and the later batches at that timestamp take
+        // them until `clear_oracle_token_prices`
+        fn get_median_quotes_for_durations(
             ref self: ComponentState<TContractState>, assets: Span<AssetInfo>, durations: Span<u64>,
-        ) -> Span<Span<(Wad, Wad, Wad)>> {
+        ) -> Span<Span<Wad>> {
             let now: u64 = get_block_timestamp();
             let oracle_extension: IEkuboOracleExtensionDispatcher = self.oracle_extension.read();
             let oracle_token: ContractAddress = self.oracle_token.read();
-            let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
 
-            let mut oracle_token_prices_per_duration: Array<(u256, u256, u256)> = Default::default();
+            let mut median_oracle_token_prices: Array<(u256, u8)> = Default::default();
             for duration in durations {
-                oracle_token_prices_per_duration
-                    .append(self.get_oracle_token_prices(now, *duration, oracle_extension, oracle_token, quote_tokens));
+                let median_oracle_token_price: (u256, u8) = self
+                    .get_median_oracle_token_price(now, *duration, oracle_extension, oracle_token);
+                median_oracle_token_prices.append(median_oracle_token_price);
             }
-            let oracle_token_prices_per_duration: Span<(u256, u256, u256)> = oracle_token_prices_per_duration.span();
+            let median_oracle_token_prices: Span<(u256, u8)> = median_oracle_token_prices.span();
 
-            let mut quotes_per_asset: Array<Span<(Wad, Wad, Wad)>> = Default::default();
+            let mut median_quotes_per_asset: Array<Span<Wad>> = Default::default();
             for asset in assets {
-                let mut quotes_per_duration: Array<(Wad, Wad, Wad)> = Default::default();
-                let mut oracle_token_prices_per_duration: Span<(u256, u256, u256)> = oracle_token_prices_per_duration;
+                let AssetInfo { address, decimals }: AssetInfo = *asset;
+                let mut median_quotes: Array<Wad> = Default::default();
+                let mut median_oracle_token_prices: Span<(u256, u8)> = median_oracle_token_prices;
                 for duration in durations {
-                    let oracle_token_prices: (u256, u256, u256) = *oracle_token_prices_per_duration
+                    let (oracle_token_price, quote_decimals): (u256, u8) = *median_oracle_token_prices
                         .pop_front()
                         .unwrap();
-                    quotes_per_duration
-                        .append(
-                            compose_quotes(
-                                oracle_extension, oracle_token, quote_tokens, *asset, *duration, oracle_token_prices,
-                            ),
-                        );
+                    let price_in_oracle_token: u256 = price_x128(oracle_extension, address, oracle_token, *duration);
+                    let quote: u256 = mul_x128(price_in_oracle_token, oracle_token_price);
+                    median_quotes.append(convert_ekubo_oracle_price_to_wad(quote, decimals, quote_decimals));
                 }
-                quotes_per_asset.append(quotes_per_duration.span());
+                median_quotes_per_asset.append(median_quotes.span());
             }
-            quotes_per_asset.span()
+            median_quotes_per_asset.span()
         }
 
-        // Zeroes the cached prices at each of `durations`, so an update that clears them once its batches are done
+        // Zeroes the cached medians at each of `durations`, so an update that clears them once its batches are done
         // leaves no state diff, however many batches it ran
         fn clear_oracle_token_prices(ref self: ComponentState<TContractState>, durations: Span<u64>) {
             for duration in durations {
-                self.oracle_token_prices.write(*duration, Default::default());
+                self.median_oracle_token_price.write(*duration, Default::default());
             }
         }
 
@@ -237,27 +232,32 @@ pub mod ekubo_oracle_adapter_component {
     impl EkuboOracleAdapterInternalFunctions<
         TContractState, +HasComponent<TContractState>,
     > of EkuboOracleAdapterInternalFunctionsTrait<TContractState> {
-        // The oracle token's prices at `duration` for `now`: those cached at `now` if an earlier batch read them,
-        // otherwise read from the extension and cached for the later batches. The extension returns the same prices
-        // throughout a timestamp, since a swap snapshots the tick that prevailed before it, and the extension and the
-        // quote tokens are assumed not to change within the block that cached them
-        fn get_oracle_token_prices(
+        // The oracle token's median price at `duration` for `now`, with its quote token's decimals: the median cached
+        // at `now` if an earlier batch selected it, otherwise selected from the extension's prices and cached for the
+        // later batches. The extension returns the same prices throughout a timestamp, since a swap snapshots the
+        // tick that prevailed before it, and the extension and the quote tokens are assumed not to change within the
+        // block that cached the median
+        fn get_median_oracle_token_price(
             ref self: ComponentState<TContractState>,
             now: u64,
             duration: u64,
             oracle_extension: IEkuboOracleExtensionDispatcher,
             oracle_token: ContractAddress,
-            quote_tokens: Span<QuoteTokenInfo>,
-        ) -> (u256, u256, u256) {
-            let cached: StoragePath<Mutable<OracleTokenPrices>> = self.oracle_token_prices.entry(duration);
-            if cached.timestamp.read() == now {
-                cached.prices.read()
+        ) -> (u256, u8) {
+            let cached: MedianOracleTokenPrice = self.median_oracle_token_price.read(duration);
+            if cached.timestamp == now {
+                (cached.price, cached.quote_decimals)
             } else {
+                let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
                 let prices: (u256, u256, u256) = read_oracle_token_prices(
                     oracle_extension, oracle_token, quote_tokens, duration,
                 );
-                cached.write(OracleTokenPrices { timestamp: now, prices });
-                prices
+                let (price, quote_decimals): (u256, u8) = select_median_oracle_token_price(prices, quote_tokens);
+                self
+                    .median_oracle_token_price
+                    .write(duration, MedianOracleTokenPrice { timestamp: now, price, quote_decimals });
+
+                (price, quote_decimals)
             }
         }
     }
@@ -274,6 +274,29 @@ pub mod ekubo_oracle_adapter_component {
             price_x128(oracle_extension, oracle_token, (*quote_tokens[1]).address, duration),
             price_x128(oracle_extension, oracle_token, (*quote_tokens[2]).address, duration),
         )
+    }
+
+    // The oracle token's median price across `quote_tokens`, with the decimals of the quote token it is priced in.
+    // The prices are ranked as Wads, each restated at its quote token's decimals; the oracle token's own decimals
+    // scale all three alike, so 18, EKUBO's, stands in for them
+    fn select_median_oracle_token_price(prices: (u256, u256, u256), quote_tokens: Span<QuoteTokenInfo>) -> (u256, u8) {
+        let (first, second, third): (u256, u256, u256) = prices;
+        let first_decimals: u8 = (*quote_tokens[0]).decimals;
+        let second_decimals: u8 = (*quote_tokens[1]).decimals;
+        let third_decimals: u8 = (*quote_tokens[2]).decimals;
+
+        let first_wad_price: Wad = convert_ekubo_oracle_price_to_wad(first, WAD_DECIMALS, first_decimals);
+        let second_wad_price: Wad = convert_ekubo_oracle_price_to_wad(second, WAD_DECIMALS, second_decimals);
+        let third_wad_price: Wad = convert_ekubo_oracle_price_to_wad(third, WAD_DECIMALS, third_decimals);
+        let median_wad_price: Wad = median_of_three((first_wad_price, second_wad_price, third_wad_price));
+
+        if median_wad_price == first_wad_price {
+            (first, first_decimals)
+        } else if median_wad_price == second_wad_price {
+            (second, second_decimals)
+        } else {
+            (third, third_decimals)
+        }
     }
 
     // `asset`'s quote in each of `quote_tokens` over the last `duration` seconds. The extension prices a pair of

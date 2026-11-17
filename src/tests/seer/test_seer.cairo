@@ -153,8 +153,8 @@ mod test_seer {
             );
     }
 
-    // The class batches share the oracle token's prices through the Ekubo oracle's cache, which each update clears
-    // once its batches are done, so a later batch in the same block reads the extension
+    // The class batches share the oracle token's median prices through the Ekubo oracle's cache, which each update
+    // clears once its batches are done, so a later batch in the same block reads the extension
     #[test]
     fn test_update_prices_clears_cached_oracle_token_prices() {
         let cfg = setup_synced();

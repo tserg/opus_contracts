@@ -1,7 +1,7 @@
 #[starknet::interface]
 pub trait IEkuboOracle<TContractState> {
-    // Clears the oracle token's prices cached by an update's class batches; the Seer calls it once its batches are
-    // done
+    // Clears the oracle token's median prices cached by an update's class batches; the Seer calls it once its batches
+    // are done
     fn clear_oracle_token_prices(ref self: TContractState);
 }
 
@@ -16,7 +16,7 @@ pub mod ekubo {
     use opus::interfaces::IOracle::IOracle;
     use opus::types::{AssetInfo, QuoteTokenInfo, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
-    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
+    use opus::utils::math::convert_ekubo_oracle_price_to_wad;
     use starknet::ContractAddress;
     use wadray::Wad;
     use super::IEkuboOracle;
@@ -68,6 +68,7 @@ pub mod ekubo {
         InvalidPriceUpdate: InvalidPriceUpdate,
     }
 
+    // Each window's median quote across the quote tokens, at least one of them zero.
     // Not authoritative for monitoring: `fetch_prices` is permissionless and prices with the
     // caller-supplied decimals, so a third party can produce this event for any address (bogus
     // decimals floor healthy quotes to zero). The Seer's `PriceUpdateMissed`, emitted from the
@@ -76,8 +77,8 @@ pub mod ekubo {
     pub struct InvalidPriceUpdate {
         #[key]
         pub yang: ContractAddress,
-        pub spot_quotes: Span<Wad>,
-        pub long_quotes: Span<Wad>,
+        pub spot_median_quote: Wad,
+        pub long_median_quote: Wad,
     }
 
     //
@@ -158,26 +159,19 @@ pub mod ekubo {
             // duration's median unchanged (median of {0, a, b} = min(a, b)), so a single dead
             // pair cannot poison the other duration; a zero result means at least two quotes
             // of one duration are missing — no usable quote.
-            let mut quotes_per_asset: Span<Span<(Wad, Wad, Wad)>> = self
+            let mut median_quotes_per_asset: Span<Span<Wad>> = self
                 .ekubo_oracle_adapter
-                .get_quotes_for_durations(assets, self.quote_durations());
+                .get_median_quotes_for_durations(assets, self.quote_durations());
 
             let mut prices: Array<Result<Wad, felt252>> = Default::default();
             for asset in assets {
-                let quotes_per_duration: Span<(Wad, Wad, Wad)> = *quotes_per_asset.pop_front().unwrap();
-                let spot_quotes: (Wad, Wad, Wad) = *quotes_per_duration.at(0);
-                let long_quotes: (Wad, Wad, Wad) = *quotes_per_duration.at(1);
-                let median_price: Wad = min(median_of_three(spot_quotes), median_of_three(long_quotes));
+                let median_quotes: Span<Wad> = *median_quotes_per_asset.pop_front().unwrap();
+                let spot_median_quote: Wad = *median_quotes.at(0);
+                let long_median_quote: Wad = *median_quotes.at(1);
+                let median_price: Wad = min(spot_median_quote, long_median_quote);
 
                 let price: Result<Wad, felt252> = if median_price.is_zero() {
-                    self
-                        .emit(
-                            InvalidPriceUpdate {
-                                yang: *asset.address,
-                                spot_quotes: quotes_as_span(spot_quotes),
-                                long_quotes: quotes_as_span(long_quotes),
-                            },
-                        );
+                    self.emit(InvalidPriceUpdate { yang: *asset.address, spot_median_quote, long_median_quote });
                     Result::Err('EKB: Invalid price update')
                 } else {
                     Result::Ok(median_price)
@@ -226,16 +220,10 @@ pub mod ekubo {
 
     #[generate_trait]
     impl EkuboInternalFunctions of EkuboInternalFunctionsTrait {
-        // The spot window and the stored TWAP duration, at which every batch is quoted and its prices cached
+        // The spot window and the stored TWAP duration, at which every batch is quoted and the oracle token's median
+        // prices are cached
         fn quote_durations(self: @ContractState) -> Span<u64> {
             array![SPOT_TWAP_DURATION, self.ekubo_oracle_adapter.get_twap_duration()].span()
         }
-    }
-
-    // The failure event's payload: one duration's three quotes, in quote-token order
-    fn quotes_as_span(quotes: (Wad, Wad, Wad)) -> Span<Wad> {
-        let (first, second, third): (Wad, Wad, Wad) = quotes;
-
-        array![first, second, third].span()
     }
 }

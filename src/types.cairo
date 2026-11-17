@@ -657,6 +657,40 @@ impl ReferencePoolStateStorePacking of StorePacking<ReferencePoolState, u128> {
     }
 }
 
+// The Ekubo oracle adapter's cached median: the oracle token's median price across the quote tokens and the decimals
+// of the quote token it is priced in, as selected from the extension's prices at `timestamp`
+#[derive(Copy, Debug, Default, Drop, PartialEq)]
+pub struct MedianOracleTokenPrice {
+    pub timestamp: u64,
+    pub price: u256,
+    pub quote_decimals: u8,
+}
+
+// Two slots: the price's low limb, then a felt holding the price's high limb below its 128-bit boundary and the
+// timestamp and quote decimals above it. Slots never written read as timestamp 0
+impl MedianOracleTokenPriceStorePacking of StorePacking<MedianOracleTokenPrice, (u128, felt252)> {
+    fn pack(value: MedianOracleTokenPrice) -> (u128, felt252) {
+        let MedianOracleTokenPrice { timestamp, price, quote_decimals }: MedianOracleTokenPrice = value;
+        let timestamp_and_quote_decimals: u128 = timestamp.into() + quote_decimals.into() * TWO_POW_64_U128;
+
+        (price.low, price.high.into() + timestamp_and_quote_decimals.into() * TWO_POW_128)
+    }
+
+    fn unpack(value: (u128, felt252)) -> MedianOracleTokenPrice {
+        let (price_low, packed): (u128, felt252) = value;
+        let u256 { low: price_high, high: timestamp_and_quote_decimals }: u256 = packed.into();
+        let (quote_decimals, timestamp): (u128, u128) = DivRem::div_rem(
+            timestamp_and_quote_decimals, TWO_POW_64_U128.try_into().unwrap(),
+        );
+
+        MedianOracleTokenPrice {
+            timestamp: timestamp.try_into().unwrap(),
+            price: u256 { low: price_low, high: price_high },
+            quote_decimals: quote_decimals.try_into().unwrap(),
+        }
+    }
+}
+
 pub mod ekubo {
     use starknet::ContractAddress;
 

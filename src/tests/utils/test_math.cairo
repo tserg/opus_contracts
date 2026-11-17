@@ -1,4 +1,5 @@
 mod test_math {
+    use core::cmp::{max, min};
     use core::num::traits::{Bounded, Pow, Zero};
     use opus::tests::common::assert_equalish;
     use opus::utils::math::{
@@ -101,16 +102,18 @@ mod test_math {
         }
     }
 
+    // Every order of three values, ties included, against the closed form max(min(a, b), min(max(a, b), c))
     #[test]
     fn test_median_of_three() {
-        let ascending: (u128, u128, u128) = (1, 2, 3);
-        assert_eq!(median_of_three(ascending), 2, "wrong median #1");
-
-        let tied: (u128, u128, u128) = (2, 2, 3);
-        assert_eq!(median_of_three(tied), 2, "wrong median #1");
-
-        let all_equal: (u128, u128, u128) = (2, 2, 2);
-        assert_eq!(median_of_three(all_equal), 2, "wrong median #1");
+        let values: Span<u128> = array![1, 2, 3].span();
+        for a in values {
+            for b in values {
+                for c in values {
+                    let expected: u128 = max(min(*a, *b), min(max(*a, *b), *c));
+                    assert_eq!(median_of_three((*a, *b, *c)), expected, "wrong median");
+                }
+            }
+        }
     }
 
     // A 0.128 fraction, as Ekubo encodes a pool fee: 1% is 2^128 / 100

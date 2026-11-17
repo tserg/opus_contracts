@@ -180,9 +180,49 @@ mod test_ekubo {
                         ekubo,
                         ekubo_contract::Event::InvalidPriceUpdate(
                             ekubo_contract::InvalidPriceUpdate {
-                                yang: eth,
-                                spot_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
-                                long_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
+                                yang: eth, spot_median_quote: Zero::zero(), long_median_quote: Zero::zero(),
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    // The failure event reports each window's median quote: here the spot median is zero and the long one is not, so
+    // a window mix-up shows
+    #[test]
+    fn test_fetch_price_two_zero_quotes_fail() {
+        let token_class = common::declare_token();
+        let EkuboTestConfig {
+            ekubo, mock_ekubo, quote_tokens,
+        } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
+        let oracle = IOracleDispatcher { contract_address: ekubo };
+
+        let eth = common::eth_token_deploy(Option::Some(token_class));
+
+        // spot: DAI and USDC zero, USDT 1000 -> median 0; long: DAI 2001, USDC 2000, USDT 2002 -> median 2001
+        let spot_quotes: Span<Wad> = array![Zero::zero(), Zero::zero(), (1000 * WAD_ONE).into()].span();
+        let long_quotes: Span<Wad> = array![(2001 * WAD_ONE).into(), (2000 * WAD_ONE).into(), (2002 * WAD_ONE).into()]
+            .span();
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_quotes, SPOT_TWAP_DURATION);
+        ekubo_utils::set_wad_prices_for_period(
+            mock_ekubo, eth, quote_tokens, long_quotes, ekubo_utils::EKUBO_TWAP_DURATION,
+        );
+
+        let mut spy = spy_events();
+        let result: Result<Wad, felt252> = *oracle
+            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
+            .at(0);
+        assert(result.unwrap_err() == 'EKB: Invalid price update', 'wrong err');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        ekubo,
+                        ekubo_contract::Event::InvalidPriceUpdate(
+                            ekubo_contract::InvalidPriceUpdate {
+                                yang: eth, spot_median_quote: Zero::zero(), long_median_quote: (2001 * WAD_ONE).into(),
                             },
                         ),
                     ),
@@ -221,9 +261,7 @@ mod test_ekubo {
                         ekubo,
                         ekubo_contract::Event::InvalidPriceUpdate(
                             ekubo_contract::InvalidPriceUpdate {
-                                yang: wbtc,
-                                spot_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
-                                long_quotes: array![Zero::zero(), Zero::zero(), Zero::zero()].span(),
+                                yang: wbtc, spot_median_quote: Zero::zero(), long_median_quote: Zero::zero(),
                             },
                         ),
                     ),

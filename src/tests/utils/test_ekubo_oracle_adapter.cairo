@@ -2,6 +2,7 @@ mod test_ekubo_oracle_adapter {
     use core::num::traits::Zero;
     use opus::constants;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
+    use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::{
         IMockEkuboOracleExtensionDispatcher, IMockEkuboOracleExtensionDispatcherTrait,
     };
@@ -12,7 +13,7 @@ mod test_ekubo_oracle_adapter {
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::{
         EkuboOracleAdapterHelpers, MIN_TWAP_DURATION,
     };
-    use opus::utils::math::convert_ekubo_oracle_price_to_wad;
+    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
     use snforge_std::{ContractClass, EventSpyTrait, spy_events, start_cheat_block_timestamp_global};
     use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{WAD_DECIMALS, WAD_ONE, Wad};
@@ -244,6 +245,12 @@ mod test_ekubo_oracle_adapter {
         )
     }
 
+    // ETH's median quote when it is worth exactly one oracle token and the oracle token `multiple` times the real
+    // ETH/stable prices: its USDC quote, which lies between its DAI and USDT quotes
+    fn expected_median_quote(multiple: u256) -> Wad {
+        converted(multiple * ETH_USDC_X128, constants::USDC_DECIMALS)
+    }
+
     // Makes ETH worth exactly one oracle token, and the oracle token `multiple` times the real ETH/stable prices,
     // over the last `duration` seconds
     fn set_oracle_token_prices(
@@ -269,23 +276,23 @@ mod test_ekubo_oracle_adapter {
         set_oracle_token_prices(mock_ekubo, eth, quote_tokens, twap_multiple, LONG_TWAP_DURATION);
     }
 
-    // ETH's quotes over the spot window and over `twap_duration`, from a one-asset batch
-    fn fetch_quotes(
+    // ETH's median quotes over the spot window and over `twap_duration`, from a one-asset batch
+    fn fetch_median_quotes(
         ref state: mock_ekubo_oracle_adapter::ContractState, eth: ContractAddress, twap_duration: u64,
-    ) -> ((Wad, Wad, Wad), (Wad, Wad, Wad)) {
-        let quotes_per_asset: Span<Span<(Wad, Wad, Wad)>> = state
+    ) -> (Wad, Wad) {
+        let median_quotes_per_asset: Span<Span<Wad>> = state
             .ekubo_oracle_adapter
-            .get_quotes_for_durations(
+            .get_median_quotes_for_durations(
                 array![AssetInfo { address: eth, decimals: 18 }].span(),
                 array![SPOT_TWAP_DURATION, twap_duration].span(),
             );
-        let quotes_per_duration: Span<(Wad, Wad, Wad)> = *quotes_per_asset.at(0);
+        let median_quotes: Span<Wad> = *median_quotes_per_asset.at(0);
 
-        (*quotes_per_duration.at(0), *quotes_per_duration.at(1))
+        (*median_quotes.at(0), *median_quotes.at(1))
     }
 
     #[test]
-    fn test_get_quotes_for_durations() {
+    fn test_get_median_quotes_for_durations_reads_both_legs_per_duration() {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
 
@@ -299,7 +306,9 @@ mod test_ekubo_oracle_adapter {
             );
 
         assert_eq!(
-            fetch_quotes(ref state, eth, LONG_TWAP_DURATION), (expected_quotes(6), expected_quotes(1)), "wrong quotes",
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_median_quote(6), expected_median_quote(1)),
+            "wrong median quotes",
         );
         // `get_quotes` reads the stored TWAP duration alone
         let (first, second, third): (Wad, Wad, Wad) = expected_quotes(1);
@@ -311,32 +320,32 @@ mod test_ekubo_oracle_adapter {
     }
 
     // The extension returns the same prices throughout a timestamp, so the batches after a reading batch take the
-    // oracle token's prices cached by it
+    // median oracle token prices cached by it
     #[test]
-    fn test_get_quotes_for_durations_takes_cached_oracle_token_prices() {
+    fn test_get_median_quotes_for_durations_takes_cached_medians() {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
 
-        // distinct prices per duration, so a batch taking one duration's cached prices for another would show
+        // distinct prices per duration, so a batch taking one duration's cached median for another would show
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
         assert_eq!(
-            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
-            (expected_quotes(2), expected_quotes(1)),
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_median_quote(2), expected_median_quote(1)),
             "wrong reading batch",
         );
 
-        // a change the extension cannot make within a timestamp: every later batch takes the cached prices instead
+        // a change the extension cannot make within a timestamp: every later batch takes the cached medians instead
         // of reading it
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, 3);
         assert_eq!(
-            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
-            (expected_quotes(2), expected_quotes(1)),
-            "cached prices not taken",
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_median_quote(2), expected_median_quote(1)),
+            "cached medians not taken",
         );
         assert_eq!(
-            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
-            (expected_quotes(2), expected_quotes(1)),
-            "cached prices taken once",
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_median_quote(2), expected_median_quote(1)),
+            "cached medians taken once",
         );
     }
 
@@ -345,46 +354,144 @@ mod test_ekubo_oracle_adapter {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
-        fetch_quotes(ref state, eth, LONG_TWAP_DURATION);
+        fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION);
 
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, 3);
         state.ekubo_oracle_adapter.clear_oracle_token_prices(array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span());
         assert_eq!(
-            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
-            (expected_quotes(4), expected_quotes(3)),
-            "cleared prices taken",
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_median_quote(4), expected_median_quote(3)),
+            "cleared medians taken",
         );
     }
 
     #[test]
-    fn test_get_quotes_for_durations_ignores_oracle_token_prices_cached_at_earlier_timestamp() {
+    fn test_get_median_quotes_for_durations_ignores_medians_cached_at_earlier_timestamp() {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
-        fetch_quotes(ref state, eth, LONG_TWAP_DURATION);
+        fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION);
 
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, 3);
         start_cheat_block_timestamp_global(get_block_timestamp() + 1);
         assert_eq!(
-            fetch_quotes(ref state, eth, LONG_TWAP_DURATION),
-            (expected_quotes(4), expected_quotes(3)),
-            "earlier cached prices taken",
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (expected_median_quote(4), expected_median_quote(3)),
+            "earlier cached medians taken",
         );
     }
 
-    // Cached prices are matched per duration: a batch at another TWAP duration takes the spot window's cached
-    // prices and reads its own, so a TWAP duration change needs no invalidation
+    // Cached medians are matched per duration: a batch at another TWAP duration takes the spot window's cached median
+    // and selects its own, so a TWAP duration change needs no invalidation
     #[test]
-    fn test_get_quotes_for_durations_caches_oracle_token_prices_per_duration() {
+    fn test_get_median_quotes_for_durations_caches_medians_per_duration() {
         let mut state = state();
         let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
         set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 2, 1);
-        fetch_quotes(ref state, eth, LONG_TWAP_DURATION);
+        fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION);
 
         set_oracle_token_prices(mock_ekubo, eth, quote_tokens, 4, SPOT_TWAP_DURATION);
         set_oracle_token_prices(mock_ekubo, eth, quote_tokens, 5, OTHER_TWAP_DURATION);
         assert_eq!(
-            fetch_quotes(ref state, eth, OTHER_TWAP_DURATION), (expected_quotes(2), expected_quotes(5)), "wrong quotes",
+            fetch_median_quotes(ref state, eth, OTHER_TWAP_DURATION),
+            (expected_median_quote(2), expected_median_quote(5)),
+            "wrong median quotes",
         );
+    }
+
+    // The oracle token's prices in the quote tokens in each of the six orders, one order per duration. DAI has 18
+    // decimals and USDC and USDT 6, so the orders hold only once the prices are restated at equal decimals: compared
+    // raw, DAI's price ranks highest in every order. A later batch takes every median back from the cache
+    #[test]
+    fn test_get_median_quotes_for_durations() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+
+        // (duration, ETH's quotes in DAI, USDC and USDT, their median), in thousandths of a quote token: the quotes
+        // lie within one quote token of each other, so a ranking that kept only whole quote tokens would tie them
+        let orders: Span<(u64, (u128, u128, u128), u128)> = array![
+            (60, (1000000, 1000001, 1000002), 1000001),
+            (120, (2000000, 2000002, 2000001), 2000001),
+            (180, (3000001, 3000000, 3000002), 3000001),
+            (240, (4000001, 4000002, 4000000), 4000001),
+            (300, (5000002, 5000000, 5000001), 5000001),
+            (360, (6000002, 6000001, 6000000), 6000001),
+        ]
+            .span();
+
+        let mut durations: Array<u64> = Default::default();
+        let mut expected_medians: Array<Wad> = Default::default();
+        for order in orders {
+            let (duration, (dai, usdc, usdt), median): (u64, (u128, u128, u128), u128) = *order;
+            let quotes: Span<Wad> = array![
+                (dai * WAD_ONE / 1000).into(), (usdc * WAD_ONE / 1000).into(), (usdt * WAD_ONE / 1000).into(),
+            ]
+                .span();
+            ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, quotes, duration);
+
+            durations.append(duration);
+            expected_medians.append((median * WAD_ONE / 1000).into());
+        }
+
+        let assets: Span<AssetInfo> = array![AssetInfo { address: eth, decimals: 18 }].span();
+        let median_quotes_per_asset: Span<Span<Wad>> = state
+            .ekubo_oracle_adapter
+            .get_median_quotes_for_durations(assets, durations.span());
+        assert_eq!(*median_quotes_per_asset.at(0), expected_medians.span(), "wrong median quotes");
+
+        // A later batch at the same timestamp takes the cached medians whatever the extension now returns: DAI's,
+        // whose x128 price fills the high limb at 18 decimals, and USDC's and USDT's, which fill the low limb at 6
+        let changed: Wad = (9000 * WAD_ONE).into();
+        let changed_quotes: Span<Wad> = array![changed, changed, changed].span();
+        for duration in durations.span() {
+            ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, changed_quotes, *duration);
+        }
+        let median_quotes_per_asset: Span<Span<Wad>> = state
+            .ekubo_oracle_adapter
+            .get_median_quotes_for_durations(assets, durations.span());
+        assert_eq!(*median_quotes_per_asset.at(0), expected_medians.span(), "cached medians not taken");
+    }
+
+    // Property: composing only the median quote token's quote matches the median of all three composed quotes, as
+    // `get_quotes` returns them, to within 1 wei. At random, the oracle token is worth 0.001 to 10 quote tokens, each
+    // quote token prices it within 20% of that, as near-peg stablecoins and a depeg would, and ETH is worth 0.001 to
+    // 1,000,000 oracle tokens; the x128 prices are those of an 18-decimal oracle token, like EKUBO
+    #[test]
+    #[fuzzer(runs: 64, seed: 20261116)]
+    fn test_get_median_quotes_for_durations_matches_median_of_quotes(
+        base_price: u128, dai_spread: u128, usdc_spread: u128, usdt_spread: u128, eth_price: u128,
+    ) {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+
+        let base_price: u128 = WAD_ONE / 1000 + base_price % (10 * WAD_ONE);
+        let mut spreads: Span<u128> = array![dai_spread, usdc_spread, usdt_spread].span();
+        for quote_token in quote_tokens {
+            let spread_bps: u128 = 8000 + *spreads.pop_front().unwrap() % 4001;
+            let price: Wad = (base_price * spread_bps / 10000).into();
+            let quote_decimals: u8 = IERC20Dispatcher { contract_address: *quote_token }.decimals();
+            let x128_price: u256 = ekubo_utils::wad_to_x128(price, WAD_DECIMALS, quote_decimals);
+            mock_ekubo
+                .next_get_price_x128_over_last_for_period(oracle_token, *quote_token, LONG_TWAP_DURATION, x128_price);
+        }
+        let eth_price: Wad = (WAD_ONE / 1000 + eth_price % (1000000 * WAD_ONE)).into();
+        let x128_price: u256 = ekubo_utils::wad_to_x128(eth_price, WAD_DECIMALS, WAD_DECIMALS);
+        mock_ekubo.next_get_price_x128_over_last_for_period(eth, oracle_token, LONG_TWAP_DURATION, x128_price);
+
+        let assets: Span<AssetInfo> = array![AssetInfo { address: eth, decimals: WAD_DECIMALS }].span();
+        let median_quotes_per_asset: Span<Span<Wad>> = state
+            .ekubo_oracle_adapter
+            .get_median_quotes_for_durations(assets, array![LONG_TWAP_DURATION].span());
+        let median_quote: Wad = *(*median_quotes_per_asset.at(0)).at(0);
+        let quotes: Span<Wad> = state.ekubo_oracle_adapter.get_quotes(eth);
+        let median_of_quotes: Wad = median_of_three((*quotes.at(0), *quotes.at(1), *quotes.at(2)));
+
+        let difference: Wad = if median_quote > median_of_quotes {
+            median_quote - median_of_quotes
+        } else {
+            median_of_quotes - median_quote
+        };
+        assert(difference <= 1_u128.into(), 'median off by more than 1 wei');
     }
 }

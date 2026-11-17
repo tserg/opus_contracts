@@ -2,8 +2,8 @@ use core::num::traits::{Bounded, Zero};
 use opus::types::ekubo::PoolKey;
 use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings};
 use opus::types::{
-    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, PriceType, Provision, ReferencePool,
-    ReferencePoolState, Request, Trove, YangBalance, YangConfig, YangOracleClass,
+    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, MedianOracleTokenPrice, PriceType, Provision,
+    ReferencePool, ReferencePoolState, Request, Trove, YangBalance, YangConfig, YangOracleClass,
 };
 use starknet::ContractAddress;
 use starknet::storage_access::StorePacking;
@@ -398,4 +398,33 @@ fn test_guard_params_packing_rejects_wide_ray() {
         max_lookback_intervals: 1,
     };
     let _packed: (felt252, felt252) = StorePacking::pack(params);
+}
+
+// Slots never written read as the empty cache (timestamp 0), and the empty cache packs to zero slots, so clearing it
+// leaves no state diff; every field keeps the full width of its packed field
+#[test]
+fn test_median_oracle_token_price_packing() {
+    let empty: MedianOracleTokenPrice = Default::default();
+    let unpacked: MedianOracleTokenPrice = StorePacking::unpack((0_u128, 0));
+    assert_eq!(unpacked, empty, "zero slots are not the empty cache");
+    let packed: (u128, felt252) = StorePacking::pack(empty);
+    assert(packed == (0, 0), 'empty cache is not zero slots');
+
+    let widest: MedianOracleTokenPrice = MedianOracleTokenPrice {
+        timestamp: Bounded::<u64>::MAX, price: Bounded::<u256>::MAX, quote_decimals: Bounded::<u8>::MAX,
+    };
+    let unpacked: MedianOracleTokenPrice = StorePacking::unpack(StorePacking::pack(widest));
+    assert_eq!(widest, unpacked, "median price packing failed");
+}
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261116)]
+fn test_median_oracle_token_price_packing_round_trip(
+    timestamp: u64, price_low: u128, price_high: u128, quote_decimals: u8,
+) {
+    let median_oracle_token_price: MedianOracleTokenPrice = MedianOracleTokenPrice {
+        timestamp, price: u256 { low: price_low, high: price_high }, quote_decimals,
+    };
+    let unpacked: MedianOracleTokenPrice = StorePacking::unpack(StorePacking::pack(median_oracle_token_price));
+    assert_eq!(median_oracle_token_price, unpacked, "median price round trip failed");
 }
