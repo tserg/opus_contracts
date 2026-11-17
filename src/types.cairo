@@ -205,8 +205,8 @@ pub struct QuoteTokenInfo {
     pub decimals: u8,
 }
 
-// A price query for the oracle extension's reference view: `asset` in `counterpart` terms,
-// with both tokens' decimals supplied by the caller so the view makes no token calls
+// A pair for the Ekubo oracle to price with no pessimism applied: `asset` in `counterpart` terms, with both tokens'
+// decimals supplied by the caller so pricing it makes no token calls
 #[derive(Copy, Debug, Drop, PartialEq, Serde)]
 pub struct TokenPair {
     pub asset: ContractAddress,

@@ -26,14 +26,14 @@ pub mod independent_oracle {
     use access_control::access_control_component;
     use core::cmp::min;
     use core::num::traits::Zero;
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::{
         IPragmaSpotOracleDispatcher, IPragmaSpotOracleDispatcherTrait, IPragmaTwapOracleDispatcher,
         IPragmaTwapOracleDispatcherTrait,
     };
     use opus::external::roles::independent_oracle_roles;
-    use opus::interfaces::IClassOracle::IClassOracle;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
-    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
+    use opus::interfaces::IOracle::IOracle;
     use opus::types::pragma::{AggregationMode, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse};
     use opus::types::{AssetInfo, BoundDirective};
     use opus::utils::math::{deviation_exceeds, pragma_price_to_wad};
@@ -87,7 +87,7 @@ pub mod independent_oracle {
         // interface to the twap Pragma oracle contract
         twap_oracle: IPragmaTwapOracleDispatcher,
         // the standalone pessimistic Ekubo oracle
-        ekubo_oracle: IOracleDispatcher,
+        ekubo_oracle: IEkuboOracleDispatcher,
         // `freshness` is the maximum number of seconds between block timestamp and
         // the last update timestamp (as reported by Pragma) for which we consider a
         // price update valid
@@ -190,7 +190,7 @@ pub mod independent_oracle {
 
         self.spot_oracle.write(IPragmaSpotOracleDispatcher { contract_address: spot_oracle });
         self.twap_oracle.write(IPragmaTwapOracleDispatcher { contract_address: twap_oracle });
-        self.ekubo_oracle.write(IOracleDispatcher { contract_address: ekubo_oracle });
+        self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
         self.freshness.write(freshness);
         self.set_epsilon_internal(epsilon);
 
@@ -283,7 +283,7 @@ pub mod independent_oracle {
             assert(ekubo_oracle.is_non_zero(), 'IND: Zero ekubo oracle');
 
             let old: ContractAddress = self.ekubo_oracle.read().contract_address;
-            self.ekubo_oracle.write(IOracleDispatcher { contract_address: ekubo_oracle });
+            self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
 
             self.emit(EkuboOracleUpdated { old, new: ekubo_oracle });
         }
@@ -303,11 +303,11 @@ pub mod independent_oracle {
     }
 
     //
-    // External class oracle functions
+    // External oracle functions
     //
 
     #[abi(embed_v0)]
-    impl IClassOracleImpl of IClassOracle<ContractState> {
+    impl IOracleImpl of IOracle<ContractState> {
         fn get_name(self: @ContractState) -> felt252 {
             'Independent'
         }

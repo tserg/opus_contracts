@@ -4,11 +4,11 @@ mod test_seer {
     use opus::core::roles::seer_roles;
     use opus::core::seer::seer as seer_contract;
     use opus::core::shrine::shrine::TIME_INTERVAL as SHRINE_INTERVAL;
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
     use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20DispatcherTrait, IMintableDispatcher, IMintableDispatcherTrait};
-    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::interfaces::ISeer::ISeerDispatcherTrait;
     use opus::interfaces::ISentinel::ISentinelDispatcherTrait;
     use opus::interfaces::IShrine::IShrineDispatcherTrait;
@@ -165,7 +165,7 @@ mod test_seer {
             AssetInfo { address: oracle_token, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
         ]
             .span();
-        let price: Wad = (*IOracleDispatcher { contract_address: cfg.ekubo }.fetch_prices(batch).at(0)).unwrap();
+        let price: Wad = (*IEkuboOracleDispatcher { contract_address: cfg.ekubo }.fetch_prices(batch).at(0)).unwrap();
         assert_eq!(price, (2 * WAD_ONE).into(), "cached prices outlived the update");
     }
 
@@ -1038,7 +1038,7 @@ mod test_seer {
             AssetInfo { address: oracle_token2, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
         ]
             .span();
-        let price: Wad = (*IOracleDispatcher { contract_address: ekubo2 }.fetch_prices(batch).at(0)).unwrap();
+        let price: Wad = (*IEkuboOracleDispatcher { contract_address: ekubo2 }.fetch_prices(batch).at(0)).unwrap();
         assert_eq!(price, (2 * WAD_ONE).into(), "cached prices outlived the update");
     }
 

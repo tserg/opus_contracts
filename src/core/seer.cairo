@@ -7,10 +7,10 @@ pub mod seer {
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::ITask;
     use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
-    use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IERC4626::{IERC4626Dispatcher, IERC4626DispatcherTrait};
     use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
+    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::interfaces::ISeer::ISeer;
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
@@ -67,7 +67,7 @@ pub mod seer {
         // Exactly one adapter per class; both accessors reject `None`, and the constructor sets
         // both classes, so a read never sees an unset entry.
         // Any fallback occurs within the class adapter itself.
-        class_adapters: Map<YangOracleClass, IClassOracleDispatcher>,
+        class_adapters: Map<YangOracleClass, IOracleDispatcher>,
         // Block timestamp of the last `update_prices_internal` execution
         last_update_prices_call_timestamp: u64,
         // The minimal time difference in seconds of how often we
@@ -336,7 +336,7 @@ pub mod seer {
                 self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
             }
 
-            self.class_adapters.write(class, IClassOracleDispatcher { contract_address: adapter });
+            self.class_adapters.write(class, IOracleDispatcher { contract_address: adapter });
 
             self.emit(ClassAdapterSet { class, adapter });
         }
@@ -396,8 +396,8 @@ pub mod seer {
             }
 
             // One call per class adapter for all of its assets
-            let independent_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Independent);
-            let native_adapter: IClassOracleDispatcher = self.class_adapters.read(YangOracleClass::Native);
+            let independent_adapter: IOracleDispatcher = self.class_adapters.read(YangOracleClass::Independent);
+            let native_adapter: IOracleDispatcher = self.class_adapters.read(YangOracleClass::Native);
 
             let mut independent_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
                 independent_adapter, independent_assets.span(),
@@ -423,7 +423,7 @@ pub mod seer {
             for classed_yang in classed_yangs {
                 let (yang, config): (ContractAddress, YangConfig) = classed_yang;
                 let is_native: bool = config.class == YangOracleClass::Native;
-                let (adapter, result): (IClassOracleDispatcher, Result<(Wad, BoundDirective), felt252>) = if is_native {
+                let (adapter, result): (IOracleDispatcher, Result<(Wad, BoundDirective), felt252>) = if is_native {
                     (native_adapter, *native_results.pop_front().unwrap())
                 } else {
                     (independent_adapter, *independent_results.pop_front().unwrap())
@@ -474,7 +474,7 @@ pub mod seer {
 
     // A class adapter's results for `assets`, skipping the call when the class has none
     fn fetch_batch(
-        adapter: IClassOracleDispatcher, assets: Span<ContractAddress>,
+        adapter: IOracleDispatcher, assets: Span<ContractAddress>,
     ) -> Span<Result<(Wad, BoundDirective), felt252>> {
         if assets.is_empty() {
             array![].span()

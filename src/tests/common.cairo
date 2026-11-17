@@ -3,9 +3,9 @@ use core::num::traits::{Bounded, Pow, Zero};
 use opus::constants::{DAI_DECIMALS, LUSD_DECIMALS, USDC_DECIMALS, USDT_DECIMALS};
 use opus::core::shrine::shrine;
 use opus::interfaces::IAbbot::{IAbbotDispatcher, IAbbotDispatcherTrait};
-use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
 use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait, IMintableDispatcher, IMintableDispatcherTrait};
 use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
+use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
 use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
 use opus::mock::erc4626_mintable::{IMockERC4626Dispatcher, IMockERC4626DispatcherTrait};
 use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
@@ -168,7 +168,7 @@ pub fn erc20(token: ContractAddress) -> IERC20Dispatcher {
 }
 
 // A class adapter's result for a single asset, through the batched `fetch`
-pub fn fetch_one(adapter: IClassOracleDispatcher, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
+pub fn fetch_one(adapter: IOracleDispatcher, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
     *adapter.fetch(array![asset].span()).at(0)
 }
 

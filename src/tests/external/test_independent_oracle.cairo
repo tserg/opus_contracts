@@ -6,7 +6,7 @@ mod test_independent_oracle {
         IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait, independent_oracle as independent_contract,
     };
     use opus::external::roles::independent_oracle_roles;
-    use opus::interfaces::IClassOracle::{IClassOracleDispatcher, IClassOracleDispatcherTrait};
+    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::mock::mock_pragma::IMockPragmaDispatcherTrait;
     use opus::tests::common;
     use opus::tests::external::utils::independent_utils::IndependentTestConfig;
@@ -30,7 +30,7 @@ mod test_independent_oracle {
     fn test_independent_setup() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let independent_ac = IAccessControlDispatcher { contract_address: cfg.independent };
         assert(independent_ac.get_admin() == independent_utils::IND_ADMIN, 'wrong admin');
@@ -98,7 +98,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_agreement_exempt() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
         // 2% above Pragma, within the 3% epsilon
@@ -116,7 +116,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_dissent_candidate_is_pragma_min() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let spot_price: Wad = (2000 * WAD_ONE).into();
         let twap_price: Wad = (1900 * WAD_ONE).into();
@@ -156,7 +156,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_invalid_stale_pragma_freezes_up() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let spot_price: Wad = (2000 * WAD_ONE).into();
         let ekubo_price: Wad = (2500 * WAD_ONE).into();
@@ -197,7 +197,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_freshness_boundary() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let price: Wad = (2000 * WAD_ONE).into();
         let update_ts: u64 = get_block_timestamp();
@@ -217,7 +217,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_no_usable_price() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2000 * WAD_ONE).into(), get_block_timestamp());
 
@@ -247,7 +247,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_valid_pragma_dead_ekubo_legs() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp());
@@ -280,7 +280,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_sub_floor_sources_never_exempt() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let spot_price: Wad = (2000 * WAD_ONE).into();
         // nudged to within 0.5% of the invalid spot
@@ -297,7 +297,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_unknown_asset() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let unknown = common::wbtc_token_deploy(Option::None);
 
@@ -311,7 +311,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_batch_results_in_input_order() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
         let unknown: ContractAddress = common::deploy_token(
             'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -662,7 +662,7 @@ mod test_independent_oracle {
     #[test]
     fn test_fetch_future_timestamp_still_valid() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IClassOracleDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp() + 1000);

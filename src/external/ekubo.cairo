@@ -1,5 +1,18 @@
+use opus::types::{AssetInfo, TokenPair};
+use wadray::Wad;
+
 #[starknet::interface]
 pub trait IEkuboOracle<TContractState> {
+    // Prices each of `assets` in one call: the result at index i belongs to `assets[i]`, and each succeeds or fails on
+    // its own. The caller supplies each asset's decimals, so pricing makes no token calls
+    fn fetch_prices(ref self: TContractState, assets: Span<AssetInfo>) -> Span<Result<Wad, felt252>>;
+    // The pessimistic prices of `assets`, as `fetch_prices` returns them, and in the same call the extension's price
+    // of each pair's `asset` in its `counterpart`'s terms over `duration`, with no pessimism applied, in input order:
+    // the Native adapter's pricing and agreement legs. The counterpart may be any token, not just a configured quote
+    // token, and the caller supplies both tokens' decimals, so pricing a pair makes no token calls
+    fn fetch_prices_and_pair_prices(
+        ref self: TContractState, assets: Span<AssetInfo>, pairs: Span<TokenPair>, duration: u64,
+    ) -> (Span<Result<Wad, felt252>>, Span<Wad>);
     // Clears the oracle token's median prices cached by an update's class batches; the Seer calls it once its batches
     // are done
     fn clear_oracle_token_prices(ref self: TContractState);
@@ -12,8 +25,6 @@ pub mod ekubo {
     use core::num::traits::Zero;
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::external::roles::ekubo_roles;
-    use opus::interfaces::IEkuboReferencePool::IEkuboReferencePool;
-    use opus::interfaces::IOracle::IOracle;
     use opus::types::{AssetInfo, QuoteTokenInfo, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
     use opus::utils::math::convert_ekubo_oracle_price_to_wad;
@@ -138,19 +149,11 @@ pub mod ekubo {
     }
 
     //
-    // External oracle functions
+    // External Ekubo oracle functions
     //
 
     #[abi(embed_v0)]
-    impl IOracleImpl of IOracle<ContractState> {
-        fn get_name(self: @ContractState) -> felt252 {
-            'Ekubo'
-        }
-
-        fn get_oracles(self: @ContractState) -> Span<ContractAddress> {
-            array![self.ekubo_oracle_adapter.get_oracle_extension().contract_address].span()
-        }
-
+    impl IEkuboOracleImpl of IEkuboOracle<ContractState> {
         fn fetch_prices(ref self: ContractState, assets: Span<AssetInfo>) -> Span<Result<Wad, felt252>> {
             // The pessimistic quote: the median across quote tokens of the spot quotes and of
             // the long (stored `twap_duration`) quotes separately, then the lower of the two
@@ -180,37 +183,27 @@ pub mod ekubo {
             }
             prices.span()
         }
-    }
 
-    //
-    // External cache function
-    //
+        fn fetch_prices_and_pair_prices(
+            ref self: ContractState, assets: Span<AssetInfo>, pairs: Span<TokenPair>, duration: u64,
+        ) -> (Span<Result<Wad, felt252>>, Span<Wad>) {
+            let prices: Span<Result<Wad, felt252>> = self.fetch_prices(assets);
 
-    #[abi(embed_v0)]
-    impl IEkuboOracleImpl of IEkuboOracle<ContractState> {
+            let oracle_extension: IEkuboOracleExtensionDispatcher = self.ekubo_oracle_adapter.get_oracle_extension();
+            let mut pair_prices: Array<Wad> = Default::default();
+            for pair in pairs {
+                let TokenPair { asset, asset_decimals, counterpart, counterpart_decimals }: TokenPair = *pair;
+                let price_x128: u256 = oracle_extension.get_price_x128_over_last(asset, counterpart, duration);
+                pair_prices.append(convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals));
+            }
+
+            (prices, pair_prices.span())
+        }
+
         // Clearing only makes the next batch read the extension again, so any caller may clear
         fn clear_oracle_token_prices(ref self: ContractState) {
             let durations: Span<u64> = self.quote_durations();
             self.ekubo_oracle_adapter.clear_oracle_token_prices(durations);
-        }
-    }
-
-    //
-    // External reference view
-    //
-
-    #[abi(embed_v0)]
-    impl IEkuboReferencePoolImpl of IEkuboReferencePool<ContractState> {
-        fn get_pair_prices(self: @ContractState, pairs: Span<TokenPair>, duration: u64) -> Span<Wad> {
-            let oracle_extension: IEkuboOracleExtensionDispatcher = self.ekubo_oracle_adapter.get_oracle_extension();
-
-            let mut prices: Array<Wad> = Default::default();
-            for pair in pairs {
-                let TokenPair { asset, asset_decimals, counterpart, counterpart_decimals }: TokenPair = *pair;
-                let price_x128: u256 = oracle_extension.get_price_x128_over_last(asset, counterpart, duration);
-                prices.append(convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals));
-            }
-            prices.span()
         }
     }
 

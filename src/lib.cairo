@@ -37,11 +37,9 @@ mod interfaces {
     pub mod IAbsorber;
     pub mod IAllocator;
     pub mod ICaretaker;
-    pub mod IClassOracle;
     pub mod IController;
     pub mod IERC20;
     pub mod IERC4626;
-    pub mod IEkuboReferencePool;
     pub mod IEqualizer;
     pub mod IFlashBorrower;
     pub mod IFlashMint;

@@ -26,12 +26,11 @@ pub mod native_oracle {
     use core::integer::u512;
     use core::num::traits::{WideMul, Zero};
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::{IEkuboCoreDispatcher, IEkuboCoreDispatcherTrait};
     use opus::external::roles::native_oracle_roles;
-    use opus::interfaces::IClassOracle::IClassOracle;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
-    use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
-    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
+    use opus::interfaces::IOracle::IOracle;
     use opus::types::ekubo::{PoolKey, PoolPrice};
     use opus::types::{AssetInfo, BoundDirective, ReferencePool, ReferencePoolState, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
@@ -85,7 +84,7 @@ pub mod native_oracle {
         #[substorage(v0)]
         access_control: access_control_component::Storage,
         // Ekubo oracle adapter
-        ekubo_oracle: IOracleDispatcher,
+        ekubo_oracle: IEkuboOracleDispatcher,
         // Ekubo Core, for reference-pool liquidity and spot price reads
         core: IEkuboCoreDispatcher,
         // The oracle token used by Ekubo, and which does not need a reference pool
@@ -174,7 +173,7 @@ pub mod native_oracle {
         assert(oracle_token_decimals <= WAD_DECIMALS, 'NAT: Too many decimals');
 
         self.core.write(IEkuboCoreDispatcher { contract_address: core });
-        self.ekubo_oracle.write(IOracleDispatcher { contract_address: ekubo_oracle });
+        self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
         self.oracle_token.write(oracle_token);
         self.oracle_token_decimals.write(oracle_token_decimals);
     }
@@ -273,11 +272,11 @@ pub mod native_oracle {
     }
 
     //
-    // External class oracle functions
+    // External oracle functions
     //
 
     #[abi(embed_v0)]
-    impl IClassOracleImpl of IClassOracle<ContractState> {
+    impl IOracleImpl of IOracle<ContractState> {
         fn get_name(self: @ContractState) -> felt252 {
             'Native'
         }
@@ -290,7 +289,7 @@ pub mod native_oracle {
             // their own liquidity
             self.access_control.assert_has_role(native_oracle_roles::FETCH);
 
-            let ekubo_oracle: IOracleDispatcher = self.ekubo_oracle.read();
+            let ekubo_oracle: IEkuboOracleDispatcher = self.ekubo_oracle.read();
             let oracle_token: ContractAddress = self.oracle_token.read();
 
             // First pass: each asset's configuration, read before pricing so that its cached decimals
@@ -319,18 +318,12 @@ pub mod native_oracle {
                 configurations.append(configuration);
             }
 
-            // Pricing, then the agreement legs' extension prices, each in one call. An asset whose
-            // pricing fails still has its extension price read, which keeps the two spans aligned
-            let mut prices: Span<Result<Wad, felt252>> = if priced_assets.is_empty() {
-                array![].span()
+            // Pricing and the agreement legs' extension prices, in one call. An asset whose pricing fails still has
+            // its extension price read, which keeps the two spans aligned
+            let (mut prices, mut pair_prices): (Span<Result<Wad, felt252>>, Span<Wad>) = if priced_assets.is_empty() {
+                (array![].span(), array![].span())
             } else {
-                ekubo_oracle.fetch_prices(priced_assets.span())
-            };
-            let mut extension_prices: Span<Wad> = if pairs.is_empty() {
-                array![].span()
-            } else {
-                IEkuboReferencePoolDispatcher { contract_address: ekubo_oracle.contract_address }
-                    .get_pair_prices(pairs.span(), SPOT_TWAP_DURATION)
+                ekubo_oracle.fetch_prices_and_pair_prices(priced_assets.span(), pairs.span(), SPOT_TWAP_DURATION)
             };
 
             // Second pass, in input order: a pricing error propagates the pessimistic oracle's error
@@ -349,7 +342,7 @@ pub mod native_oracle {
                         Result::Err(error) => Result::Err(error),
                     },
                     AssetConfiguration::ReferencePool(reference_pool) => {
-                        let extension_price: Wad = *extension_prices.pop_front().unwrap();
+                        let extension_price: Wad = *pair_prices.pop_front().unwrap();
                         match *prices.pop_front().unwrap() {
                             Result::Ok(price) => {
                                 let pending: ReferencePoolCheck = ReferencePoolCheck { asset, price, reference_pool };

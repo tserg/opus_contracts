@@ -4,8 +4,6 @@ mod test_ekubo {
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait, ekubo as ekubo_contract};
     use opus::external::roles::ekubo_roles;
-    use opus::interfaces::IEkuboReferencePool::{IEkuboReferencePoolDispatcher, IEkuboReferencePoolDispatcherTrait};
-    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
@@ -25,7 +23,6 @@ mod test_ekubo {
     #[test]
     fn test_ekubo_setup() {
         let EkuboTestConfig { ekubo, mock_ekubo, .. } = ekubo_utils::ekubo_deploy(Option::None, Option::None);
-        let oracle = IOracleDispatcher { contract_address: ekubo };
 
         let ekubo_ac = IAccessControlDispatcher { contract_address: ekubo };
         let admin: ContractAddress = common::EKUBO_ADMIN;
@@ -33,11 +30,8 @@ mod test_ekubo {
         assert(ekubo_ac.get_admin() == admin, 'wrong admin');
         assert(ekubo_ac.get_roles(admin) == ekubo_roles::ADMIN, 'wrong admin role');
 
-        assert(oracle.get_name() == 'Ekubo', 'wrong name');
-        let oracles: Span<ContractAddress> = array![mock_ekubo.contract_address].span();
-        assert(oracle.get_oracles() == oracles, 'wrong oracle addresses');
-
         let adapter = IEkuboOracleAdapterDispatcher { contract_address: ekubo };
+        assert(adapter.get_oracle_extension() == mock_ekubo.contract_address, 'wrong oracle extension');
         assert(adapter.get_twap_duration() == ekubo_utils::EKUBO_TWAP_DURATION, 'wrong twap duration');
     }
 
@@ -83,7 +77,7 @@ mod test_ekubo {
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
         } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
@@ -111,7 +105,7 @@ mod test_ekubo {
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
         } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
@@ -136,7 +130,7 @@ mod test_ekubo {
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
         } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
@@ -161,7 +155,7 @@ mod test_ekubo {
     fn test_fetch_price_all_zero_legs_fail() {
         let token_class = common::declare_token();
         let EkuboTestConfig { ekubo, .. } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
@@ -196,7 +190,7 @@ mod test_ekubo {
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
         } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
@@ -238,7 +232,7 @@ mod test_ekubo {
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
         } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
         let wbtc = common::wbtc_token_deploy(Option::Some(token_class));
@@ -270,12 +264,12 @@ mod test_ekubo {
     }
 
     #[test]
-    fn test_pair_price_view() {
+    fn test_fetch_prices_and_pair_prices() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
         } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let pair_price_view = IEkuboReferencePoolDispatcher { contract_address: ekubo };
+        let ekubo_oracle = IEkuboOracleDispatcher { contract_address: ekubo };
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
@@ -295,9 +289,12 @@ mod test_ekubo {
             TokenPair { asset: eth, asset_decimals: 18, counterpart: *quote_tokens.at(0), counterpart_decimals: 18 },
         ]
             .span();
-        let prices: Span<Wad> = pair_price_view.get_pair_prices(pairs, SPOT_TWAP_DURATION);
+        let (_, pair_prices): (Span<Result<Wad, felt252>>, Span<Wad>) = ekubo_oracle
+            .fetch_prices_and_pair_prices(array![].span(), pairs, SPOT_TWAP_DURATION);
         assert_eq!(
-            prices, array![(1001 * WAD_ONE).into(), Zero::zero(), (1000 * WAD_ONE).into()].span(), "wrong pair prices",
+            pair_prices,
+            array![(1001 * WAD_ONE).into(), Zero::zero(), (1000 * WAD_ONE).into()].span(),
+            "wrong pair prices",
         );
     }
 
@@ -311,7 +308,7 @@ mod test_ekubo {
     #[test]
     fn test_clear_oracle_token_prices() {
         let EkuboTestConfig { ekubo, mock_ekubo, quote_tokens } = ekubo_utils::ekubo_deploy(Option::None, Option::None);
-        let oracle = IOracleDispatcher { contract_address: ekubo };
+        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
         let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
         let batch: Span<AssetInfo> = array![
             AssetInfo { address: oracle_token, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
