@@ -81,7 +81,7 @@ pub mod mock_price_guard {
             directive: BoundDirective,
             class: YangOracleClass,
         ) -> Wad {
-            self.price_guard.bound(yang, candidate, directive, class, get_block_timestamp(), self.shrine.read())
+            self.price_guard.bound(self.shrine.read(), yang, candidate, directive, class, get_block_timestamp())
         }
     }
 }

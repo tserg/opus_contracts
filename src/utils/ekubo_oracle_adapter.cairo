@@ -155,7 +155,7 @@ pub mod ekubo_oracle_adapter_component {
             let mut median_oracle_token_prices: Array<(u256, u8)> = Default::default();
             for duration in durations {
                 let median_oracle_token_price: (u256, u8) = self
-                    .get_median_oracle_token_price(now, *duration, oracle_extension, oracle_token);
+                    .get_median_oracle_token_price(oracle_extension, now, *duration, oracle_token);
                 median_oracle_token_prices.append(median_oracle_token_price);
             }
             let median_oracle_token_prices: Span<(u256, u8)> = median_oracle_token_prices.span();
@@ -239,9 +239,9 @@ pub mod ekubo_oracle_adapter_component {
         // block that cached the median
         fn get_median_oracle_token_price(
             ref self: ComponentState<TContractState>,
+            oracle_extension: IEkuboOracleExtensionDispatcher,
             now: u64,
             duration: u64,
-            oracle_extension: IEkuboOracleExtensionDispatcher,
             oracle_token: ContractAddress,
         ) -> (u256, u8) {
             let cached: MedianOracleTokenPrice = self.median_oracle_token_price.read(duration);

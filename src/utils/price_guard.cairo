@@ -194,12 +194,12 @@ pub mod price_guard_component {
         // block timestamp `now` and the price history of `shrine`. Returns the price to store.
         fn bound(
             ref self: ComponentState<TContractState>,
+            shrine: IShrineDispatcher,
             yang: ContractAddress,
             candidate: Wad,
             directive: BoundDirective,
             class: YangOracleClass,
             now: u64,
-            shrine: IShrineDispatcher,
         ) -> Wad {
             let (last_price, cumulative_last, interval_last): (Wad, Wad, u64) = shrine.get_current_yang_price(yang);
             let interval_now: u64 = now / TIME_INTERVAL;

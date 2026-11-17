@@ -353,7 +353,7 @@ pub mod native_oracle {
                         match *prices.pop_front().unwrap() {
                             Result::Ok(price) => {
                                 let pending: ReferencePoolCheck = ReferencePoolCheck { asset, price, reference_pool };
-                                self.reference_pool_check(pending, extension_price, ekubo_core, now_ts)
+                                self.reference_pool_check(ekubo_core, pending, extension_price, now_ts)
                             },
                             Result::Err(error) => Result::Err(error),
                         }
@@ -376,9 +376,9 @@ pub mod native_oracle {
         // degraded-mode edges and the state write
         fn reference_pool_check(
             ref self: ContractState,
+            ekubo_core: IEkuboCoreDispatcher,
             pending: ReferencePoolCheck,
             extension_price: Wad,
-            ekubo_core: IEkuboCoreDispatcher,
             now_ts: u64,
         ) -> Result<(Wad, BoundDirective), felt252> {
             let ReferencePoolCheck { asset, price, reference_pool }: ReferencePoolCheck = pending;

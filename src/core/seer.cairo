@@ -448,7 +448,7 @@ pub mod seer {
 
                                     candidate
                                 } else {
-                                    self.price_guard.bound(yang, candidate, directive, config.class, now, shrine)
+                                    self.price_guard.bound(shrine, yang, candidate, directive, config.class, now)
                                 };
                                 shrine.advance(yang, price);
 
