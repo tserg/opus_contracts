@@ -5,9 +5,9 @@ mod test_seer {
     use opus::core::seer::seer as seer_contract;
     use opus::core::shrine::shrine::TIME_INTERVAL as SHRINE_INTERVAL;
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
-    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
+    use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
-    use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
+    use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20DispatcherTrait, IMintableDispatcher, IMintableDispatcherTrait};
     use opus::interfaces::ISeer::ISeerDispatcherTrait;
     use opus::interfaces::ISentinel::ISentinelDispatcherTrait;
@@ -23,7 +23,7 @@ mod test_seer {
     use opus::types::ekubo::PoolKey;
     use opus::types::pragma::PragmaPricesResponse;
     use opus::types::{
-        AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangOracleClass, YangSuspensionStatus,
+        AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangAdapterClass, YangSuspensionStatus,
     };
     use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
@@ -73,7 +73,7 @@ mod test_seer {
 
     fn price_update_event(
         cfg: SeerTestConfig,
-        oracle: ContractAddress,
+        adapter: ContractAddress,
         yang: ContractAddress,
         price: Wad,
         candidate: Wad,
@@ -81,7 +81,9 @@ mod test_seer {
     ) -> (ContractAddress, seer_contract::Event) {
         (
             cfg.seer.contract_address,
-            seer_contract::Event::PriceUpdate(seer_contract::PriceUpdate { oracle, yang, price, candidate, directive }),
+            seer_contract::Event::PriceUpdate(
+                seer_contract::PriceUpdate { adapter, yang, price, candidate, directive },
+            ),
         )
     }
 
@@ -102,20 +104,20 @@ mod test_seer {
         assert(seer_ac.get_roles(common::SEER_ADMIN) == seer_roles::ADMIN, 'wrong role for admin');
 
         assert(
-            cfg.seer.get_class_adapter(YangOracleClass::Independent) == cfg.independent, 'wrong independent adapter',
+            cfg.seer.get_class_adapter(YangAdapterClass::Independent) == cfg.independent, 'wrong independent adapter',
         );
-        assert(cfg.seer.get_class_adapter(YangOracleClass::Native) == cfg.native, 'wrong native adapter');
-        assert(cfg.seer.get_yang_oracle_class(cfg.eth) == YangOracleClass::Independent, 'wrong eth class');
-        assert(cfg.seer.get_yang_oracle_class(cfg.lords) == YangOracleClass::Native, 'wrong lords class');
+        assert(cfg.seer.get_class_adapter(YangAdapterClass::Native) == cfg.native, 'wrong native adapter');
+        assert(cfg.seer.get_yang_adapter_class(cfg.eth) == YangAdapterClass::Independent, 'wrong eth class');
+        assert(cfg.seer.get_yang_adapter_class(cfg.lords) == YangAdapterClass::Native, 'wrong lords class');
 
         let expected_cap: wadray::Ray = (25 * RAY_PERCENT).into();
         assert(
-            cfg.guard.get_guard_params(YangOracleClass::Independent).up_speed_limit == expected_cap,
+            cfg.guard.get_guard_params(YangAdapterClass::Independent).up_speed_limit == expected_cap,
             'wrong independent guard',
         );
         let expected_cap: wadray::Ray = (50 * RAY_PERCENT).into();
         assert(
-            cfg.guard.get_guard_params(YangOracleClass::Native).up_speed_limit == expected_cap, 'wrong native guard',
+            cfg.guard.get_guard_params(YangAdapterClass::Native).up_speed_limit == expected_cap, 'wrong native guard',
         );
         assert(cfg.seer.get_update_frequency() == seer_utils::UPDATE_FREQUENCY, 'wrong frequency');
     }
@@ -124,7 +126,7 @@ mod test_seer {
     #[should_panic(expected: 'SEER: Invalid class')]
     fn test_get_class_adapter_invalid_class() {
         let cfg = seer_utils::deploy_full();
-        cfg.seer.get_class_adapter(YangOracleClass::None);
+        cfg.seer.get_class_adapter(YangAdapterClass::None);
     }
 
     #[test]
@@ -134,10 +136,10 @@ mod test_seer {
 
         // any non-zero address is accepted as the Independent adapter
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::Independent, common::NON_ZERO_ADDR);
+        cfg.seer.set_class_adapter(YangAdapterClass::Independent, common::NON_ZERO_ADDR);
 
-        assert(cfg.seer.get_class_adapter(YangOracleClass::Independent) == common::NON_ZERO_ADDR, 'adapter not set');
-        assert(cfg.seer.get_class_adapter(YangOracleClass::Native) == cfg.native, 'wrong slot written');
+        assert(cfg.seer.get_class_adapter(YangAdapterClass::Independent) == common::NON_ZERO_ADDR, 'adapter not set');
+        assert(cfg.seer.get_class_adapter(YangAdapterClass::Native) == cfg.native, 'wrong slot written');
         spy
             .assert_emitted(
                 @array![
@@ -145,7 +147,7 @@ mod test_seer {
                         cfg.seer.contract_address,
                         seer_contract::Event::ClassAdapterSet(
                             seer_contract::ClassAdapterSet {
-                                class: YangOracleClass::Independent, adapter: common::NON_ZERO_ADDR,
+                                class: YangAdapterClass::Independent, adapter: common::NON_ZERO_ADDR,
                             },
                         ),
                     ),
@@ -170,21 +172,21 @@ mod test_seer {
     }
 
     #[test]
-    fn test_set_yang_oracle_class() {
+    fn test_set_yang_adapter_class() {
         let cfg = seer_utils::deploy_full();
         let mut spy = spy_events();
 
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_yang_oracle_class(cfg.eth, YangOracleClass::Native);
+        cfg.seer.set_yang_adapter_class(cfg.eth, YangAdapterClass::Native);
 
-        assert(cfg.seer.get_yang_oracle_class(cfg.eth) == YangOracleClass::Native, 'class not set');
+        assert(cfg.seer.get_yang_adapter_class(cfg.eth) == YangAdapterClass::Native, 'class not set');
         spy
             .assert_emitted(
                 @array![
                     (
                         cfg.seer.contract_address,
-                        seer_contract::Event::YangOracleClassSet(
-                            seer_contract::YangOracleClassSet { yang: cfg.eth, class: YangOracleClass::Native },
+                        seer_contract::Event::YangAdapterClassSet(
+                            seer_contract::YangAdapterClassSet { yang: cfg.eth, class: YangAdapterClass::Native },
                         ),
                     ),
                 ],
@@ -195,14 +197,14 @@ mod test_seer {
     // cannot be classed
     #[test]
     #[should_panic(expected: 'SEER: Yang not in Sentinel')]
-    fn test_set_yang_oracle_class_not_in_sentinel_fail() {
+    fn test_set_yang_adapter_class_not_in_sentinel_fail() {
         let cfg = seer_utils::deploy_full();
         let token: ContractAddress = common::deploy_token(
             'Token', 'TKN', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
 
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_yang_oracle_class(token, YangOracleClass::Independent);
+        cfg.seer.set_yang_adapter_class(token, YangAdapterClass::Independent);
     }
 
     #[test]
@@ -216,11 +218,11 @@ mod test_seer {
             ..seer_utils::std_native_guard(),
         };
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.guard.set_guard_params(YangOracleClass::Native, params);
+        cfg.guard.set_guard_params(YangAdapterClass::Native, params);
 
-        assert(cfg.guard.get_guard_params(YangOracleClass::Native) == params, 'native params not set');
+        assert(cfg.guard.get_guard_params(YangAdapterClass::Native) == params, 'native params not set');
         assert(
-            cfg.guard.get_guard_params(YangOracleClass::Independent) == seer_utils::std_independent_guard(),
+            cfg.guard.get_guard_params(YangAdapterClass::Independent) == seer_utils::std_independent_guard(),
             'wrong class written',
         );
         spy
@@ -230,7 +232,7 @@ mod test_seer {
                         cfg.seer.contract_address,
                         seer_contract::Event::PriceGuardEvent(
                             price_guard_component::Event::GuardParamsUpdated(
-                                price_guard_component::GuardParamsUpdated { class: YangOracleClass::Native, params },
+                                price_guard_component::GuardParamsUpdated { class: YangAdapterClass::Native, params },
                             ),
                         ),
                     ),
@@ -530,7 +532,7 @@ mod test_seer {
         let eth_vault: ContractAddress = *vaults.at(0);
 
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(2));
-        cfg.seer.set_yang_oracle_class(eth_vault, YangOracleClass::Independent);
+        cfg.seer.set_yang_adapter_class(eth_vault, YangAdapterClass::Independent);
         cfg.seer.set_yang_price_type(eth_vault, PriceType::Vault);
 
         let eth_price: Wad = seer_utils::ETH_INIT_PRICE.into();
@@ -638,7 +640,7 @@ mod test_seer {
         let cfg = setup_synced();
 
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_yang_oracle_class(cfg.wbtc, YangOracleClass::None);
+        cfg.seer.set_yang_adapter_class(cfg.wbtc, YangAdapterClass::None);
 
         common::advance_intervals(1);
         let eth_price: Wad = seer_utils::ETH_INIT_PRICE.into();
@@ -797,15 +799,15 @@ mod test_seer {
     fn test_set_class_adapter_unauthorized() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::Independent, cfg.independent);
+        cfg.seer.set_class_adapter(YangAdapterClass::Independent, cfg.independent);
     }
 
     #[test]
     #[should_panic(expected: 'Caller missing role')]
-    fn test_set_yang_oracle_class_unauthorized() {
+    fn test_set_yang_adapter_class_unauthorized() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        cfg.seer.set_yang_oracle_class(cfg.eth, YangOracleClass::None);
+        cfg.seer.set_yang_adapter_class(cfg.eth, YangAdapterClass::None);
     }
 
     #[test]
@@ -821,7 +823,7 @@ mod test_seer {
     fn test_set_guard_params_unauthorized() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        cfg.guard.set_guard_params(YangOracleClass::Native, seer_utils::std_native_guard());
+        cfg.guard.set_guard_params(YangAdapterClass::Native, seer_utils::std_native_guard());
     }
 
     #[test]
@@ -829,7 +831,7 @@ mod test_seer {
     fn test_set_class_adapter_invalid_class() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::None, common::NON_ZERO_ADDR);
+        cfg.seer.set_class_adapter(YangAdapterClass::None, common::NON_ZERO_ADDR);
     }
 
     #[test]
@@ -837,7 +839,7 @@ mod test_seer {
     fn test_set_class_adapter_zero_fail() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::Independent, Zero::zero());
+        cfg.seer.set_class_adapter(YangAdapterClass::Independent, Zero::zero());
     }
 
     // The Shrine has no `get_ekubo_oracle`, so it cannot be the Native adapter
@@ -846,7 +848,7 @@ mod test_seer {
     fn test_set_class_adapter_native_without_ekubo_oracle_fail() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::Native, cfg.shrine.contract_address);
+        cfg.seer.set_class_adapter(YangAdapterClass::Native, cfg.shrine.contract_address);
     }
 
     //
@@ -889,7 +891,7 @@ mod test_seer {
         );
         // the redeployed Seer must drive the native adapter's gated fetch like the original
         common::grant_role_for_address(
-            cfg.native, opus::external::roles::native_oracle_roles::FETCH, seer2.contract_address,
+            cfg.native, opus::external::roles::native_adapter_roles::FETCH, seer2.contract_address,
         );
 
         // pin counters are fresh on the new deployment, but the bound still anchors to the
@@ -902,9 +904,9 @@ mod test_seer {
         // re-apply the per-yang configuration a real redeploy performs (§11): classes and
         // price types live in the Seer's own storage and do not carry over
         cheat_caller_address(seer2.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(3));
-        seer2.set_yang_oracle_class(cfg.eth, YangOracleClass::Independent);
-        seer2.set_yang_oracle_class(cfg.wbtc, YangOracleClass::Independent);
-        seer2.set_yang_oracle_class(cfg.lords, YangOracleClass::Native);
+        seer2.set_yang_adapter_class(cfg.eth, YangAdapterClass::Independent);
+        seer2.set_yang_adapter_class(cfg.wbtc, YangAdapterClass::Independent);
+        seer2.set_yang_adapter_class(cfg.lords, YangAdapterClass::Native);
 
         pragma_utils::mock_valid_price_update(cfg2.mock_pragma, cfg.eth, doubled, get_block_timestamp());
         seer_utils::set_ekubo_prices(cfg2, cfg.eth, doubled - wadray::rmul_rw((50 * RAY_PERCENT).into(), doubled));
@@ -943,7 +945,7 @@ mod test_seer {
         );
         assert(quote_tokens2.len() == 3, 'quote tokens');
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::Independent, independent2);
+        cfg.seer.set_class_adapter(YangAdapterClass::Independent, independent2);
 
         // drive the new stack into the same disagreeing + above-cap state
         pragma_utils::mock_valid_price_update(mock_pragma2, cfg.eth, doubled, get_block_timestamp());
@@ -977,11 +979,11 @@ mod test_seer {
         let (independent2, _, mock_ext2, quote_tokens2) = seer_utils::deploy_independent_stack(
             array![].span(), array![].span(), Option::None, Option::None, Option::None, Option::None, Option::None,
         );
-        let ekubo2: ContractAddress = IIndependentOracleDispatcher { contract_address: independent2 }
+        let ekubo2: ContractAddress = IIndependentAdapterDispatcher { contract_address: independent2 }
             .get_ekubo_oracle();
         let (native2, mock_core2) = seer_utils::deploy_native_stack(ekubo2);
         common::grant_role_for_address(
-            native2, opus::external::roles::native_oracle_roles::FETCH, cfg.seer.contract_address,
+            native2, opus::external::roles::native_adapter_roles::FETCH, cfg.seer.contract_address,
         );
 
         let market: Wad = seer_utils::LORDS_INIT_PRICE.into();
@@ -1005,11 +1007,11 @@ mod test_seer {
         mock_core2.set_pool_liquidity(ref_pool2, seer_utils::REF_POOL_LIQUIDITY);
         mock_core2.set_pool_price(ref_pool2, seer_utils::sqrt_ratio_from_x128(ratio_x128));
         cheat_caller_address(native2, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        INativeOracleDispatcher { contract_address: native2 }
+        INativeAdapterDispatcher { contract_address: native2 }
             .set_reference_pool(cfg.lords, ref_pool2, seer_utils::REF_POOL_LIQUIDITY);
 
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_class_adapter(YangOracleClass::Native, native2);
+        cfg.seer.set_class_adapter(YangAdapterClass::Native, native2);
 
         let mut spy = spy_events();
         common::advance_intervals(1);
@@ -1055,7 +1057,7 @@ mod test_seer {
         let eth_vault: ContractAddress = *vaults.at(0);
 
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(2));
-        cfg.seer.set_yang_oracle_class(eth_vault, YangOracleClass::Independent);
+        cfg.seer.set_yang_adapter_class(eth_vault, YangAdapterClass::Independent);
         cfg.seer.set_yang_price_type(eth_vault, PriceType::Vault);
 
         let market: Wad = seer_utils::ETH_INIT_PRICE.into();
@@ -1162,7 +1164,7 @@ mod test_seer {
         let eth_vault: ContractAddress = *vaults.at(0);
 
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(2));
-        cfg.seer.set_yang_oracle_class(eth_vault, YangOracleClass::Independent);
+        cfg.seer.set_yang_adapter_class(eth_vault, YangAdapterClass::Independent);
         cfg.seer.set_yang_price_type(eth_vault, PriceType::Vault);
 
         let market: Wad = seer_utils::ETH_INIT_PRICE.into();

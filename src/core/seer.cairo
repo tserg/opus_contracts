@@ -6,7 +6,7 @@ pub mod seer {
     use opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD;
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::ITask;
-    use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
+    use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IERC4626::{IERC4626Dispatcher, IERC4626DispatcherTrait};
     use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
@@ -15,7 +15,7 @@ pub mod seer {
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{
-        BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangConfig, YangOracleClass, YangSuspensionStatus,
+        BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangAdapterClass, YangConfig, YangSuspensionStatus,
     };
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{
@@ -67,7 +67,7 @@ pub mod seer {
         // Exactly one adapter per class; both accessors reject `None`, and the constructor sets
         // both classes, so a read never sees an unset entry.
         // Any fallback occurs within the class adapter itself.
-        class_adapters: Map<YangOracleClass, IOracleDispatcher>,
+        class_adapters: Map<YangAdapterClass, IOracleDispatcher>,
         // Block timestamp of the last `update_prices_internal` execution
         last_update_prices_call_timestamp: u64,
         // The minimal time difference in seconds of how often we
@@ -92,21 +92,21 @@ pub mod seer {
         PriceUpdateMissed: PriceUpdateMissed,
         UpdateFrequencyUpdated: UpdateFrequencyUpdated,
         UpdatePricesDone: UpdatePricesDone,
+        YangAdapterClassSet: YangAdapterClassSet,
         YangNotConfigured: YangNotConfigured,
-        YangOracleClassSet: YangOracleClassSet,
         YangPriceTypeUpdated: YangPriceTypeUpdated,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct ClassAdapterSet {
         #[key]
-        pub class: YangOracleClass,
+        pub class: YangAdapterClass,
         pub adapter: ContractAddress,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct PriceUpdate {
-        pub oracle: ContractAddress,
+        pub adapter: ContractAddress,
         #[key]
         pub yang: ContractAddress,
         pub price: Wad,
@@ -130,16 +130,16 @@ pub mod seer {
     pub struct UpdatePricesDone {}
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct YangNotConfigured {
+    pub struct YangAdapterClassSet {
         #[key]
         pub yang: ContractAddress,
+        pub class: YangAdapterClass,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct YangOracleClassSet {
+    pub struct YangNotConfigured {
         #[key]
         pub yang: ContractAddress,
-        pub class: YangOracleClass,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -171,13 +171,13 @@ pub mod seer {
 
         self.shrine.write(IShrineDispatcher { contract_address: shrine });
         self.sentinel.write(ISentinelDispatcher { contract_address: sentinel });
-        self.set_class_adapter_internal(YangOracleClass::Independent, independent_adapter);
-        self.set_class_adapter_internal(YangOracleClass::Native, native_adapter);
+        self.set_class_adapter_internal(YangAdapterClass::Independent, independent_adapter);
+        self.set_class_adapter_internal(YangAdapterClass::Native, native_adapter);
 
         self.set_update_frequency_internal(update_frequency);
 
-        self.price_guard.set_params(YangOracleClass::Independent, independent_guard_params);
-        self.price_guard.set_params(YangOracleClass::Native, native_guard_params);
+        self.price_guard.set_params(YangAdapterClass::Independent, independent_guard_params);
+        self.price_guard.set_params(YangAdapterClass::Native, native_guard_params);
     }
 
     //
@@ -186,13 +186,13 @@ pub mod seer {
 
     #[abi(embed_v0)]
     impl ISeerImpl of ISeer<ContractState> {
-        fn get_class_adapter(self: @ContractState, class: YangOracleClass) -> ContractAddress {
-            assert(class != YangOracleClass::None, 'SEER: Invalid class');
+        fn get_class_adapter(self: @ContractState, class: YangAdapterClass) -> ContractAddress {
+            assert(class != YangAdapterClass::None, 'SEER: Invalid class');
 
             self.class_adapters.read(class).contract_address
         }
 
-        fn get_yang_oracle_class(self: @ContractState, yang: ContractAddress) -> YangOracleClass {
+        fn get_yang_adapter_class(self: @ContractState, yang: ContractAddress) -> YangAdapterClass {
             self.yang_configs.read(yang).class
         }
 
@@ -204,19 +204,19 @@ pub mod seer {
             self.yang_configs.read(yang).price_type
         }
 
-        fn set_class_adapter(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
+        fn set_class_adapter(ref self: ContractState, class: YangAdapterClass, adapter: ContractAddress) {
             self.access_control.assert_has_role(seer_roles::SET_CLASS_ADAPTER);
 
             self.set_class_adapter_internal(class, adapter);
         }
 
-        fn set_yang_oracle_class(ref self: ContractState, yang: ContractAddress, class: YangOracleClass) {
-            self.access_control.assert_has_role(seer_roles::SET_YANG_ORACLE_CLASS);
+        fn set_yang_adapter_class(ref self: ContractState, yang: ContractAddress, class: YangAdapterClass) {
+            self.access_control.assert_has_role(seer_roles::SET_YANG_ADAPTER_CLASS);
 
             // Classing caches the gate holding the yang's assets and the scale of its decimals, so
             // price updates call the gate directly and scale to wad without a `decimals()` call;
             // both are fixed once the yang is in the Sentinel. `None` stops pricing the yang
-            let (gate, asset_amt_scale): (ContractAddress, u128) = if class == YangOracleClass::None {
+            let (gate, asset_amt_scale): (ContractAddress, u128) = if class == YangAdapterClass::None {
                 (Zero::zero(), 0)
             } else {
                 let gate: ContractAddress = self.sentinel.read().get_gate_address(yang);
@@ -230,7 +230,7 @@ pub mod seer {
             let config: YangConfig = self.yang_configs.read(yang);
             self.yang_configs.write(yang, YangConfig { class, asset_amt_scale, gate, ..config });
 
-            self.emit(YangOracleClassSet { yang, class });
+            self.emit(YangAdapterClassSet { yang, class });
         }
 
         fn set_update_frequency(ref self: ContractState, new_frequency: u64) {
@@ -278,7 +278,7 @@ pub mod seer {
 
     #[abi(embed_v0)]
     impl IPriceGuardImpl of IPriceGuard<ContractState> {
-        fn get_guard_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
+        fn get_guard_params(self: @ContractState, class: YangAdapterClass) -> GuardParams {
             self.price_guard.get_params(class)
         }
 
@@ -286,7 +286,7 @@ pub mod seer {
             self.price_guard.get_consecutive_clamps(yang)
         }
 
-        fn set_guard_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
+        fn set_guard_params(ref self: ContractState, class: YangAdapterClass, params: GuardParams) {
             self.access_control.assert_has_role(seer_roles::SET_GUARD_PARAMS);
 
             self.price_guard.set_params(class, params);
@@ -324,14 +324,14 @@ pub mod seer {
             self.emit(UpdateFrequencyUpdated { old_frequency, new_frequency });
         }
 
-        fn set_class_adapter_internal(ref self: ContractState, class: YangOracleClass, adapter: ContractAddress) {
+        fn set_class_adapter_internal(ref self: ContractState, class: YangAdapterClass, adapter: ContractAddress) {
             assert(adapter.is_non_zero(), 'SEER: Zero address');
-            assert(class != YangOracleClass::None, 'SEER: Invalid class');
+            assert(class != YangAdapterClass::None, 'SEER: Invalid class');
 
             // The Native adapter's Ekubo oracle is resolved at configuration rather than per update, so an
             // address that cannot report one reverts here instead of in every later update
-            if class == YangOracleClass::Native {
-                let native_adapter: INativeOracleDispatcher = INativeOracleDispatcher { contract_address: adapter };
+            if class == YangAdapterClass::Native {
+                let native_adapter: INativeAdapterDispatcher = INativeAdapterDispatcher { contract_address: adapter };
                 let ekubo_oracle: ContractAddress = native_adapter.get_ekubo_oracle();
                 self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
             }
@@ -377,7 +377,7 @@ pub mod seer {
                     }
                 }
 
-                if config.class == YangOracleClass::None {
+                if config.class == YangAdapterClass::None {
                     self.emit(YangNotConfigured { yang });
                     continue;
                 }
@@ -387,7 +387,7 @@ pub mod seer {
                     PriceType::Vault => self.vault_assets.read(yang),
                 };
 
-                if config.class == YangOracleClass::Native {
+                if config.class == YangAdapterClass::Native {
                     native_assets.append(asset);
                 } else {
                     independent_assets.append(asset);
@@ -396,8 +396,8 @@ pub mod seer {
             }
 
             // One call per class adapter for all of its assets
-            let independent_adapter: IOracleDispatcher = self.class_adapters.read(YangOracleClass::Independent);
-            let native_adapter: IOracleDispatcher = self.class_adapters.read(YangOracleClass::Native);
+            let independent_adapter: IOracleDispatcher = self.class_adapters.read(YangAdapterClass::Independent);
+            let native_adapter: IOracleDispatcher = self.class_adapters.read(YangAdapterClass::Native);
 
             let mut independent_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
                 independent_adapter, independent_assets.span(),
@@ -422,7 +422,7 @@ pub mod seer {
             // which appreciates `asset_amt_per_yang`) take effect immediately.
             for classed_yang in classed_yangs {
                 let (yang, config): (ContractAddress, YangConfig) = classed_yang;
-                let is_native: bool = config.class == YangOracleClass::Native;
+                let is_native: bool = config.class == YangAdapterClass::Native;
                 let (adapter, result): (IOracleDispatcher, Result<(Wad, BoundDirective), felt252>) = if is_native {
                     (native_adapter, *native_results.pop_front().unwrap())
                 } else {
@@ -431,11 +431,11 @@ pub mod seer {
 
                 match result {
                     Result::Ok((
-                        oracle_price, directive,
+                        adapter_price, directive,
                     )) => {
                         let asset_price: Option<Wad> = match config.price_type {
-                            PriceType::Direct => Option::Some(oracle_price),
-                            PriceType::Vault => scale_vault_price(yang, config.conversion_rate_scale, oracle_price),
+                            PriceType::Direct => Option::Some(adapter_price),
+                            PriceType::Vault => scale_vault_price(yang, config.conversion_rate_scale, adapter_price),
                         };
 
                         match asset_price {
@@ -455,7 +455,7 @@ pub mod seer {
                                 self
                                     .emit(
                                         PriceUpdate {
-                                            oracle: adapter.contract_address, yang, price, candidate, directive,
+                                            adapter: adapter.contract_address, yang, price, candidate, directive,
                                         },
                                     );
                             },
@@ -495,7 +495,7 @@ pub mod seer {
     // Vault-share scaling with value checks instead of a naked `convert_to_assets` unwrap:
     // a zero or overflow-bound conversion rate becomes a missed update instead of a revert
     // that would block every other yang in the loop.
-    fn scale_vault_price(yang: ContractAddress, conversion_rate_scale: u128, oracle_price: Wad) -> Option<Wad> {
+    fn scale_vault_price(yang: ContractAddress, conversion_rate_scale: u128, adapter_price: Wad) -> Option<Wad> {
         let rate: u256 = IERC4626Dispatcher { contract_address: yang }.convert_to_assets(WAD_ONE.into());
         if rate.is_zero() {
             return Option::None;
@@ -505,6 +505,6 @@ pub mod seer {
             return Option::None;
         }
         let scaled_rate: u128 = rate.try_into().unwrap() * conversion_rate_scale;
-        Option::Some(oracle_price * scaled_rate.into())
+        Option::Some(adapter_price * scaled_rate.into())
     }
 }

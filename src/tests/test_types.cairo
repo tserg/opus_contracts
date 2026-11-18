@@ -3,7 +3,7 @@ use opus::types::ekubo::PoolKey;
 use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings};
 use opus::types::{
     ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, MedianOracleTokenPrice, PriceType, Provision,
-    ReferencePool, ReferencePoolState, Request, Trove, YangBalance, YangConfig, YangOracleClass,
+    ReferencePool, ReferencePoolState, Request, Trove, YangAdapterClass, YangBalance, YangConfig,
 };
 use starknet::ContractAddress;
 use starknet::storage_access::StorePacking;
@@ -194,7 +194,7 @@ fn test_reference_pool_packing_rejects_wide_tick_spacing() {
 }
 
 fn sample_yang_config(
-    class: YangOracleClass,
+    class: YangAdapterClass,
     price_type: PriceType,
     asset_amt_scale: u128,
     conversion_rate_scale: u128,
@@ -218,7 +218,7 @@ fn sample_yang_config(
 #[test]
 fn test_yang_config_packing() {
     let unclassed = YangConfig {
-        class: YangOracleClass::None,
+        class: YangAdapterClass::None,
         price_type: PriceType::Direct,
         asset_amt_scale: 0,
         conversion_rate_scale: 0,
@@ -230,8 +230,8 @@ fn test_yang_config_packing() {
     assert_eq!(unpacked, unclassed, "zero slots are not unclassed");
 
     let widest_scale: u128 = Bounded::<u64>::MAX.into();
-    let classes: Array<YangOracleClass> = array![
-        YangOracleClass::None, YangOracleClass::Independent, YangOracleClass::Native,
+    let classes: Array<YangAdapterClass> = array![
+        YangAdapterClass::None, YangAdapterClass::Independent, YangAdapterClass::Native,
     ];
     for class in classes {
         for price_type in array![PriceType::Direct, PriceType::Vault] {
@@ -256,10 +256,10 @@ fn test_yang_config_packing_round_trip(
     next_suspension_check: u64,
     delisted: u8,
 ) {
-    let class: YangOracleClass = match class % 3 {
-        0 => YangOracleClass::None,
-        1 => YangOracleClass::Independent,
-        _ => YangOracleClass::Native,
+    let class: YangAdapterClass = match class % 3 {
+        0 => YangAdapterClass::None,
+        1 => YangAdapterClass::Independent,
+        _ => YangAdapterClass::Native,
     };
     let price_type: PriceType = if price_type % 2 == 0 {
         PriceType::Direct
@@ -281,7 +281,7 @@ fn test_yang_config_packing_round_trip(
 #[test]
 #[should_panic(expected: 'YangConfig field too wide')]
 fn test_yang_config_packing_rejects_wide_scale() {
-    let config = sample_yang_config(YangOracleClass::Independent, PriceType::Direct, 0x10000000000000000, 1, 0, false);
+    let config = sample_yang_config(YangAdapterClass::Independent, PriceType::Direct, 0x10000000000000000, 1, 0, false);
     let _packed: (felt252, ContractAddress) = StorePacking::pack(config);
 }
 

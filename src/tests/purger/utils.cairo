@@ -3,7 +3,7 @@ pub mod purger_utils {
     use opus::core::absorber::absorber as absorber_contract;
     use opus::core::purger::purger as purger_contract;
     use opus::core::roles::{absorber_roles, seer_roles, sentinel_roles, shrine_roles};
-    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
+    use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
     use opus::interfaces::IAbbot::IAbbotDispatcher;
     use opus::interfaces::IAbsorber::IAbsorberDispatcher;
     use opus::interfaces::IGate::IGateDispatcher;
@@ -318,7 +318,7 @@ pub mod purger_utils {
             absorber: Option::Some(*declare("absorber").unwrap().contract_class()),
             blesser: *declare("blesser").unwrap().contract_class(),
             purger: *declare("purger").unwrap().contract_class(),
-            independent: Option::Some(*declare("independent_oracle").unwrap().contract_class()),
+            independent: Option::Some(*declare("independent_adapter").unwrap().contract_class()),
             mock_pragma: Option::Some(*declare("mock_pragma").unwrap().contract_class()),
             ekubo: Option::Some(*declare("ekubo").unwrap().contract_class()),
             mock_ekubo: Option::Some(common::declare_mock_ekubo_oracle_extension()),
@@ -358,7 +358,7 @@ pub mod purger_utils {
             classes.mock_ekubo,
             classes.token,
         );
-        let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: independent }.get_ekubo_oracle();
+        let ekubo: ContractAddress = IIndependentAdapterDispatcher { contract_address: independent }.get_ekubo_oracle();
         let (native, _mock_core) = seer_utils::deploy_native_stack(ekubo);
         let seer = seer_utils::deploy_seer(
             classes.seer, shrine.contract_address, sentinel.contract_address, independent, native,

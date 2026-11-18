@@ -1,4 +1,4 @@
-use opus::types::{BoundDirective, YangOracleClass};
+use opus::types::{BoundDirective, YangAdapterClass};
 use starknet::ContractAddress;
 use wadray::Wad;
 
@@ -11,7 +11,7 @@ pub trait IMockPriceGuard<TContractState> {
         yang: ContractAddress,
         candidate: Wad,
         directive: BoundDirective,
-        class: YangOracleClass,
+        class: YangAdapterClass,
     ) -> Wad;
 }
 
@@ -20,7 +20,7 @@ pub trait IMockPriceGuard<TContractState> {
 #[starknet::contract]
 pub mod mock_price_guard {
     use opus::interfaces::IShrine::IShrineDispatcher;
-    use opus::types::{BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
+    use opus::types::{BoundDirective, ConsecutiveClamps, GuardParams, YangAdapterClass};
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{StoragePointerReadAccess, StoragePointerWriteAccess};
     use starknet::{ContractAddress, get_block_timestamp};
@@ -49,13 +49,13 @@ pub mod mock_price_guard {
         ref self: ContractState, shrine: ContractAddress, independent_params: GuardParams, native_params: GuardParams,
     ) {
         self.shrine.write(IShrineDispatcher { contract_address: shrine });
-        self.price_guard.set_params(YangOracleClass::Independent, independent_params);
-        self.price_guard.set_params(YangOracleClass::Native, native_params);
+        self.price_guard.set_params(YangAdapterClass::Independent, independent_params);
+        self.price_guard.set_params(YangAdapterClass::Native, native_params);
     }
 
     #[abi(embed_v0)]
     impl IPriceGuardImpl of IPriceGuard<ContractState> {
-        fn get_guard_params(self: @ContractState, class: YangOracleClass) -> GuardParams {
+        fn get_guard_params(self: @ContractState, class: YangAdapterClass) -> GuardParams {
             self.price_guard.get_params(class)
         }
 
@@ -63,7 +63,7 @@ pub mod mock_price_guard {
             self.price_guard.get_consecutive_clamps(yang)
         }
 
-        fn set_guard_params(ref self: ContractState, class: YangOracleClass, params: GuardParams) {
+        fn set_guard_params(ref self: ContractState, class: YangAdapterClass, params: GuardParams) {
             self.price_guard.set_params(class, params);
         }
     }
@@ -79,7 +79,7 @@ pub mod mock_price_guard {
             yang: ContractAddress,
             candidate: Wad,
             directive: BoundDirective,
-            class: YangOracleClass,
+            class: YangAdapterClass,
         ) -> Wad {
             self.price_guard.bound(self.shrine.read(), yang, candidate, directive, class, get_block_timestamp())
         }

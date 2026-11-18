@@ -3,7 +3,7 @@ use opus::types::{ReferencePool, ReferencePoolState};
 use starknet::ContractAddress;
 
 #[starknet::interface]
-pub trait INativeOracle<TContractState> {
+pub trait INativeAdapter<TContractState> {
     // getters
     fn get_ekubo_oracle(self: @TContractState) -> ContractAddress;
     fn get_reference_pool(self: @TContractState, asset: ContractAddress) -> ReferencePool;
@@ -20,7 +20,7 @@ pub trait INativeOracle<TContractState> {
 // itself has no reference pool to check: arbitrage across its quote pools (the
 // pricing venues) is assumed, and the guard bounds every move.
 #[starknet::contract]
-pub mod native_oracle {
+pub mod native_adapter {
     use access_control::access_control_component;
     use core::cmp::min;
     use core::integer::u512;
@@ -28,7 +28,7 @@ pub mod native_oracle {
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::{IEkuboCoreDispatcher, IEkuboCoreDispatcherTrait};
-    use opus::external::roles::native_oracle_roles;
+    use opus::external::roles::native_adapter_roles;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IOracle::IOracle;
     use opus::types::ekubo::{PoolKey, PoolPrice};
@@ -40,13 +40,13 @@ pub mod native_oracle {
     };
     use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{RAY_PERCENT, Ray, WAD_DECIMALS, WAD_ONE, Wad};
-    use super::INativeOracle;
+    use super::INativeAdapter;
 
     //
     // Constants
     //
     // The reference pool check's parameters are contract constants by design: retuning them
-    // means deploying a NativeOracle and re-pointing the Seer's class adapter (the intended
+    // means deploying a NativeAdapter and re-pointing the Seer's class adapter (the intended
     // knob — adapters are swappable), not governance-twiddling live state.
     //
 
@@ -161,7 +161,7 @@ pub mod native_oracle {
         ekubo_oracle: ContractAddress,
         oracle_token: ContractAddress,
     ) {
-        self.access_control.initializer(admin, Option::Some(native_oracle_roles::ADMIN));
+        self.access_control.initializer(admin, Option::Some(native_adapter_roles::ADMIN));
 
         assert(core.is_non_zero(), 'NAT: Zero core');
         assert(ekubo_oracle.is_non_zero(), 'NAT: Zero ekubo oracle');
@@ -179,11 +179,11 @@ pub mod native_oracle {
     }
 
     //
-    // External NativeOracle functions
+    // External NativeAdapter functions
     //
 
     #[abi(embed_v0)]
-    impl INativeOracleImpl of INativeOracle<ContractState> {
+    impl INativeAdapterImpl of INativeAdapter<ContractState> {
         fn get_ekubo_oracle(self: @ContractState) -> ContractAddress {
             self.ekubo_oracle.read().contract_address
         }
@@ -199,7 +199,7 @@ pub mod native_oracle {
         fn set_reference_pool(
             ref self: ContractState, asset: ContractAddress, pool_key: PoolKey, minimum_liquidity: u128,
         ) {
-            self.access_control.assert_has_role(native_oracle_roles::SET_REFERENCE_POOL);
+            self.access_control.assert_has_role(native_adapter_roles::SET_REFERENCE_POOL);
 
             assert(asset != self.oracle_token.read(), 'NAT: Oracle token');
             assert(pool_key.token0 == asset || pool_key.token1 == asset, 'NAT: Pool missing asset');
@@ -287,7 +287,7 @@ pub mod native_oracle {
             // Only the Seer can call this function to update liveness. An unrestricted
             // entry point would let anyone schedule the periodic observations around
             // their own liquidity
-            self.access_control.assert_has_role(native_oracle_roles::FETCH);
+            self.access_control.assert_has_role(native_adapter_roles::FETCH);
 
             let ekubo_oracle: IEkuboOracleDispatcher = self.ekubo_oracle.read();
             let oracle_token: ContractAddress = self.oracle_token.read();
@@ -363,7 +363,7 @@ pub mod native_oracle {
     //
 
     #[generate_trait]
-    impl NativeOracleInternalFunctions of NativeOracleInternalFunctionsTrait {
+    impl NativeAdapterInternalFunctions of NativeAdapterInternalFunctionsTrait {
         // The reference pool check of one priced asset, given its agreement-leg extension price: (1) the
         // periodic live-market observation, (2) agreement with the reference pool, then the
         // degraded-mode edges and the state write

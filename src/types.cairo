@@ -325,14 +325,14 @@ pub enum PriceType {
     Vault,
 }
 
-// The Seer's configuration of one yang: its oracle class, how its token maps to a priced asset,
+// The Seer's configuration of one yang: its oracle adapter class, how its token maps to a priced asset,
 // what the Seer needs from the yang's Sentinel entry to scale a price to the yang — the gate
 // holding its assets and the scale of its decimals, both fixed once the yang is added and
 // cached when it is classed — and the Seer's cached reading of the yang's suspension in the
 // Shrine. A Vault yang's underlying asset is stored beside this, read only for Vault yangs
 #[derive(Copy, Drop, Debug, PartialEq)]
 pub struct YangConfig {
-    pub class: YangOracleClass,
+    pub class: YangAdapterClass,
     pub price_type: PriceType,
     // 10^(18 - the yang token's decimals): multiplied with an asset amount in the token's
     // decimals to get wad precision; zero until the yang is classed
@@ -363,9 +363,9 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
             asset_amt_scale < TWO_POW_64_U128 && conversion_rate_scale < TWO_POW_64_U128, 'YangConfig field too wide',
         );
         let class_index: u128 = match class {
-            YangOracleClass::None => 0,
-            YangOracleClass::Independent => 1,
-            YangOracleClass::Native => 2,
+            YangAdapterClass::None => 0,
+            YangAdapterClass::Independent => 1,
+            YangAdapterClass::Native => 2,
         };
         let price_type_index: u128 = match price_type {
             PriceType::Direct => 0,
@@ -396,11 +396,11 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
         let (delisted_index, next_suspension_check): (u128, u128) = DivRem::div_rem(
             rest, TWO_POW_64_U128.try_into().unwrap(),
         );
-        let class: YangOracleClass = match class_index {
-            0 => YangOracleClass::None,
-            1 => YangOracleClass::Independent,
-            2 => YangOracleClass::Native,
-            _ => core::panic_with_felt252('Invalid yang oracle class'),
+        let class: YangAdapterClass = match class_index {
+            0 => YangAdapterClass::None,
+            1 => YangAdapterClass::Independent,
+            2 => YangAdapterClass::Native,
+            _ => core::panic_with_felt252('Invalid yang adapter class'),
         };
         let price_type: PriceType = match price_type_index {
             0 => PriceType::Direct,
@@ -426,7 +426,7 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
 //
 
 #[derive(Copy, Default, Drop, Debug, Hash, PartialEq, Serde)]
-pub enum YangOracleClass {
+pub enum YangAdapterClass {
     #[default]
     None, // unclassed: the Seer skips the yang and emits YangNotConfigured
     Independent,
@@ -509,7 +509,7 @@ pub enum Bound {
 // yangs (guard targets order-of-magnitude errors with class-appropriate margins).
 // Adapter-side per-asset config shrinks to: PairSettings (Independent — epsilon is global)
 // and the reference PoolKey (Native); epsilon / required live observations / observation
-// period are NativeOracle contract constants, and the oracle-token special case is
+// period are NativeAdapter contract constants, and the oracle-token special case is
 // address-matched, not flagged.
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub struct GuardParams {

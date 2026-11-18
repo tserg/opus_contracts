@@ -13,7 +13,7 @@ pub const MINIMUM_TROVE_VALUE: u128 = 100 * WAD_ONE; // 100 (Wad)
 pub const PRAGMA_FRESHNESS_THRESHOLD: u64 = 3600; // 1 hour
 pub const DEFAULT_PRAGMA_SOURCES_THRESHOLD: u32 = 3;
 
-// Constants for the Independent oracle adapter
+// Constants for the Independent adapter
 pub const INDEPENDENT_EPSILON: u128 = 3 * RAY_PERCENT; // 3% source-agreement tolerance (Ray)
 
 // Constants for devnet mock quote tokens

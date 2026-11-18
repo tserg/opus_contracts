@@ -1,9 +1,9 @@
 pub mod seer_utils {
     use core::num::traits::{Pow, Sqrt};
     use opus::core::roles::shrine_roles;
-    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
-    use opus::external::native_oracle::native_oracle::REQUIRED_LIVE_OBS;
-    use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
+    use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
+    use opus::external::native_adapter::native_adapter::REQUIRED_LIVE_OBS;
+    use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
     use opus::interfaces::IOracle::IOracleDispatcher;
     use opus::interfaces::ISeer::{ISeerDispatcher, ISeerDispatcherTrait};
     use opus::interfaces::ISentinel::ISentinelDispatcher;
@@ -16,7 +16,7 @@ pub mod seer_utils {
     use opus::tests::sentinel::utils::sentinel_utils;
     use opus::types::ekubo::PoolKey;
     use opus::types::pragma::{AggregationMode, PairSettings};
-    use opus::types::{GuardParams, YangOracleClass};
+    use opus::types::{GuardParams, YangAdapterClass};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::price_guard::IPriceGuardDispatcher;
     use snforge_std::{CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare};
@@ -124,7 +124,7 @@ pub mod seer_utils {
         ISeerDispatcher { contract_address: seer_addr }
     }
 
-    // Deploys the Independent oracle stack (mock pragma + mock extension + quote tokens +
+    // Deploys the Independent adapter stack (mock pragma + mock extension + quote tokens +
     // pessimistic ekubo + independent adapter) and configures pair settings for each of
     // `yangs` (pair id resolved from the token symbol; Pragma mocks primed with
     // `init_prices` so the config probes pass). Classification is the caller's concern:
@@ -161,10 +161,10 @@ pub mod seer_utils {
             FRESHNESS.into(),
             EPSILON.into(),
         ];
-        let independent_class = independent_class.unwrap_or(*declare("independent_oracle").unwrap().contract_class());
+        let independent_class = independent_class.unwrap_or(*declare("independent_adapter").unwrap().contract_class());
         let (independent, _) = independent_class.deploy(@independent_calldata).expect('independent deploy failed');
 
-        let independent_oracle = IIndependentOracleDispatcher { contract_address: independent };
+        let independent_adapter = IIndependentAdapterDispatcher { contract_address: independent };
         let now: u64 = get_block_timestamp();
         for yang in yangs {
             let init_price: Wad = *init_prices.pop_front().unwrap();
@@ -176,7 +176,7 @@ pub mod seer_utils {
                 sources: pragma_utils::SOURCES_THRESHOLD,
             };
             cheat_caller_address(independent, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-            independent_oracle.set_pair_settings(*yang, pair_settings);
+            independent_adapter.set_pair_settings(*yang, pair_settings);
         }
 
         (independent, mock_pragma, mock_ext, quote_tokens)
@@ -185,11 +185,11 @@ pub mod seer_utils {
     pub fn classify_independent(seer: ISeerDispatcher, mut yangs: Span<ContractAddress>) {
         for yang in yangs {
             cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-            seer.set_yang_oracle_class(*yang, YangOracleClass::Independent);
+            seer.set_yang_adapter_class(*yang, YangAdapterClass::Independent);
         }
     }
 
-    // Deploys the Native oracle stack against `ekubo`: a mock Ekubo Core, and the oracle token
+    // Deploys the Native adapter stack against `ekubo`: a mock Ekubo Core, and the oracle token
     // of the extension behind `ekubo`; reference-pool config and classification are the
     // caller's concern
     pub fn deploy_native_stack(ekubo: ContractAddress) -> (ContractAddress, IMockEkuboCoreDispatcher) {
@@ -200,7 +200,7 @@ pub mod seer_utils {
             contract_address: IEkuboOracleAdapterDispatcher { contract_address: ekubo }.get_oracle_extension(),
         };
         let ekubo_token: ContractAddress = ekubo_utils::oracle_token(mock_ext);
-        let native_class = *declare("native_oracle").unwrap().contract_class();
+        let native_class = *declare("native_adapter").unwrap().contract_class();
         let native_calldata: Array<felt252> = array![
             common::SEER_ADMIN.into(), mock_core_addr.into(), ekubo.into(), ekubo_token.into(),
         ];
@@ -208,7 +208,7 @@ pub mod seer_utils {
 
         // fetch is role-gated: bootstrap_native_liveness drives it directly as the Seer would
         common::grant_role_for_address(
-            native, opus::external::roles::native_oracle_roles::FETCH, get_contract_address(),
+            native, opus::external::roles::native_adapter_roles::FETCH, get_contract_address(),
         );
 
         (native, IMockEkuboCoreDispatcher { contract_address: mock_core_addr })
@@ -219,8 +219,8 @@ pub mod seer_utils {
     // Useful for fixtures that only hold the Seer (e.g. the Purger's), and mirrors the
     // oracle-synchronized price moves of the retired v1 fixtures.
     pub fn refresh_independent_feeds(seer: ISeerDispatcher, yang: ContractAddress, price: Wad) {
-        let independent = IIndependentOracleDispatcher {
-            contract_address: seer.get_class_adapter(YangOracleClass::Independent),
+        let independent = IIndependentAdapterDispatcher {
+            contract_address: seer.get_class_adapter(YangAdapterClass::Independent),
         };
         let mock_pragma = IMockPragmaDispatcher { contract_address: independent.get_spot_oracle() };
         pragma_utils::mock_valid_price_update(mock_pragma, yang, price, get_block_timestamp());
@@ -270,19 +270,19 @@ pub mod seer_utils {
             Option::None,
             classes.token,
         );
-        let ekubo: ContractAddress = IIndependentOracleDispatcher { contract_address: independent }.get_ekubo_oracle();
+        let ekubo: ContractAddress = IIndependentAdapterDispatcher { contract_address: independent }.get_ekubo_oracle();
         let (native, mock_core) = deploy_native_stack(ekubo);
 
         let seer: ISeerDispatcher = deploy_seer(
             Option::None, shrine.contract_address, sentinel.contract_address, independent, native,
         );
         common::grant_role_for_address(
-            native, opus::external::roles::native_oracle_roles::FETCH, seer.contract_address,
+            native, opus::external::roles::native_adapter_roles::FETCH, seer.contract_address,
         );
 
         classify_independent(seer, array![eth, wbtc].span());
         cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        seer.set_yang_oracle_class(lords, YangOracleClass::Native);
+        seer.set_yang_adapter_class(lords, YangAdapterClass::Native);
 
         let cfg = SeerTestConfig {
             shrine,
@@ -311,9 +311,9 @@ pub mod seer_utils {
 
         // Native per-asset config: LORDS/DAI reference pool (DAI is the first quote token),
         // configured after market init — set_reference_pool probes pool liquidity and price
-        let native_oracle = INativeOracleDispatcher { contract_address: native };
+        let native_adapter = INativeAdapterDispatcher { contract_address: native };
         cheat_caller_address(native, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        native_oracle.set_reference_pool(lords, lords_ref_pool(cfg), REF_POOL_LIQUIDITY);
+        native_adapter.set_reference_pool(lords, lords_ref_pool(cfg), REF_POOL_LIQUIDITY);
 
         // Bootstrap sustained liveness for LORDS: eight periodic live observations, 6h apart
         bootstrap_native_liveness(cfg, lords);

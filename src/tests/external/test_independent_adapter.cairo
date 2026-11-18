@@ -1,11 +1,11 @@
-mod test_independent_oracle {
+mod test_independent_adapter {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
     use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS, WBTC_USD_PAIR_ID};
-    use opus::external::independent_oracle::{
-        IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait, independent_oracle as independent_contract,
+    use opus::external::independent_adapter::{
+        IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait, independent_adapter as independent_contract,
     };
-    use opus::external::roles::independent_oracle_roles;
+    use opus::external::roles::independent_adapter_roles;
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::mock::mock_pragma::IMockPragmaDispatcherTrait;
     use opus::tests::common;
@@ -29,13 +29,13 @@ mod test_independent_oracle {
     #[test]
     fn test_independent_setup() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
         let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let independent_ac = IAccessControlDispatcher { contract_address: cfg.independent };
         assert(independent_ac.get_admin() == independent_utils::IND_ADMIN, 'wrong admin');
         assert(
-            independent_ac.get_roles(independent_utils::IND_ADMIN) == independent_oracle_roles::ADMIN,
+            independent_ac.get_roles(independent_utils::IND_ADMIN) == independent_adapter_roles::ADMIN,
             'wrong admin role',
         );
 
@@ -54,7 +54,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'Caller missing role')]
     fn test_set_pair_settings_unauthorized() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, common::BAD_GUY, CheatSpan::TargetCalls(1));
         independent.set_pair_settings(cfg.eth, independent_utils::eth_pair_settings());
@@ -64,7 +64,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'Caller missing role')]
     fn test_set_epsilon_unauthorized() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, common::BAD_GUY, CheatSpan::TargetCalls(1));
         independent.set_epsilon(independent_utils::EPSILON.into());
@@ -74,7 +74,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'Caller missing role')]
     fn test_set_freshness_unauthorized() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, common::BAD_GUY, CheatSpan::TargetCalls(1));
         independent.set_freshness(independent_utils::FRESHNESS);
@@ -84,7 +84,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'Caller missing role')]
     fn test_set_ekubo_oracle_unauthorized() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, common::BAD_GUY, CheatSpan::TargetCalls(1));
         independent.set_ekubo_oracle(cfg.ekubo);
@@ -322,7 +322,7 @@ mod test_independent_oracle {
         let wbtc_ekubo: Wad = (21000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, wbtc, wbtc_pragma, get_block_timestamp());
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        IIndependentOracleDispatcher { contract_address: cfg.independent }
+        IIndependentAdapterDispatcher { contract_address: cfg.independent }
             .set_pair_settings(
                 wbtc,
                 PairSettings {
@@ -372,7 +372,7 @@ mod test_independent_oracle {
 
     fn set_pair_settings(cfg: IndependentTestConfig, asset: ContractAddress, settings: PairSettings) {
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        IIndependentOracleDispatcher { contract_address: cfg.independent }.set_pair_settings(asset, settings);
+        IIndependentAdapterDispatcher { contract_address: cfg.independent }.set_pair_settings(asset, settings);
     }
 
     fn test_pair_settings() -> PairSettings {
@@ -394,7 +394,7 @@ mod test_independent_oracle {
     #[test]
     fn test_set_pair_settings() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
         let asset: ContractAddress = common::deploy_token(
             'Asset', 'AST', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -471,7 +471,7 @@ mod test_independent_oracle {
     #[test]
     fn test_set_ekubo_oracle() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
         let mut spy = spy_events();
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
@@ -496,14 +496,14 @@ mod test_independent_oracle {
     fn test_set_ekubo_oracle_zero_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        IIndependentOracleDispatcher { contract_address: cfg.independent }.set_ekubo_oracle(Zero::zero());
+        IIndependentAdapterDispatcher { contract_address: cfg.independent }.set_ekubo_oracle(Zero::zero());
     }
 
     // epsilon at both inclusive bounds is accepted
     #[test]
     fn test_set_epsilon_boundary_pass() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
         let mut spy = spy_events();
 
         let lower: wadray::Ray = independent_contract::EPSILON_LOWER_BOUND.into();
@@ -539,7 +539,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'IND: Invalid pair ID')]
     fn test_set_pair_settings_invalid_pair_id_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         let mut settings = independent_utils::eth_pair_settings();
         settings.pair_id = 0;
@@ -551,7 +551,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'IND: Sources out of bounds')]
     fn test_set_pair_settings_sources_too_low_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         let settings = config_with(independent_contract::SOURCES_LOWER_BOUND - 1);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
@@ -562,7 +562,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'IND: Sources out of bounds')]
     fn test_set_pair_settings_sources_too_high_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         let settings = config_with(independent_contract::SOURCES_UPPER_BOUND + 1);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
@@ -573,7 +573,7 @@ mod test_independent_oracle {
     #[test]
     fn test_set_pair_settings_sources_boundary_pass() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         let settings = config_with(independent_contract::SOURCES_LOWER_BOUND);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
@@ -592,7 +592,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'IND: Epsilon out of bounds')]
     fn test_set_epsilon_too_low_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         let epsilon: wadray::Ray = (independent_contract::EPSILON_LOWER_BOUND - 1).into();
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
@@ -603,7 +603,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'IND: Epsilon out of bounds')]
     fn test_set_epsilon_too_high_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         let epsilon: wadray::Ray = (independent_contract::EPSILON_UPPER_BOUND + 1).into();
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
@@ -614,7 +614,7 @@ mod test_independent_oracle {
     #[test]
     fn test_set_freshness_pass() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
         let mut spy = spy_events();
 
         let new_freshness: u64 = 5 * 60;
@@ -641,7 +641,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'IND: Freshness out of bounds')]
     fn test_set_freshness_too_low_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_freshness(independent_contract::FRESHNESS_LOWER_BOUND - 1);
@@ -651,7 +651,7 @@ mod test_independent_oracle {
     #[should_panic(expected: 'IND: Freshness out of bounds')]
     fn test_set_freshness_too_high_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentOracleDispatcher { contract_address: cfg.independent };
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_freshness(independent_contract::FRESHNESS_UPPER_BOUND + 1);

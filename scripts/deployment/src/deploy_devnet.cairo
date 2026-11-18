@@ -4,8 +4,8 @@ use opus::constants::{
     WBTC_USD_PAIR_ID,
 };
 use opus::core::roles::{absorber_roles, seer_roles, sentinel_roles, shrine_roles};
-use opus::external::roles::native_oracle_roles;
-use opus::types::YangOracleClass;
+use opus::external::roles::native_adapter_roles;
+use opus::types::YangAdapterClass;
 use opus::utils::math::wad_to_fixed_point;
 use scripts::{addresses, constants, mock_utils};
 use sncast_std::{DisplayContractAddress, FeeSettingsTrait, invoke};
@@ -53,10 +53,10 @@ fn main() {
     let ekubo: ContractAddress = core_deployment::deploy_ekubo(
         admin, mock_ekubo_oracle_extension, array![dai, usdc, usdt].span(),
     );
-    let independent: ContractAddress = core_deployment::deploy_independent_oracle(
+    let independent: ContractAddress = core_deployment::deploy_independent_adapter(
         admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD, constants::INDEPENDENT_EPSILON,
     );
-    let native: ContractAddress = core_deployment::deploy_native_oracle(admin, mock_ekubo_core, ekubo, ekubo_token);
+    let native: ContractAddress = core_deployment::deploy_native_adapter(admin, mock_ekubo_core, ekubo, ekubo_token);
 
     // Remaining core contracts
     let seer: ContractAddress = core_deployment::deploy_seer(admin, shrine, sentinel, independent, native);
@@ -92,7 +92,7 @@ fn main() {
     utils::grant_role(sentinel, purger, sentinel_roles::PURGER, "SE -> PU");
     utils::grant_role(sentinel, caretaker, sentinel_roles::CARETAKER, "SE -> CA");
     utils::grant_role(seer, purger, seer_roles::PURGER, "SEER -> PU");
-    utils::grant_role(native, seer, native_oracle_roles::FETCH, "NAT -> SEER");
+    utils::grant_role(native, seer, native_adapter_roles::FETCH, "NAT -> SEER");
     utils::grant_role(shrine, abbot, shrine_roles::ABBOT, "SHR -> ABB");
     utils::grant_role(shrine, caretaker, shrine_roles::CARETAKER, "SHR -> CA");
     utils::grant_role(shrine, controller, shrine_roles::CONTROLLER, "SHR -> CTR");
@@ -143,9 +143,9 @@ fn main() {
     );
 
     // Classing caches each yang's gate from the Sentinel, so it follows `add_yang`
-    utils::set_yang_oracle_class(seer, eth, YangOracleClass::Independent, "ETH");
-    utils::set_yang_oracle_class(seer, wbtc, YangOracleClass::Independent, "WBTC");
-    utils::set_yang_oracle_class(seer, strk, YangOracleClass::Independent, "STRK");
+    utils::set_yang_adapter_class(seer, eth, YangAdapterClass::Independent, "ETH");
+    utils::set_yang_adapter_class(seer, wbtc, YangAdapterClass::Independent, "WBTC");
+    utils::set_yang_adapter_class(seer, strk, YangAdapterClass::Independent, "STRK");
 
     // Set up debt ceiling and minimum trove value in Shrine
     let debt_ceiling: u128 = constants::INITIAL_DEBT_CEILING;
@@ -190,7 +190,7 @@ fn main() {
             .span(),
     );
 
-    // Set up the Independent oracle's per-asset pair settings (the global epsilon is
+    // Set up the Independent adapter's per-asset pair settings (the global epsilon is
     // constructor-set; the Ekubo legs stay unset on devnet: price
     // updates then take the guarded dissent path, which accepts any move within the
     // per-interval caps)
@@ -241,7 +241,7 @@ fn main() {
     println!("Gate[ETH]: {}", eth_gate);
     println!("Gate[STRK]: {}", strk_gate);
     println!("Gate[WBTC]: {}", wbtc_gate);
-    println!("Independent Oracle: {}", independent);
+    println!("Independent Adapter: {}", independent);
     println!("Mock Ekubo Oracle Extension: {}", mock_ekubo_oracle_extension);
     println!("Mock Pragma: {}", mock_pragma);
     println!("Purger: {}", purger);

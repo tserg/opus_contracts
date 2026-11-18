@@ -1,13 +1,13 @@
-use opus::types::{ConsecutiveClamps, GuardParams, YangOracleClass};
+use opus::types::{ConsecutiveClamps, GuardParams, YangAdapterClass};
 use starknet::ContractAddress;
 
 #[starknet::interface]
 pub trait IPriceGuard<TContractState> {
     // getters
-    fn get_guard_params(self: @TContractState, class: YangOracleClass) -> GuardParams;
+    fn get_guard_params(self: @TContractState, class: YangAdapterClass) -> GuardParams;
     fn get_consecutive_clamps(self: @TContractState, yang: ContractAddress) -> ConsecutiveClamps;
     // setters
-    fn set_guard_params(ref self: TContractState, class: YangOracleClass, params: GuardParams);
+    fn set_guard_params(ref self: TContractState, class: YangAdapterClass, params: GuardParams);
 }
 
 // Price guard: bounds every non-exempt oracle candidate price by two bands at once —
@@ -21,7 +21,7 @@ pub mod price_guard_component {
     use core::num::traits::Zero;
     use opus::core::shrine::shrine::TIME_INTERVAL;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
-    use opus::types::{Bound, BoundDirective, ConsecutiveClamps, GuardParams, YangOracleClass};
+    use opus::types::{Bound, BoundDirective, ConsecutiveClamps, GuardParams, YangAdapterClass};
     use starknet::ContractAddress;
     use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
@@ -88,8 +88,8 @@ pub mod price_guard_component {
 
     #[storage]
     pub struct Storage {
-        // Mapping of oracle class to its guard parameters
-        params: Map<YangOracleClass, GuardParams>,
+        // Mapping of oracle adapter class to its guard parameters
+        params: Map<YangAdapterClass, GuardParams>,
         // The latest clamp streak per yang (kind and count, holds included), ended by an accepted
         // candidate or a clamp of another kind; the `DownAccelerated` count sets the acceleration
         // multiplier
@@ -125,7 +125,7 @@ pub mod price_guard_component {
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct GuardParamsUpdated {
         #[key]
-        pub class: YangOracleClass,
+        pub class: YangAdapterClass,
         pub params: GuardParams,
     }
 
@@ -137,8 +137,8 @@ pub mod price_guard_component {
     pub impl PriceGuardHelpers<
         TContractState, +HasComponent<TContractState>,
     > of PriceGuardHelpersTrait<TContractState> {
-        fn get_params(self: @ComponentState<TContractState>, class: YangOracleClass) -> GuardParams {
-            assert(class != YangOracleClass::None, 'PG: Invalid class');
+        fn get_params(self: @ComponentState<TContractState>, class: YangAdapterClass) -> GuardParams {
+            assert(class != YangAdapterClass::None, 'PG: Invalid class');
 
             self.params.read(class)
         }
@@ -147,8 +147,8 @@ pub mod price_guard_component {
             self.consecutive_clamps.read(yang)
         }
 
-        fn set_params(ref self: ComponentState<TContractState>, class: YangOracleClass, params: GuardParams) {
-            assert(class != YangOracleClass::None, 'PG: Invalid class');
+        fn set_params(ref self: ComponentState<TContractState>, class: YangAdapterClass, params: GuardParams) {
+            assert(class != YangAdapterClass::None, 'PG: Invalid class');
 
             assert(
                 SPEED_LIMIT_LOWER_BOUND <= params.up_speed_limit.into()
@@ -198,7 +198,7 @@ pub mod price_guard_component {
             yang: ContractAddress,
             candidate: Wad,
             directive: BoundDirective,
-            class: YangOracleClass,
+            class: YangAdapterClass,
             now: u64,
         ) -> Wad {
             let (last_price, cumulative_last, interval_last): (Wad, Wad, u64) = shrine.get_current_yang_price(yang);

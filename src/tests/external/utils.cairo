@@ -300,7 +300,7 @@ pub mod ekubo_utils {
 
 pub mod independent_utils {
     use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS};
-    use opus::external::independent_oracle::{IIndependentOracleDispatcher, IIndependentOracleDispatcherTrait};
+    use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::mock::mock_pragma::{IMockPragmaDispatcher, IMockPragmaDispatcherTrait};
     use opus::tests::common;
@@ -352,14 +352,14 @@ pub mod independent_utils {
             FRESHNESS.into(),
             EPSILON.into(),
         ];
-        let independent_class = *declare("independent_oracle").unwrap().contract_class();
+        let independent_class = *declare("independent_adapter").unwrap().contract_class();
         let (independent, _) = independent_class.deploy(@calldata).expect('independent deploy failed');
 
         // provide valid probe responses for the sanity checks in `set_pair_settings`
         pragma_utils::mock_valid_price_update(mock_pragma, eth, ETH_INIT_PRICE.into(), get_block_timestamp());
 
         cheat_caller_address(independent, IND_ADMIN, CheatSpan::TargetCalls(1));
-        IIndependentOracleDispatcher { contract_address: independent }.set_pair_settings(eth, eth_pair_settings());
+        IIndependentAdapterDispatcher { contract_address: independent }.set_pair_settings(eth, eth_pair_settings());
 
         IndependentTestConfig {
             independent,
@@ -398,9 +398,9 @@ pub mod independent_utils {
 
 pub mod native_utils {
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
-    use opus::external::native_oracle::native_oracle::OBS_PERIOD;
-    use opus::external::native_oracle::{INativeOracleDispatcher, INativeOracleDispatcherTrait};
-    use opus::external::roles::native_oracle_roles;
+    use opus::external::native_adapter::native_adapter::OBS_PERIOD;
+    use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
+    use opus::external::roles::native_adapter_roles;
     use opus::interfaces::IOracle::IOracleDispatcher;
     use opus::mock::mock_ekubo_core::{IMockEkuboCoreDispatcher, IMockEkuboCoreDispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
@@ -468,11 +468,11 @@ pub mod native_utils {
         let calldata: Array<felt252> = array![
             NAT_ADMIN.into(), mock_core_addr.into(), ekubo_cfg.ekubo.into(), oracle_token.into(),
         ];
-        let native_class = *declare("native_oracle").unwrap().contract_class();
+        let native_class = *declare("native_adapter").unwrap().contract_class();
         let (native, _) = native_class.deploy(@calldata).expect('native deploy failed');
 
         // fetch is role-gated: the tests drive it directly as the Seer would
-        common::grant_role_for_address(native, native_oracle_roles::FETCH, get_contract_address());
+        common::grant_role_for_address(native, native_adapter_roles::FETCH, get_contract_address());
 
         NativeTestConfig {
             native,
@@ -496,7 +496,7 @@ pub mod native_utils {
 
     pub fn set_reference_pool(cfg: NativeTestConfig, asset: ContractAddress, pool: PoolKey, minimum_liquidity: u128) {
         cheat_caller_address(cfg.native, NAT_ADMIN, CheatSpan::TargetCalls(1));
-        INativeOracleDispatcher { contract_address: cfg.native }.set_reference_pool(asset, pool, minimum_liquidity);
+        INativeAdapterDispatcher { contract_address: cfg.native }.set_reference_pool(asset, pool, minimum_liquidity);
     }
 
     // Configures ETH end-to-end: reference pool (live, spot exactly 1 wad via sqrt_ratio =

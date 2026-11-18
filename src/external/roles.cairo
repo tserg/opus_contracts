@@ -6,7 +6,7 @@ pub mod ekubo_roles {
     pub const ADMIN: u128 = SET_ORACLE_EXTENSION + SET_QUOTE_TOKENS + SET_TWAP_DURATION;
 }
 
-pub mod independent_oracle_roles {
+pub mod independent_adapter_roles {
     pub const SET_PAIR_SETTINGS: u128 = 1;
     pub const SET_FRESHNESS: u128 = 2;
     pub const SET_EKUBO_ORACLE: u128 = 4;
@@ -15,7 +15,7 @@ pub mod independent_oracle_roles {
     pub const ADMIN: u128 = SET_PAIR_SETTINGS + SET_FRESHNESS + SET_EKUBO_ORACLE + SET_EPSILON;
 }
 
-pub mod native_oracle_roles {
+pub mod native_adapter_roles {
     pub const SET_REFERENCE_POOL: u128 = 1;
     pub const FETCH: u128 = 2;
 

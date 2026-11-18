@@ -1,12 +1,12 @@
-mod test_native_oracle {
+mod test_native_adapter {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
-    use opus::external::native_oracle::native_oracle::{OBS_PERIOD, REQUIRED_LIVE_OBS};
-    use opus::external::native_oracle::{
-        INativeOracleDispatcher, INativeOracleDispatcherTrait, native_oracle as native_contract,
+    use opus::external::native_adapter::native_adapter::{OBS_PERIOD, REQUIRED_LIVE_OBS};
+    use opus::external::native_adapter::{
+        INativeAdapterDispatcher, INativeAdapterDispatcherTrait, native_adapter as native_contract,
     };
-    use opus::external::roles::native_oracle_roles;
+    use opus::external::roles::native_adapter_roles;
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::mock::mock_ekubo_core::IMockEkuboCoreDispatcherTrait;
     use opus::tests::common;
@@ -27,12 +27,12 @@ mod test_native_oracle {
     #[test]
     fn test_native_setup() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let native = INativeAdapterDispatcher { contract_address: cfg.native };
         let class = IOracleDispatcher { contract_address: cfg.native };
 
         let native_ac = IAccessControlDispatcher { contract_address: cfg.native };
         assert(native_ac.get_admin() == native_utils::NAT_ADMIN, 'wrong admin');
-        assert(native_ac.get_roles(native_utils::NAT_ADMIN) == native_oracle_roles::ADMIN, 'wrong admin role');
+        assert(native_ac.get_roles(native_utils::NAT_ADMIN) == native_adapter_roles::ADMIN, 'wrong admin role');
 
         assert(class.get_name() == 'Native', 'wrong name');
 
@@ -69,7 +69,7 @@ mod test_native_oracle {
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
 
         cheat_caller_address(cfg.native, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        INativeOracleDispatcher { contract_address: cfg.native }
+        INativeAdapterDispatcher { contract_address: cfg.native }
             .set_reference_pool(cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
     }
 
@@ -186,7 +186,7 @@ mod test_native_oracle {
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
-        let reference_pool = INativeOracleDispatcher { contract_address: cfg.native }.get_reference_pool(cfg.eth);
+        let reference_pool = INativeAdapterDispatcher { contract_address: cfg.native }.get_reference_pool(cfg.eth);
         assert(reference_pool.token0_decimals == 18 && reference_pool.token1_decimals == 6, 'wrong cached decimals');
 
         let mut spy = spy_events();
@@ -296,7 +296,7 @@ mod test_native_oracle {
     #[test]
     fn test_jit_liveness() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let native = INativeAdapterDispatcher { contract_address: cfg.native };
         let class = IOracleDispatcher { contract_address: cfg.native };
 
         let pool: PoolKey = native_utils::setup_eth(cfg);
@@ -397,7 +397,7 @@ mod test_native_oracle {
     #[test]
     fn test_observation_rate_limit() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let native = INativeAdapterDispatcher { contract_address: cfg.native };
         let class = IOracleDispatcher { contract_address: cfg.native };
 
         native_utils::setup_eth(cfg);
@@ -597,7 +597,7 @@ mod test_native_oracle {
     #[test]
     fn test_oracle_token_zero_config() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let native = INativeAdapterDispatcher { contract_address: cfg.native };
         let class = IOracleDispatcher { contract_address: cfg.native };
 
         let (price, directive) = common::fetch_one(class, cfg.oracle_token).unwrap();
@@ -681,7 +681,7 @@ mod test_native_oracle {
     #[test]
     fn test_liveness_below_minimum_liquidity() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let native = INativeAdapterDispatcher { contract_address: cfg.native };
         let class = IOracleDispatcher { contract_address: cfg.native };
         let pool: PoolKey = native_utils::setup_eth(cfg);
 
@@ -729,7 +729,7 @@ mod test_native_oracle {
     #[test]
     fn test_reference_pool_swap_resets_liveness() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let native = INativeAdapterDispatcher { contract_address: cfg.native };
         let class = IOracleDispatcher { contract_address: cfg.native };
         let pool_a: PoolKey = native_utils::setup_eth(cfg);
 
@@ -760,7 +760,7 @@ mod test_native_oracle {
     #[test]
     fn test_repin_degraded_asset_keeps_degraded_stream() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let native = INativeOracleDispatcher { contract_address: cfg.native };
+        let native = INativeAdapterDispatcher { contract_address: cfg.native };
         let class = IOracleDispatcher { contract_address: cfg.native };
         let pool_a: PoolKey = native_utils::setup_eth(cfg);
 

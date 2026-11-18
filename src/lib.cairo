@@ -26,9 +26,9 @@ pub mod core {
 
 pub mod external {
     pub mod ekubo;
-    pub mod independent_oracle;
+    pub mod independent_adapter;
     pub mod interfaces;
-    pub mod native_oracle;
+    pub mod native_adapter;
     pub mod roles;
 }
 
@@ -112,8 +112,8 @@ mod tests {
     }
     mod external {
         mod test_ekubo;
-        mod test_independent_oracle;
-        mod test_native_oracle;
+        mod test_independent_adapter;
+        mod test_native_adapter;
         pub mod utils;
     }
     mod flash_mint {

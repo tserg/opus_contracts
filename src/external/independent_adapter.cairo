@@ -3,7 +3,7 @@ use starknet::ContractAddress;
 use wadray::Ray;
 
 #[starknet::interface]
-pub trait IIndependentOracle<TContractState> {
+pub trait IIndependentAdapter<TContractState> {
     // getters
     fn get_ekubo_oracle(self: @TContractState) -> ContractAddress;
     fn get_epsilon(self: @TContractState) -> Ray;
@@ -22,7 +22,7 @@ pub trait IIndependentOracle<TContractState> {
 // cross-check. The Pragma leg is folded in (only Independent assets have a feed); the Ekubo
 // leg is read from the standalone pessimistic `ekubo` oracle by address.
 #[starknet::contract]
-pub mod independent_oracle {
+pub mod independent_adapter {
     use access_control::access_control_component;
     use core::cmp::min;
     use core::num::traits::Zero;
@@ -31,7 +31,7 @@ pub mod independent_oracle {
         IPragmaSpotOracleDispatcher, IPragmaSpotOracleDispatcherTrait, IPragmaTwapOracleDispatcher,
         IPragmaTwapOracleDispatcherTrait,
     };
-    use opus::external::roles::independent_oracle_roles;
+    use opus::external::roles::independent_adapter_roles;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IOracle::IOracle;
     use opus::types::pragma::{AggregationMode, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse};
@@ -42,7 +42,7 @@ pub mod independent_oracle {
     };
     use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{RAY_PERCENT, Ray, WAD_DECIMALS, Wad};
-    use super::IIndependentOracle;
+    use super::IIndependentAdapter;
 
     //
     // Constants
@@ -181,7 +181,7 @@ pub mod independent_oracle {
         freshness: u64,
         epsilon: Ray,
     ) {
-        self.access_control.initializer(admin, Option::Some(independent_oracle_roles::ADMIN));
+        self.access_control.initializer(admin, Option::Some(independent_adapter_roles::ADMIN));
 
         assert(ekubo_oracle.is_non_zero(), 'IND: Zero ekubo oracle');
         assert(
@@ -199,11 +199,11 @@ pub mod independent_oracle {
     }
 
     //
-    // External IndependentOracle functions
+    // External IndependentAdapter functions
     //
 
     #[abi(embed_v0)]
-    impl IIndependentOracleImpl of IIndependentOracle<ContractState> {
+    impl IIndependentAdapterImpl of IIndependentAdapter<ContractState> {
         fn get_pair_settings(self: @ContractState, asset: ContractAddress) -> PairSettings {
             self.asset_settings.read(asset).pair_settings
         }
@@ -229,7 +229,7 @@ pub mod independent_oracle {
         }
 
         fn set_pair_settings(ref self: ContractState, asset: ContractAddress, pair_settings: PairSettings) {
-            self.access_control.assert_has_role(independent_oracle_roles::SET_PAIR_SETTINGS);
+            self.access_control.assert_has_role(independent_adapter_roles::SET_PAIR_SETTINGS);
             assert(pair_settings.pair_id != 0, 'IND: Invalid pair ID');
             assert(asset.is_non_zero(), 'IND: Invalid asset address');
 
@@ -274,12 +274,12 @@ pub mod independent_oracle {
         }
 
         fn set_epsilon(ref self: ContractState, epsilon: Ray) {
-            self.access_control.assert_has_role(independent_oracle_roles::SET_EPSILON);
+            self.access_control.assert_has_role(independent_adapter_roles::SET_EPSILON);
             self.set_epsilon_internal(epsilon);
         }
 
         fn set_ekubo_oracle(ref self: ContractState, ekubo_oracle: ContractAddress) {
-            self.access_control.assert_has_role(independent_oracle_roles::SET_EKUBO_ORACLE);
+            self.access_control.assert_has_role(independent_adapter_roles::SET_EKUBO_ORACLE);
             assert(ekubo_oracle.is_non_zero(), 'IND: Zero ekubo oracle');
 
             let old: ContractAddress = self.ekubo_oracle.read().contract_address;
@@ -289,7 +289,7 @@ pub mod independent_oracle {
         }
 
         fn set_freshness(ref self: ContractState, freshness: u64) {
-            self.access_control.assert_has_role(independent_oracle_roles::SET_FRESHNESS);
+            self.access_control.assert_has_role(independent_adapter_roles::SET_FRESHNESS);
             assert(
                 FRESHNESS_LOWER_BOUND <= freshness && freshness <= FRESHNESS_UPPER_BOUND,
                 'IND: Freshness out of bounds',
@@ -420,7 +420,7 @@ pub mod independent_oracle {
     //
 
     #[generate_trait]
-    impl IndependentOracleInternalFunctions of IndependentOracleInternalFunctionsTrait {
+    impl IndependentAdapterInternalFunctions of IndependentAdapterInternalFunctionsTrait {
         // Shared by the constructor and `set_epsilon`: validates and stores the global
         // epsilon, emitting `EpsilonUpdated`
         fn set_epsilon_internal(ref self: ContractState, epsilon: Ray) {

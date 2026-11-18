@@ -385,7 +385,7 @@ pub fn deploy_transmuter_restricted(
 }
 
 
-pub fn deploy_independent_oracle(
+pub fn deploy_independent_adapter(
     admin: ContractAddress,
     spot_oracle: ContractAddress,
     twap_oracle: ContractAddress,
@@ -393,7 +393,7 @@ pub fn deploy_independent_oracle(
     freshness: u64,
     epsilon: u128,
 ) -> ContractAddress {
-    let declare_independent = declare("independent_oracle", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
+    let declare_independent = declare("independent_adapter", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed independent declare');
     let calldata: Array<felt252> = array![
         admin.into(), spot_oracle.into(), twap_oracle.into(), ekubo_oracle.into(), freshness.into(), epsilon.into(),
@@ -415,10 +415,10 @@ pub fn deploy_independent_oracle(
 // `core` is Ekubo Core (addresses::mainnet::EKUBO_CORE on mainnet — NOT the Opus `EKUBO`
 // deployment, which is the v1 ekubo oracle contract); `oracle_token` is the extension's
 // oracle token (addresses::mainnet::EKUBO_TOKEN).
-pub fn deploy_native_oracle(
+pub fn deploy_native_adapter(
     admin: ContractAddress, core: ContractAddress, ekubo_oracle: ContractAddress, oracle_token: ContractAddress,
 ) -> ContractAddress {
-    let declare_native = declare("native_oracle", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
+    let declare_native = declare("native_adapter", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed native declare');
     let calldata: Array<felt252> = array![admin.into(), core.into(), ekubo_oracle.into(), oracle_token.into()];
 
