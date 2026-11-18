@@ -22,9 +22,9 @@ const TWO_POW_72_U128: u128 = 0x1000000000000000000;
 const TWO_POW_80_U128: u128 = 0x100000000000000000000;
 const TWO_POW_96_U128: u128 = 0x1000000000000000000000000;
 
-const TWO_POW_8_U64: u64 = 0x100;
 const TWO_POW_32_U64: u64 = 0x100000000;
-const TWO_POW_40_U64: u64 = 0x10000000000;
+
+const TWO_POW_8_U16: u16 = 0x100;
 
 pub impl DislayUsingDebug<T, impl TDebug: Debug<T>> of Display<T> {
     fn fmt(self: @T, ref f: Formatter) -> Result<(), Error> {
@@ -230,7 +230,7 @@ pub struct AssetInfo {
 pub mod pragma {
     use core::traits::DivRem;
     use starknet::storage_access::StorePacking;
-    use super::{TWO_POW_32_U64, TWO_POW_40_U64, TWO_POW_8_U64};
+    use super::{TWO_POW_64_U128, TWO_POW_8_U16};
 
     #[derive(Copy, Drop, PartialEq, Serde)]
     pub enum AggregationMode {
@@ -257,14 +257,34 @@ pub mod pragma {
     }
 
     #[derive(Copy, Drop, PartialEq, Serde)]
+    pub struct PriceValidityThresholds {
+        // the maximum number of seconds between block timestamp and
+        // the last update timestamp (as reported by Pragma) for which
+        // we consider a price update valid
+        pub freshness: u64,
+        // the minimum number of data publishers used to aggregate the
+        // price value
+        pub sources: u32,
+    }
+
+    // One slot instead of the derived two, with the freshness in bits 0-63 and the sources in
+    // bits 64-95
+    impl PriceValidityThresholdsStorePacking of StorePacking<PriceValidityThresholds, u128> {
+        fn pack(value: PriceValidityThresholds) -> u128 {
+            value.freshness.into() + value.sources.into() * TWO_POW_64_U128
+        }
+
+        fn unpack(value: u128) -> PriceValidityThresholds {
+            let (sources, freshness): (u128, u128) = DivRem::div_rem(value, TWO_POW_64_U128.try_into().unwrap());
+
+            PriceValidityThresholds { freshness: freshness.try_into().unwrap(), sources: sources.try_into().unwrap() }
+        }
+    }
+
+    #[derive(Copy, Drop, PartialEq, Serde)]
     pub struct PairSettings {
         pub pair_id: felt252,
         pub aggregation_mode: AggregationMode,
-        // the minimum number of data publishers used to aggregate the
-        // price value
-        // set on a per-collateral basis for backwards compatiblity of collateral
-        // types with 1 source
-        pub sources: u32,
     }
 
     // An Independent asset's Pragma pair settings, and its decimals, read from the token once at
@@ -275,28 +295,26 @@ pub mod pragma {
         pub decimals: u8,
     }
 
-    // Two slots instead of the derived four: the pair ID takes a full felt, and the rest fits a u64
-    // with the sources in bits 0-31, the decimals in bits 32-39 and the aggregation mode (Median = 0,
-    // Mean = 1, ConversionRate = 2, Error = 3) in bits 40-41, so an asset never configured reads as
-    // pair ID 0
-    impl IndependentAssetSettingsStorePacking of StorePacking<IndependentAssetSettings, (felt252, u64)> {
-        fn pack(value: IndependentAssetSettings) -> (felt252, u64) {
-            let PairSettings { pair_id, aggregation_mode, sources }: PairSettings = value.pair_settings;
-            let aggregation_mode_index: u64 = match aggregation_mode {
+    // Two slots instead of the derived three: the pair ID takes a full felt, and the rest fits a u16
+    // with the decimals in bits 0-7 and the aggregation mode (Median = 0, Mean = 1,
+    // ConversionRate = 2, Error = 3) in bits 8-9, so an asset never configured reads as pair ID 0
+    impl IndependentAssetSettingsStorePacking of StorePacking<IndependentAssetSettings, (felt252, u16)> {
+        fn pack(value: IndependentAssetSettings) -> (felt252, u16) {
+            let PairSettings { pair_id, aggregation_mode }: PairSettings = value.pair_settings;
+            let aggregation_mode_index: u16 = match aggregation_mode {
                 AggregationMode::Median => 0,
                 AggregationMode::Mean => 1,
                 AggregationMode::ConversionRate => 2,
                 AggregationMode::Error => 3,
             };
 
-            (pair_id, sources.into() + value.decimals.into() * TWO_POW_32_U64 + aggregation_mode_index * TWO_POW_40_U64)
+            (pair_id, value.decimals.into() + aggregation_mode_index * TWO_POW_8_U16)
         }
 
-        fn unpack(value: (felt252, u64)) -> IndependentAssetSettings {
-            let (pair_id, packed): (felt252, u64) = value;
-            let (rest, sources): (u64, u64) = DivRem::div_rem(packed, TWO_POW_32_U64.try_into().unwrap());
-            let (aggregation_mode_index, decimals): (u64, u64) = DivRem::div_rem(
-                rest, TWO_POW_8_U64.try_into().unwrap(),
+        fn unpack(value: (felt252, u16)) -> IndependentAssetSettings {
+            let (pair_id, packed): (felt252, u16) = value;
+            let (aggregation_mode_index, decimals): (u16, u16) = DivRem::div_rem(
+                packed, TWO_POW_8_U16.try_into().unwrap(),
             );
             let aggregation_mode: AggregationMode = match aggregation_mode_index {
                 0 => AggregationMode::Median,
@@ -307,8 +325,7 @@ pub mod pragma {
             };
 
             IndependentAssetSettings {
-                pair_settings: PairSettings { pair_id, aggregation_mode, sources: sources.try_into().unwrap() },
-                decimals: decimals.try_into().unwrap(),
+                pair_settings: PairSettings { pair_id, aggregation_mode }, decimals: decimals.try_into().unwrap(),
             }
         }
     }
@@ -507,10 +524,10 @@ pub enum Bound {
 
 // PER-CLASS configuration: one GuardParams set for all Independent yangs, one for all Native
 // yangs (guard targets order-of-magnitude errors with class-appropriate margins).
-// Adapter-side per-asset config shrinks to: PairSettings (Independent — epsilon is global)
-// and the reference PoolKey (Native); epsilon / required live observations / observation
-// period are NativeAdapter contract constants, and the oracle-token special case is
-// address-matched, not flagged.
+// Adapter-side per-asset config shrinks to: PairSettings (Independent — epsilon and the price
+// validity thresholds are global) and the reference PoolKey (Native); epsilon / required live
+// observations / observation period are NativeAdapter contract constants, and the oracle-token
+// special case is address-matched, not flagged.
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub struct GuardParams {
     pub up_speed_limit: Ray, // speed band: per-interval % increase

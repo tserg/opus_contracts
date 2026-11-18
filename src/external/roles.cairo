@@ -8,11 +8,11 @@ pub mod ekubo_roles {
 
 pub mod independent_adapter_roles {
     pub const SET_PAIR_SETTINGS: u128 = 1;
-    pub const SET_FRESHNESS: u128 = 2;
+    pub const SET_PRICE_VALIDITY_THRESHOLDS: u128 = 2;
     pub const SET_EKUBO_ORACLE: u128 = 4;
     pub const SET_EPSILON: u128 = 8;
 
-    pub const ADMIN: u128 = SET_PAIR_SETTINGS + SET_FRESHNESS + SET_EKUBO_ORACLE + SET_EPSILON;
+    pub const ADMIN: u128 = SET_PAIR_SETTINGS + SET_PRICE_VALIDITY_THRESHOLDS + SET_EKUBO_ORACLE + SET_EPSILON;
 }
 
 pub mod native_adapter_roles {

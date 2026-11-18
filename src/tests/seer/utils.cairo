@@ -159,6 +159,7 @@ pub mod seer_utils {
             mock_pragma.contract_address.into(),
             ekubo.into(),
             FRESHNESS.into(),
+            pragma_utils::SOURCES_THRESHOLD.into(),
             EPSILON.into(),
         ];
         let independent_class = independent_class.unwrap_or(*declare("independent_adapter").unwrap().contract_class());
@@ -171,9 +172,7 @@ pub mod seer_utils {
             pragma_utils::mock_valid_price_update(mock_pragma, *yang, init_price, now);
 
             let pair_settings = PairSettings {
-                pair_id: pragma_utils::get_pair_id_for_yang(*yang),
-                aggregation_mode: AggregationMode::Median,
-                sources: pragma_utils::SOURCES_THRESHOLD,
+                pair_id: pragma_utils::get_pair_id_for_yang(*yang), aggregation_mode: AggregationMode::Median,
             };
             cheat_caller_address(independent, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
             independent_adapter.set_pair_settings(*yang, pair_settings);

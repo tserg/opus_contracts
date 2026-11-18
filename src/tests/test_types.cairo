@@ -1,6 +1,6 @@
 use core::num::traits::{Bounded, Zero};
 use opus::types::ekubo::PoolKey;
-use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings};
+use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings, PriceValidityThresholds};
 use opus::types::{
     ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, MedianOracleTokenPrice, PriceType, Provision,
     ReferencePool, ReferencePoolState, Request, Trove, YangAdapterClass, YangBalance, YangConfig,
@@ -290,9 +290,9 @@ fn test_yang_config_packing_rejects_wide_scale() {
 #[test]
 fn test_independent_asset_settings_packing() {
     let unconfigured = IndependentAssetSettings {
-        pair_settings: PairSettings { pair_id: 0, aggregation_mode: AggregationMode::Median, sources: 0 }, decimals: 0,
+        pair_settings: PairSettings { pair_id: 0, aggregation_mode: AggregationMode::Median }, decimals: 0,
     };
-    let unpacked: IndependentAssetSettings = StorePacking::unpack((0, 0_u64));
+    let unpacked: IndependentAssetSettings = StorePacking::unpack((0, 0_u16));
     assert(unpacked == unconfigured, 'zero slots not unconfigured');
 
     let modes: Array<AggregationMode> = array![
@@ -300,8 +300,7 @@ fn test_independent_asset_settings_packing() {
     ];
     for aggregation_mode in modes {
         let settings = IndependentAssetSettings {
-            pair_settings: PairSettings { pair_id: -1, aggregation_mode, sources: Bounded::<u32>::MAX },
-            decimals: Bounded::<u8>::MAX,
+            pair_settings: PairSettings { pair_id: -1, aggregation_mode }, decimals: Bounded::<u8>::MAX,
         };
         let unpacked: IndependentAssetSettings = StorePacking::unpack(StorePacking::pack(settings));
         assert(unpacked == settings, 'asset settings packing failed');
@@ -310,18 +309,32 @@ fn test_independent_asset_settings_packing() {
 
 #[test]
 #[fuzzer(runs: 256, seed: 20261110)]
-fn test_independent_asset_settings_packing_round_trip(pair_id: felt252, mode: u8, sources: u32, decimals: u8) {
+fn test_independent_asset_settings_packing_round_trip(pair_id: felt252, mode: u8, decimals: u8) {
     let aggregation_mode: AggregationMode = match mode % 4 {
         0 => AggregationMode::Median,
         1 => AggregationMode::Mean,
         2 => AggregationMode::ConversionRate,
         _ => AggregationMode::Error,
     };
-    let settings = IndependentAssetSettings {
-        pair_settings: PairSettings { pair_id, aggregation_mode, sources }, decimals,
-    };
+    let settings = IndependentAssetSettings { pair_settings: PairSettings { pair_id, aggregation_mode }, decimals };
     let unpacked: IndependentAssetSettings = StorePacking::unpack(StorePacking::pack(settings));
     assert(unpacked == settings, 'asset settings round trip');
+}
+
+// Both fields keep their full packed width
+#[test]
+fn test_price_validity_thresholds_packing() {
+    let widest = PriceValidityThresholds { freshness: Bounded::<u64>::MAX, sources: Bounded::<u32>::MAX };
+    let unpacked: PriceValidityThresholds = StorePacking::unpack(StorePacking::pack(widest));
+    assert(unpacked == widest, 'thresholds packing failed');
+}
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261118)]
+fn test_price_validity_thresholds_packing_round_trip(freshness: u64, sources: u32) {
+    let thresholds = PriceValidityThresholds { freshness, sources };
+    let unpacked: PriceValidityThresholds = StorePacking::unpack(StorePacking::pack(thresholds));
+    assert(unpacked == thresholds, 'thresholds round trip');
 }
 
 // A slot never written reads as no streak, and every kind keeps its count at the full width

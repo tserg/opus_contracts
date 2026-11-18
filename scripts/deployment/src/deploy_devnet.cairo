@@ -54,7 +54,13 @@ fn main() {
         admin, mock_ekubo_oracle_extension, array![dai, usdc, usdt].span(),
     );
     let independent: ContractAddress = core_deployment::deploy_independent_adapter(
-        admin, mock_pragma, mock_pragma, ekubo, constants::PRAGMA_FRESHNESS_THRESHOLD, constants::INDEPENDENT_EPSILON,
+        admin,
+        mock_pragma,
+        mock_pragma,
+        ekubo,
+        constants::PRAGMA_FRESHNESS_THRESHOLD,
+        constants::PRAGMA_SOURCES_THRESHOLD,
+        constants::INDEPENDENT_EPSILON,
     );
     let native: ContractAddress = core_deployment::deploy_native_adapter(admin, mock_ekubo_core, ekubo, ekubo_token);
 

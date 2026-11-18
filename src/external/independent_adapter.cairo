@@ -1,4 +1,4 @@
-use opus::types::pragma::PairSettings;
+use opus::types::pragma::{PairSettings, PriceValidityThresholds};
 use starknet::ContractAddress;
 use wadray::Ray;
 
@@ -7,14 +7,14 @@ pub trait IIndependentAdapter<TContractState> {
     // getters
     fn get_ekubo_oracle(self: @TContractState) -> ContractAddress;
     fn get_epsilon(self: @TContractState) -> Ray;
-    fn get_freshness(self: @TContractState) -> u64;
     fn get_pair_settings(self: @TContractState, asset: ContractAddress) -> PairSettings;
+    fn get_price_validity_thresholds(self: @TContractState) -> PriceValidityThresholds;
     fn get_spot_oracle(self: @TContractState) -> ContractAddress;
     fn get_twap_oracle(self: @TContractState) -> ContractAddress;
     // setters
     fn set_ekubo_oracle(ref self: TContractState, ekubo_oracle: ContractAddress);
-    fn set_freshness(ref self: TContractState, freshness: u64);
     fn set_pair_settings(ref self: TContractState, asset: ContractAddress, pair_settings: PairSettings);
+    fn set_price_validity_thresholds(ref self: TContractState, freshness: u64, sources: u32);
     fn set_epsilon(ref self: TContractState, epsilon: Ray);
 }
 
@@ -34,7 +34,10 @@ pub mod independent_adapter {
     use opus::external::roles::independent_adapter_roles;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IOracle::IOracle;
-    use opus::types::pragma::{AggregationMode, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse};
+    use opus::types::pragma::{
+        AggregationMode, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse,
+        PriceValidityThresholds,
+    };
     use opus::types::{AssetInfo, BoundDirective};
     use opus::utils::math::{deviation_exceeds, pragma_price_to_wad};
     use starknet::storage::{
@@ -56,7 +59,7 @@ pub mod independent_adapter {
     pub const FRESHNESS_LOWER_BOUND: u64 = 60; // 1 minute
     pub const FRESHNESS_UPPER_BOUND: u64 = 4 * 60 * 60; // 4 hours * 60 minutes * 60 seconds
 
-    pub const SOURCES_LOWER_BOUND: u32 = 1;
+    pub const SOURCES_LOWER_BOUND: u32 = 3;
     pub const SOURCES_UPPER_BOUND: u32 = 13;
 
     // Bounds for the source-agreement tolerance epsilon (ray), shared by all independent assets
@@ -88,10 +91,14 @@ pub mod independent_adapter {
         twap_oracle: IPragmaTwapOracleDispatcher,
         // the standalone pessimistic Ekubo oracle
         ekubo_oracle: IEkuboOracleDispatcher,
+        // values used to determine if we consider a price update from the spot
+        // oracle fresh or stale:
         // `freshness` is the maximum number of seconds between block timestamp and
         // the last update timestamp (as reported by Pragma) for which we consider a
         // price update valid
-        freshness: u64,
+        // `sources` is the minimum number of data publishers used to aggregate the
+        // price value
+        price_validity_thresholds: PriceValidityThresholds,
         // A mapping between an asset's address and its pair settings in Pragma, with the asset's
         // decimals, read from the token once at configuration so that pricing makes no token calls
         // (asset address) -> (IndependentAssetSettings struct)
@@ -113,9 +120,9 @@ pub mod independent_adapter {
         EkuboOracleUpdated: EkuboOracleUpdated,
         EpsilonExceeded: EpsilonExceeded,
         EpsilonUpdated: EpsilonUpdated,
-        FreshnessUpdated: FreshnessUpdated,
         InvalidSpotPriceUpdate: InvalidSpotPriceUpdate,
         PairSettingsUpdated: PairSettingsUpdated,
+        PriceValidityThresholdsUpdated: PriceValidityThresholdsUpdated,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -152,9 +159,9 @@ pub mod independent_adapter {
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct FreshnessUpdated {
-        pub old_freshness: u64,
-        pub new_freshness: u64,
+    pub struct PriceValidityThresholdsUpdated {
+        pub old_thresholds: PriceValidityThresholds,
+        pub new_thresholds: PriceValidityThresholds,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -179,22 +186,19 @@ pub mod independent_adapter {
         twap_oracle: ContractAddress,
         ekubo_oracle: ContractAddress,
         freshness: u64,
+        sources: u32,
         epsilon: Ray,
     ) {
         self.access_control.initializer(admin, Option::Some(independent_adapter_roles::ADMIN));
 
         assert(ekubo_oracle.is_non_zero(), 'IND: Zero ekubo oracle');
-        assert(
-            FRESHNESS_LOWER_BOUND <= freshness && freshness <= FRESHNESS_UPPER_BOUND, 'IND: Freshness out of bounds',
-        );
 
         self.spot_oracle.write(IPragmaSpotOracleDispatcher { contract_address: spot_oracle });
         self.twap_oracle.write(IPragmaTwapOracleDispatcher { contract_address: twap_oracle });
         self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
-        self.freshness.write(freshness);
+        self.set_price_validity_thresholds_internal(freshness, sources);
         self.set_epsilon_internal(epsilon);
 
-        self.emit(FreshnessUpdated { old_freshness: 0, new_freshness: freshness });
         self.emit(EkuboOracleUpdated { old: Zero::zero(), new: ekubo_oracle });
     }
 
@@ -216,8 +220,8 @@ pub mod independent_adapter {
             self.ekubo_oracle.read().contract_address
         }
 
-        fn get_freshness(self: @ContractState) -> u64 {
-            self.freshness.read()
+        fn get_price_validity_thresholds(self: @ContractState) -> PriceValidityThresholds {
+            self.price_validity_thresholds.read()
         }
 
         fn get_spot_oracle(self: @ContractState) -> ContractAddress {
@@ -232,11 +236,6 @@ pub mod independent_adapter {
             self.access_control.assert_has_role(independent_adapter_roles::SET_PAIR_SETTINGS);
             assert(pair_settings.pair_id != 0, 'IND: Invalid pair ID');
             assert(asset.is_non_zero(), 'IND: Invalid asset address');
-
-            assert(
-                SOURCES_LOWER_BOUND <= pair_settings.sources && pair_settings.sources <= SOURCES_UPPER_BOUND,
-                'IND: Sources out of bounds',
-            );
 
             // doing a sanity check if Pragma actually offers a price feed
             // of the requested asset and if it's suitable for our needs
@@ -288,17 +287,9 @@ pub mod independent_adapter {
             self.emit(EkuboOracleUpdated { old, new: ekubo_oracle });
         }
 
-        fn set_freshness(ref self: ContractState, freshness: u64) {
-            self.access_control.assert_has_role(independent_adapter_roles::SET_FRESHNESS);
-            assert(
-                FRESHNESS_LOWER_BOUND <= freshness && freshness <= FRESHNESS_UPPER_BOUND,
-                'IND: Freshness out of bounds',
-            );
-
-            let old_freshness: u64 = self.freshness.read();
-            self.freshness.write(freshness);
-
-            self.emit(FreshnessUpdated { old_freshness, new_freshness: freshness });
+        fn set_price_validity_thresholds(ref self: ContractState, freshness: u64, sources: u32) {
+            self.access_control.assert_has_role(independent_adapter_roles::SET_PRICE_VALIDITY_THRESHOLDS);
+            self.set_price_validity_thresholds_internal(freshness, sources);
         }
     }
 
@@ -337,7 +328,7 @@ pub mod independent_adapter {
 
             let spot_oracle: IPragmaSpotOracleDispatcher = self.spot_oracle.read();
             let twap_oracle: IPragmaTwapOracleDispatcher = self.twap_oracle.read();
-            let freshness: u64 = self.freshness.read();
+            let price_validity_thresholds: PriceValidityThresholds = self.price_validity_thresholds.read();
             let epsilon: Ray = self.epsilon.read();
             let block_timestamp: u64 = get_block_timestamp();
             let pragma_twap_start_time: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
@@ -357,9 +348,7 @@ pub mod independent_adapter {
                 let spot_response: PragmaPricesResponse = spot_oracle
                     .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
                 let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
-                let valid: bool = is_valid_price_update(
-                    spot_response, pair_settings.sources, freshness, block_timestamp,
-                );
+                let valid: bool = is_valid_price_update(spot_response, price_validity_thresholds, block_timestamp);
 
                 // An erroring Ekubo leg means "leg unavailable", not a hard failure
                 let ekubo_price: Wad = match *ekubo_prices.pop_front().unwrap() {
@@ -433,6 +422,22 @@ pub mod independent_adapter {
 
             self.emit(EpsilonUpdated { epsilon });
         }
+
+        // Shared by the constructor and `set_price_validity_thresholds`: validates and stores
+        // the thresholds, emitting `PriceValidityThresholdsUpdated`
+        fn set_price_validity_thresholds_internal(ref self: ContractState, freshness: u64, sources: u32) {
+            assert(
+                FRESHNESS_LOWER_BOUND <= freshness && freshness <= FRESHNESS_UPPER_BOUND,
+                'IND: Freshness out of bounds',
+            );
+            assert(SOURCES_LOWER_BOUND <= sources && sources <= SOURCES_UPPER_BOUND, 'IND: Sources out of bounds');
+
+            let old_thresholds: PriceValidityThresholds = self.price_validity_thresholds.read();
+            let new_thresholds: PriceValidityThresholds = PriceValidityThresholds { freshness, sources };
+            self.price_validity_thresholds.write(new_thresholds);
+
+            self.emit(PriceValidityThresholdsUpdated { old_thresholds, new_thresholds });
+        }
     }
 
     fn fetch_twap_price(twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings, start_time: u64) -> Wad {
@@ -446,9 +451,11 @@ pub mod independent_adapter {
         pragma_price_to_wad(twap, decimals)
     }
 
-    fn is_valid_price_update(update: PragmaPricesResponse, sources: u32, freshness: u64, block_timestamp: u64) -> bool {
+    fn is_valid_price_update(
+        update: PragmaPricesResponse, required: PriceValidityThresholds, block_timestamp: u64,
+    ) -> bool {
         // check if the update is from enough sources
-        let has_enough_sources: bool = sources <= update.num_sources_aggregated;
+        let has_enough_sources: bool = required.sources <= update.num_sources_aggregated;
 
         // it is possible that the last_updated_ts is greater than the block_timestamp (in other words,
         // it is from the future from the chain's perspective), because the update timestamp is coming
@@ -469,7 +476,7 @@ pub mod independent_adapter {
 
         // the result of `block_timestamp - last_updated_timestamp` can
         // never be negative if the code reaches here
-        let is_fresh: bool = (block_timestamp - last_updated_timestamp) <= freshness;
+        let is_fresh: bool = (block_timestamp - last_updated_timestamp) <= required.freshness;
 
         has_enough_sources && is_fresh
     }

@@ -391,12 +391,19 @@ pub fn deploy_independent_adapter(
     twap_oracle: ContractAddress,
     ekubo_oracle: ContractAddress,
     freshness: u64,
+    sources: u32,
     epsilon: u128,
 ) -> ContractAddress {
     let declare_independent = declare("independent_adapter", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed independent declare');
     let calldata: Array<felt252> = array![
-        admin.into(), spot_oracle.into(), twap_oracle.into(), ekubo_oracle.into(), freshness.into(), epsilon.into(),
+        admin.into(),
+        spot_oracle.into(),
+        twap_oracle.into(),
+        ekubo_oracle.into(),
+        freshness.into(),
+        sources.into(),
+        epsilon.into(),
     ];
 
     let deploy_independent = deploy(

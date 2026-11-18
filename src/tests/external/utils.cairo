@@ -350,6 +350,7 @@ pub mod independent_utils {
             mock_pragma.contract_address.into(),
             ekubo_cfg.ekubo.into(),
             FRESHNESS.into(),
+            pragma_utils::SOURCES_THRESHOLD.into(),
             EPSILON.into(),
         ];
         let independent_class = *declare("independent_adapter").unwrap().contract_class();
@@ -376,11 +377,7 @@ pub mod independent_utils {
     //
 
     pub fn eth_pair_settings() -> PairSettings {
-        PairSettings {
-            pair_id: ETH_USD_PAIR_ID,
-            aggregation_mode: AggregationMode::Median,
-            sources: pragma_utils::SOURCES_THRESHOLD,
-        }
+        PairSettings { pair_id: ETH_USD_PAIR_ID, aggregation_mode: AggregationMode::Median }
     }
 
     // Sets a spot reading that is invalid solely due to too few aggregated sources

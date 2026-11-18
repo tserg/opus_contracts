@@ -12,7 +12,7 @@ mod test_independent_adapter {
     use opus::tests::external::utils::independent_utils::IndependentTestConfig;
     use opus::tests::external::utils::{ekubo_utils, independent_utils, pragma_utils};
     use opus::types::BoundDirective;
-    use opus::types::pragma::{AggregationMode, PairSettings, PragmaPricesResponse};
+    use opus::types::pragma::{AggregationMode, PairSettings, PragmaPricesResponse, PriceValidityThresholds};
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
     };
@@ -40,12 +40,14 @@ mod test_independent_adapter {
         );
 
         assert(class.get_name() == 'Independent', 'wrong name');
-        assert(independent.get_freshness() == independent_utils::FRESHNESS, 'wrong freshness');
         assert(independent.get_ekubo_oracle() == cfg.ekubo, 'wrong ekubo oracle');
+
+        let thresholds = independent.get_price_validity_thresholds();
+        assert(thresholds.freshness == independent_utils::FRESHNESS, 'wrong freshness');
+        assert(thresholds.sources == pragma_utils::SOURCES_THRESHOLD, 'wrong sources');
 
         let pair_settings = independent.get_pair_settings(cfg.eth);
         assert(pair_settings.pair_id == ETH_USD_PAIR_ID, 'wrong pair id');
-        assert(pair_settings.sources == pragma_utils::SOURCES_THRESHOLD, 'wrong sources');
 
         assert(independent.get_epsilon() == independent_utils::EPSILON.into(), 'wrong epsilon');
     }
@@ -72,12 +74,12 @@ mod test_independent_adapter {
 
     #[test]
     #[should_panic(expected: 'Caller missing role')]
-    fn test_set_freshness_unauthorized() {
+    fn test_set_price_validity_thresholds_unauthorized() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
         cheat_caller_address(cfg.independent, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        independent.set_freshness(independent_utils::FRESHNESS);
+        independent.set_price_validity_thresholds(independent_utils::FRESHNESS, pragma_utils::SOURCES_THRESHOLD);
     }
 
     #[test]
@@ -213,6 +215,30 @@ mod test_independent_adapter {
         assert(directive == BoundDirective::UpFrozen, 'stale reading should freeze');
     }
 
+    // The sources threshold is inclusive: a reading aggregating exactly `sources` publishers is
+    // valid (agreement exempts it), and one publisher short is sub-floor (single source, upside
+    // frozen)
+    #[test]
+    fn test_fetch_sources_boundary() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
+        let class = IOracleDispatcher { contract_address: cfg.independent };
+
+        let price: Wad = (2000 * WAD_ONE).into();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, price, get_block_timestamp());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
+
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_price_validity_thresholds(independent_utils::FRESHNESS, pragma_utils::DEFAULT_NUM_SOURCES);
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        assert(directive == BoundDirective::Exempt, 'edge reading should be valid');
+
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_price_validity_thresholds(independent_utils::FRESHNESS, pragma_utils::DEFAULT_NUM_SOURCES + 1);
+        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        assert(directive == BoundDirective::UpFrozen, 'sub-floor reading should freeze');
+    }
+
     // Invalid Pragma + all Ekubo legs zero: no usable price at all
     #[test]
     fn test_fetch_no_usable_price() {
@@ -324,12 +350,7 @@ mod test_independent_adapter {
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         IIndependentAdapterDispatcher { contract_address: cfg.independent }
             .set_pair_settings(
-                wbtc,
-                PairSettings {
-                    pair_id: WBTC_USD_PAIR_ID,
-                    aggregation_mode: AggregationMode::Median,
-                    sources: pragma_utils::SOURCES_THRESHOLD,
-                },
+                wbtc, PairSettings { pair_id: WBTC_USD_PAIR_ID, aggregation_mode: AggregationMode::Median },
             );
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_ekubo);
 
@@ -363,12 +384,6 @@ mod test_independent_adapter {
     //
     // Tests - configuration validation (ported from the retired standalone Pragma adapter)
     //
-
-    fn config_with(sources: u32) -> PairSettings {
-        let mut settings = independent_utils::eth_pair_settings();
-        settings.sources = sources;
-        settings
-    }
 
     fn set_pair_settings(cfg: IndependentTestConfig, asset: ContractAddress, settings: PairSettings) {
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
@@ -548,47 +563,6 @@ mod test_independent_adapter {
     }
 
     #[test]
-    #[should_panic(expected: 'IND: Sources out of bounds')]
-    fn test_set_pair_settings_sources_too_low_fail() {
-        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
-
-        let settings = config_with(independent_contract::SOURCES_LOWER_BOUND - 1);
-        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_pair_settings(cfg.eth, settings);
-    }
-
-    #[test]
-    #[should_panic(expected: 'IND: Sources out of bounds')]
-    fn test_set_pair_settings_sources_too_high_fail() {
-        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
-
-        let settings = config_with(independent_contract::SOURCES_UPPER_BOUND + 1);
-        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_pair_settings(cfg.eth, settings);
-    }
-
-    // sources at both inclusive bounds are accepted
-    #[test]
-    fn test_set_pair_settings_sources_boundary_pass() {
-        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
-
-        let settings = config_with(independent_contract::SOURCES_LOWER_BOUND);
-        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_pair_settings(cfg.eth, settings);
-        let stored = independent.get_pair_settings(cfg.eth);
-        assert(stored.sources == independent_contract::SOURCES_LOWER_BOUND, 'wrong lower boundary');
-
-        let settings = config_with(independent_contract::SOURCES_UPPER_BOUND);
-        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_pair_settings(cfg.eth, settings);
-        let stored = independent.get_pair_settings(cfg.eth);
-        assert(stored.sources == independent_contract::SOURCES_UPPER_BOUND, 'wrong upper boundary');
-    }
-
-    #[test]
     #[should_panic(expected: 'IND: Epsilon out of bounds')]
     fn test_set_epsilon_too_low_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
@@ -610,26 +584,28 @@ mod test_independent_adapter {
         independent.set_epsilon(epsilon);
     }
 
-
     #[test]
-    fn test_set_freshness_pass() {
+    fn test_set_price_validity_thresholds_pass() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
         let mut spy = spy_events();
 
-        let new_freshness: u64 = 5 * 60;
+        let new_thresholds = PriceValidityThresholds { freshness: 5 * 60, sources: 8 };
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_freshness(new_freshness);
-        assert(independent.get_freshness() == new_freshness, 'wrong freshness');
+        independent.set_price_validity_thresholds(new_thresholds.freshness, new_thresholds.sources);
+        assert(independent.get_price_validity_thresholds() == new_thresholds, 'wrong thresholds');
 
         spy
             .assert_emitted(
                 @array![
                     (
                         cfg.independent,
-                        independent_contract::Event::FreshnessUpdated(
-                            independent_contract::FreshnessUpdated {
-                                old_freshness: independent_utils::FRESHNESS, new_freshness,
+                        independent_contract::Event::PriceValidityThresholdsUpdated(
+                            independent_contract::PriceValidityThresholdsUpdated {
+                                old_thresholds: PriceValidityThresholds {
+                                    freshness: independent_utils::FRESHNESS, sources: pragma_utils::SOURCES_THRESHOLD,
+                                },
+                                new_thresholds,
                             },
                         ),
                     ),
@@ -637,24 +613,69 @@ mod test_independent_adapter {
             );
     }
 
+    // thresholds at both inclusive bounds are accepted
     #[test]
-    #[should_panic(expected: 'IND: Freshness out of bounds')]
-    fn test_set_freshness_too_low_fail() {
+    fn test_set_price_validity_thresholds_boundary_pass() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
+        let lower = PriceValidityThresholds {
+            freshness: independent_contract::FRESHNESS_LOWER_BOUND, sources: independent_contract::SOURCES_LOWER_BOUND,
+        };
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_freshness(independent_contract::FRESHNESS_LOWER_BOUND - 1);
+        independent.set_price_validity_thresholds(lower.freshness, lower.sources);
+        assert(independent.get_price_validity_thresholds() == lower, 'wrong lower boundary');
+
+        let upper = PriceValidityThresholds {
+            freshness: independent_contract::FRESHNESS_UPPER_BOUND, sources: independent_contract::SOURCES_UPPER_BOUND,
+        };
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_price_validity_thresholds(upper.freshness, upper.sources);
+        assert(independent.get_price_validity_thresholds() == upper, 'wrong upper boundary');
     }
 
     #[test]
     #[should_panic(expected: 'IND: Freshness out of bounds')]
-    fn test_set_freshness_too_high_fail() {
+    fn test_set_price_validity_thresholds_freshness_too_low_fail() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
 
+        let invalid_freshness: u64 = independent_contract::FRESHNESS_LOWER_BOUND - 1;
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
-        independent.set_freshness(independent_contract::FRESHNESS_UPPER_BOUND + 1);
+        independent.set_price_validity_thresholds(invalid_freshness, pragma_utils::SOURCES_THRESHOLD);
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Freshness out of bounds')]
+    fn test_set_price_validity_thresholds_freshness_too_high_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
+
+        let invalid_freshness: u64 = independent_contract::FRESHNESS_UPPER_BOUND + 1;
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_price_validity_thresholds(invalid_freshness, pragma_utils::SOURCES_THRESHOLD);
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Sources out of bounds')]
+    fn test_set_price_validity_thresholds_sources_too_low_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
+
+        let invalid_sources: u32 = independent_contract::SOURCES_LOWER_BOUND - 1;
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_price_validity_thresholds(independent_utils::FRESHNESS, invalid_sources);
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Sources out of bounds')]
+    fn test_set_price_validity_thresholds_sources_too_high_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
+
+        let invalid_sources: u32 = independent_contract::SOURCES_UPPER_BOUND + 1;
+        cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
+        independent.set_price_validity_thresholds(independent_utils::FRESHNESS, invalid_sources);
     }
 
     // A reading timestamped in the future (publisher/sequencer clock skew) stays valid as
