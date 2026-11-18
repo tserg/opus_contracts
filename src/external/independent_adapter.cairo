@@ -234,7 +234,7 @@ pub mod independent_adapter {
 
         fn set_pair_settings(ref self: ContractState, asset: ContractAddress, pair_settings: PairSettings) {
             self.access_control.assert_has_role(independent_adapter_roles::SET_PAIR_SETTINGS);
-            assert(pair_settings.pair_id != 0, 'IND: Invalid pair ID');
+            assert(pair_settings.pair_id.is_non_zero(), 'IND: Invalid pair ID');
             assert(asset.is_non_zero(), 'IND: Invalid asset address');
 
             // doing a sanity check if Pragma actually offers a price feed
@@ -308,23 +308,23 @@ pub mod independent_adapter {
         ) -> Span<Result<(Wad, BoundDirective), felt252>> {
             // An unknown asset is the Seer's cue to skip (loop-safe, not a panic) and needs no
             // Ekubo leg; the Ekubo legs of all known assets are priced in one call, with the
-            // decimals cached at configuration
-            let mut settings_per_asset: Array<PairSettings> = Default::default();
+            // decimals cached at configuration. Assets sharing a Pragma pair (tBTC, SolvBTC and
+            // uniBTC all price on BTC/USD) share one reading of it
+            let mut distinct_pairs: Array<PairSettings> = Default::default();
+            let mut pair_index_per_asset: Array<Option<u32>> = Default::default();
             let mut known_assets: Array<AssetInfo> = Default::default();
             for asset in assets {
                 let asset: ContractAddress = *asset;
                 let asset_settings: IndependentAssetSettings = self.asset_settings.read(asset);
                 let pair_settings: PairSettings = asset_settings.pair_settings;
-                if pair_settings.pair_id.is_non_zero() {
-                    known_assets.append(AssetInfo { address: asset, decimals: asset_settings.decimals });
+                if pair_settings.pair_id.is_zero() {
+                    pair_index_per_asset.append(Option::None);
+                    continue;
                 }
-                settings_per_asset.append(pair_settings);
+
+                known_assets.append(AssetInfo { address: asset, decimals: asset_settings.decimals });
+                pair_index_per_asset.append(Option::Some(distinct_pair_index(ref distinct_pairs, pair_settings)));
             }
-            let mut ekubo_prices: Span<Result<Wad, felt252>> = if known_assets.is_empty() {
-                array![].span()
-            } else {
-                self.ekubo_oracle.read().fetch_prices(known_assets.span())
-            };
 
             let spot_oracle: IPragmaSpotOracleDispatcher = self.spot_oracle.read();
             let twap_oracle: IPragmaTwapOracleDispatcher = self.twap_oracle.read();
@@ -333,49 +333,21 @@ pub mod independent_adapter {
             let block_timestamp: u64 = get_block_timestamp();
             let pragma_twap_start_time: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
 
-            let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
-            let mut settings_per_asset: Span<PairSettings> = settings_per_asset.span();
-            for asset in assets {
-                let asset: ContractAddress = *asset;
-                let pair_settings: PairSettings = *settings_per_asset.pop_front().unwrap();
-                if pair_settings.pair_id.is_zero() {
-                    results.append(Result::Err('IND: Unknown asset'));
-                    continue;
-                }
-
+            // Each distinct pair's pessimistic Pragma price, or `None` if its spot reading is invalid
+            let mut pragma_prices: Array<Option<Wad>> = Default::default();
+            for pair_settings in distinct_pairs {
                 // The raw spot reading is always taken: its validity picks the path, and an
                 // invalid reading is reported
                 let spot_response: PragmaPricesResponse = spot_oracle
                     .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
                 let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
-                let valid: bool = is_valid_price_update(spot_response, price_validity_thresholds, block_timestamp);
 
-                // An erroring Ekubo leg means "leg unavailable", not a hard failure
-                let ekubo_price: Wad = match *ekubo_prices.pop_front().unwrap() {
-                    Result::Ok(price) => price,
-                    Result::Err(error) => {
-                        self.emit(EkuboOracleErrored { asset, error });
-                        Zero::zero()
-                    },
-                };
-
-                let result: Result<(Wad, BoundDirective), felt252> = if valid {
+                let pragma_price: Option<Wad> = if is_valid_price_update(
+                    spot_response, price_validity_thresholds, block_timestamp,
+                ) {
                     let twap_price: Wad = fetch_twap_price(twap_oracle, pair_settings, pragma_twap_start_time);
-                    let pragma_price: Wad = min(spot_price, twap_price);
 
-                    let directive: BoundDirective = if ekubo_price.is_zero() {
-                        // listing invariant (every Independent yang has an Ekubo pool) violated;
-                        // defensive: price from Pragma, but never exempt from the guard
-                        BoundDirective::Standard
-                    } else if deviation_exceeds(ekubo_price, pragma_price, epsilon) {
-                        self.emit(EpsilonExceeded { asset, pragma: pragma_price, ekubo: ekubo_price });
-
-                        BoundDirective::Standard
-                    } else {
-                        BoundDirective::Exempt
-                    };
-
-                    Result::Ok((pragma_price, directive))
+                    Option::Some(min(spot_price, twap_price))
                 } else {
                     self
                         .emit(
@@ -388,15 +360,64 @@ pub mod independent_adapter {
                             },
                         );
 
-                    if ekubo_price.is_zero() {
-                        Result::Err('IND: No usable price')
-                    } else {
-                        // No valid primary reading: the Ekubo candidate is a single unvalidated
-                        // source, so it may never move the price up. The invalid reading is NOT
-                        // consulted as a verification baseline — a sub-floor-sources price field
-                        // is publisher-chosen, and agreeing with it must grant nothing.
-                        Result::Ok((ekubo_price, BoundDirective::UpFrozen))
-                    }
+                    Option::None
+                };
+                pragma_prices.append(pragma_price);
+            }
+            
+            let mut ekubo_prices: Span<Result<Wad, felt252>> = if known_assets.is_empty() {
+                array![].span()
+            } else {
+                self.ekubo_oracle.read().fetch_prices(known_assets.span())
+            };
+            let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
+            let mut pair_index_per_asset: Span<Option<u32>> = pair_index_per_asset.span();
+            for asset in assets {
+                let asset: ContractAddress = *asset;
+                let pair_index: u32 = match *pair_index_per_asset.pop_front().unwrap() {
+                    Option::Some(pair_index) => pair_index,
+                    Option::None => {
+                        results.append(Result::Err('IND: Unknown asset'));
+                        continue;
+                    },
+                };
+
+                // An erroring Ekubo leg means "leg unavailable", not a hard failure
+                let ekubo_price: Wad = match *ekubo_prices.pop_front().unwrap() {
+                    Result::Ok(price) => price,
+                    Result::Err(error) => {
+                        self.emit(EkuboOracleErrored { asset, error });
+                        Zero::zero()
+                    },
+                };
+
+                let result: Result<(Wad, BoundDirective), felt252> = match *pragma_prices.at(pair_index) {
+                    Option::Some(pragma_price) => {
+                        let directive: BoundDirective = if ekubo_price.is_zero() {
+                            // listing invariant (every Independent yang has an Ekubo pool) violated;
+                            // defensive: price from Pragma, but never exempt from the guard
+                            BoundDirective::Standard
+                        } else if deviation_exceeds(ekubo_price, pragma_price, epsilon) {
+                            self.emit(EpsilonExceeded { asset, pragma: pragma_price, ekubo: ekubo_price });
+
+                            BoundDirective::Standard
+                        } else {
+                            BoundDirective::Exempt
+                        };
+
+                        Result::Ok((pragma_price, directive))
+                    },
+                    Option::None => {
+                        if ekubo_price.is_zero() {
+                            Result::Err('IND: No usable price')
+                        } else {
+                            // No valid primary reading: the Ekubo candidate is a single unvalidated
+                            // source, so it may never move the price up. The invalid reading is NOT
+                            // consulted as a verification baseline — a sub-floor-sources price field
+                            // is publisher-chosen, and agreeing with it must grant nothing.
+                            Result::Ok((ekubo_price, BoundDirective::UpFrozen))
+                        }
+                    },
                 };
                 results.append(result);
             }
@@ -438,6 +459,23 @@ pub mod independent_adapter {
 
             self.emit(PriceValidityThresholdsUpdated { old_thresholds, new_thresholds });
         }
+    }
+
+    // The position of `pair_settings` among the batch's distinct pairs, appended if new. A pair is
+    // its ID and aggregation mode together, as Pragma's `get_data` answers by both
+    fn distinct_pair_index(ref distinct_pairs: Array<PairSettings>, pair_settings: PairSettings) -> u32 {
+        let mut index: u32 = 0;
+        for distinct_pair in distinct_pairs.span() {
+            if *distinct_pair == pair_settings {
+                break;
+            }
+            index += 1;
+        }
+        if index == distinct_pairs.len() {
+            distinct_pairs.append(pair_settings);
+        }
+
+        index
     }
 
     fn fetch_twap_price(twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings, start_time: u64) -> Wad {

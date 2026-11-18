@@ -13,8 +13,10 @@ mod test_independent_adapter {
     use opus::tests::external::utils::{ekubo_utils, independent_utils, pragma_utils};
     use opus::types::BoundDirective;
     use opus::types::pragma::{AggregationMode, PairSettings, PragmaPricesResponse, PriceValidityThresholds};
+    use snforge_std::trace::{CallTrace, get_call_trace};
     use snforge_std::{
-        CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
+        CheatSpan, EventSpyAssertionsTrait, EventSpyTrait, EventsFilterTrait, cheat_caller_address, spy_events,
+        start_cheat_block_timestamp_global,
     };
     use starknet::{ContractAddress, get_block_timestamp};
     use wadray::{WAD_ONE, Wad};
@@ -379,6 +381,112 @@ mod test_independent_adapter {
                     ),
                 ],
             );
+    }
+
+    // Calls to `selector` on `contract` anywhere in `trace`
+    fn count_calls(trace: @CallTrace, contract: ContractAddress, selector: felt252) -> u32 {
+        let mut count: u32 = 0;
+        for nested_call in trace.nested_calls.span() {
+            let entry_point = nested_call.entry_point;
+            if *entry_point.contract_address == contract && *entry_point.entry_point_selector == selector {
+                count += 1;
+            }
+            count += count_calls(nested_call, contract, selector);
+        }
+
+        count
+    }
+
+    // Assets sharing a pair share one Pragma reading of it, spot and TWAP, and each is still judged
+    // against its own Ekubo leg; the same pair ID under another aggregation mode is another reading
+    #[test]
+    fn test_fetch_shared_pair_read_once() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let unknown: ContractAddress = common::deploy_token(
+            'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+
+        // WETH shares ETH's pair, its Ekubo leg 5% above Pragma (beyond the 3% epsilon); METH shares
+        // the pair ID under the mean
+        let weth: ContractAddress = common::deploy_token(
+            'Wrapped Ether', 'WETH', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        set_pair_settings(cfg, weth, independent_utils::eth_pair_settings());
+        let meth: ContractAddress = common::deploy_token(
+            'Mean Ether', 'METH', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        let mean_settings = PairSettings {
+            aggregation_mode: AggregationMode::Mean, ..independent_utils::eth_pair_settings(),
+        };
+        set_pair_settings(cfg, meth, mean_settings);
+
+        let wbtc: ContractAddress = common::wbtc_token_deploy(Option::None);
+        let wbtc_price: Wad = (20000 * WAD_ONE).into();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, wbtc, wbtc_price, get_block_timestamp());
+        set_pair_settings(
+            cfg, wbtc, PairSettings { pair_id: WBTC_USD_PAIR_ID, aggregation_mode: AggregationMode::Median },
+        );
+
+        let eth_price: Wad = (2000 * WAD_ONE).into();
+        let weth_ekubo: Wad = (2100 * WAD_ONE).into();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, eth_price, get_block_timestamp());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_price);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, weth, cfg.quote_tokens, weth_ekubo);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, meth, cfg.quote_tokens, eth_price);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_price);
+
+        let results = class.fetch(array![cfg.eth, unknown, weth, wbtc, cfg.eth, meth].span());
+
+        // ETH/USD under the median, WBTC/USD, and ETH/USD under the mean: one reading each
+        let trace: CallTrace = get_call_trace();
+        let fetch_call: @CallTrace = trace.nested_calls.at(trace.nested_calls.len() - 1);
+        assert(*fetch_call.entry_point.entry_point_selector == selector!("fetch"), 'not the fetch call');
+        let mock_pragma: ContractAddress = cfg.mock_pragma.contract_address;
+        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data")), 3, "wrong spot reads");
+        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("calculate_twap")), 3, "wrong TWAP reads");
+
+        assert_eq!(results.len(), 6, "wrong result count");
+        assert((*results.at(0)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong eth result');
+        assert((*results.at(1)).unwrap_err() == 'IND: Unknown asset', 'unknown should fail');
+        assert((*results.at(2)).unwrap() == (eth_price, BoundDirective::Standard), 'wrong weth result');
+        assert((*results.at(3)).unwrap() == (wbtc_price, BoundDirective::Exempt), 'wrong wbtc result');
+        assert((*results.at(4)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong repeated eth result');
+        assert((*results.at(5)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong meth result');
+    }
+
+    // A shared pair's invalid reading is reported once, and each asset on it prices from its own
+    // Ekubo leg with the upside frozen
+    #[test]
+    fn test_fetch_shared_invalid_pair_reported_once() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let weth: ContractAddress = common::deploy_token(
+            'Wrapped Ether', 'WETH', 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        set_pair_settings(cfg, weth, independent_utils::eth_pair_settings());
+
+        let eth_ekubo: Wad = (2010 * WAD_ONE).into();
+        let weth_ekubo: Wad = (1990 * WAD_ONE).into();
+        independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2000 * WAD_ONE).into(), get_block_timestamp());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_ekubo);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, weth, cfg.quote_tokens, weth_ekubo);
+
+        let mut spy = spy_events();
+        let results = class.fetch(array![cfg.eth, weth].span());
+
+        assert((*results.at(0)).unwrap() == (eth_ekubo, BoundDirective::UpFrozen), 'wrong eth result');
+        assert((*results.at(1)).unwrap() == (weth_ekubo, BoundDirective::UpFrozen), 'wrong weth result');
+
+        let events = spy.get_events().emitted_by(cfg.independent).events;
+        let mut reports: u32 = 0;
+        for emitted in events.span() {
+            let (_, event) = emitted;
+            if *event.keys.at(0) == selector!("InvalidSpotPriceUpdate") {
+                reports += 1;
+            }
+        }
+        assert_eq!(reports, 1, "invalid reading not reported once");
     }
 
     //
