@@ -230,9 +230,10 @@ pub struct AssetInfo {
 pub mod pragma {
     use core::traits::DivRem;
     use starknet::storage_access::StorePacking;
+    use wadray::Wad;
     use super::{TWO_POW_64_U128, TWO_POW_8_U16};
 
-    #[derive(Copy, Drop, PartialEq, Serde)]
+    #[derive(Copy, Drop, Hash, PartialEq, Serde)]
     pub enum AggregationMode {
         Median,
         Mean,
@@ -254,6 +255,16 @@ pub mod pragma {
         pub last_updated_timestamp: u64,
         pub num_sources_aggregated: u32,
         pub expiration_timestamp: Option<u64>,
+    }
+
+    // Pragma's record of a pair's aggregate at a point in time; a pair's TWAP is computed from the
+    // checkpoints in its window
+    #[derive(Copy, Drop, Serde)]
+    pub struct Checkpoint {
+        pub timestamp: u64,
+        pub value: u128,
+        pub aggregation_mode: AggregationMode,
+        pub num_sources_aggregated: u32,
     }
 
     #[derive(Copy, Drop, PartialEq, Serde)]
@@ -326,6 +337,39 @@ pub mod pragma {
 
             IndependentAssetSettings {
                 pair_settings: PairSettings { pair_id, aggregation_mode }, decimals: decimals.try_into().unwrap(),
+            }
+        }
+    }
+
+    // A pair's TWAP depends only on the checkpoints at the two ends of its window, so a reading stands
+    // until Pragma adds a checkpoint (`latest_checkpoint_index` moves) or the window's start reaches the
+    // next checkpoint (at `valid_until`)
+    #[derive(Copy, Drop, PartialEq)]
+    pub struct TwapReading {
+        pub twap: Wad,
+        pub latest_checkpoint_index: u64,
+        pub valid_until: u64,
+    }
+
+    // Two slots instead of the derived three: the TWAP takes the low limb, and the checkpoint index
+    // (bits 0-63) and the expiry (bits 64-127) share the high one, so a pair never read has expired
+    impl TwapReadingStorePacking of StorePacking<TwapReading, u256> {
+        fn pack(value: TwapReading) -> u256 {
+            u256 {
+                low: value.twap.into(),
+                high: value.latest_checkpoint_index.into() + value.valid_until.into() * TWO_POW_64_U128,
+            }
+        }
+
+        fn unpack(value: u256) -> TwapReading {
+            let (valid_until, latest_checkpoint_index): (u128, u128) = DivRem::div_rem(
+                value.high, TWO_POW_64_U128.try_into().unwrap(),
+            );
+
+            TwapReading {
+                twap: value.low.into(),
+                latest_checkpoint_index: latest_checkpoint_index.try_into().unwrap(),
+                valid_until: valid_until.try_into().unwrap(),
             }
         }
     }

@@ -24,6 +24,20 @@ pub trait IPragmaSpotOracle<TContractState> {
     fn get_data(
         self: @TContractState, data_type: pragma::DataType, aggregation_mode: pragma::AggregationMode,
     ) -> pragma::PragmaPricesResponse;
+    // The index of the pair's latest checkpoint, and whether it has any
+    fn get_latest_checkpoint_index(
+        self: @TContractState, data_type: pragma::DataType, aggregation_mode: pragma::AggregationMode,
+    ) -> (u64, bool);
+    // The pair's last checkpoint at or before `timestamp`, and its index
+    fn get_last_checkpoint_before(
+        self: @TContractState, data_type: pragma::DataType, timestamp: u64, aggregation_mode: pragma::AggregationMode,
+    ) -> (pragma::Checkpoint, u64);
+    fn get_checkpoint(
+        self: @TContractState,
+        data_type: pragma::DataType,
+        checkpoint_index: u64,
+        aggregation_mode: pragma::AggregationMode,
+    ) -> pragma::Checkpoint;
 }
 
 #[starknet::interface]

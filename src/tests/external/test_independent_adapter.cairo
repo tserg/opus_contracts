@@ -24,6 +24,8 @@ mod test_independent_adapter {
     // An unconfigured pair, so probe tests control every Pragma response
     const TEST_PAIR_ID: felt252 = 'TST/USD';
 
+    const ONE_DAY: u64 = 24 * 60 * 60;
+
     //
     // Tests - Deployment and setters
     //
@@ -487,6 +489,77 @@ mod test_independent_adapter {
             }
         }
         assert_eq!(reports, 1, "invalid reading not reported once");
+    }
+
+    // ETH/USD checkpoints a day before the TWAP window opens, a day into it and a day ago: the window
+    // starts at the first and moves on to the second a day from now
+    fn mock_eth_checkpoints(cfg: IndependentTestConfig) {
+        let window_start: u64 = get_block_timestamp() - independent_contract::PRAGMA_TWAP_DURATION;
+        cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, window_start - ONE_DAY);
+        cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, window_start + ONE_DAY);
+        cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, get_block_timestamp() - ONE_DAY);
+    }
+
+    // A fresh ETH/USD spot reading, with Pragma's TWAP set to `twap`
+    fn mock_eth_spot_and_twap(cfg: IndependentTestConfig, spot: Wad, twap: Wad) {
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, spot, get_block_timestamp());
+        cfg
+            .mock_pragma
+            .next_calculate_twap(
+                ETH_USD_PAIR_ID, (pragma_utils::convert_price_to_pragma_scale(twap), PRAGMA_DECIMALS.into()),
+            );
+    }
+
+    fn fetch_eth_price(cfg: IndependentTestConfig) -> Wad {
+        let (price, _) = common::fetch_one(IOracleDispatcher { contract_address: cfg.independent }, cfg.eth).unwrap();
+
+        price
+    }
+
+    // A pair's TWAP depends only on the checkpoints at its window's ends, so its reading is reused
+    // until Pragma adds a checkpoint, though Pragma's TWAP is set to move in between
+    #[test]
+    fn test_fetch_reuses_twap_until_new_checkpoint() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        mock_eth_checkpoints(cfg);
+        let spot: Wad = (2000 * WAD_ONE).into();
+        let first_twap: Wad = (1900 * WAD_ONE).into();
+        let second_twap: Wad = (1800 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+
+        mock_eth_spot_and_twap(cfg, spot, first_twap);
+        assert_eq!(fetch_eth_price(cfg), first_twap, "wrong first TWAP");
+
+        start_cheat_block_timestamp_global(get_block_timestamp() + 60 * 60);
+        mock_eth_spot_and_twap(cfg, spot, second_twap);
+        assert_eq!(fetch_eth_price(cfg), first_twap, "TWAP not reused");
+
+        cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, get_block_timestamp());
+        assert_eq!(fetch_eth_price(cfg), second_twap, "TWAP not read after a new checkpoint");
+    }
+
+    // The reading also expires, without a new checkpoint, at the second the window's start reaches
+    // the next checkpoint
+    #[test]
+    fn test_fetch_rereads_twap_when_window_start_moves() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        mock_eth_checkpoints(cfg);
+        let now: u64 = get_block_timestamp();
+        let spot: Wad = (2000 * WAD_ONE).into();
+        let first_twap: Wad = (1900 * WAD_ONE).into();
+        let second_twap: Wad = (1800 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+
+        mock_eth_spot_and_twap(cfg, spot, first_twap);
+        assert_eq!(fetch_eth_price(cfg), first_twap, "wrong first TWAP");
+
+        start_cheat_block_timestamp_global(now + ONE_DAY - 1);
+        mock_eth_spot_and_twap(cfg, spot, second_twap);
+        assert_eq!(fetch_eth_price(cfg), first_twap, "TWAP not reused before the move");
+
+        start_cheat_block_timestamp_global(now + ONE_DAY);
+        mock_eth_spot_and_twap(cfg, spot, second_twap);
+        assert_eq!(fetch_eth_price(cfg), second_twap, "TWAP not read when the window moved");
     }
 
     //

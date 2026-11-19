@@ -19,13 +19,16 @@ pub trait IMockPragma<TContractState> {
     fn next_get_valid_data(ref self: TContractState, pair_id: felt252, price: u128, num_sources: u32);
     // Note that `calculate_twap()` is part of `IPragmaTwapOracleDispatcher`
     fn next_calculate_twap(ref self: TContractState, pair_id: felt252, response: (u128, u32));
+    // Appends a checkpoint at `timestamp`, later than the pair's last; the mock's TWAP stays the one
+    // set by `next_calculate_twap`
+    fn next_checkpoint(ref self: TContractState, pair_id: felt252, timestamp: u64);
 }
 
 #[starknet::contract]
 pub mod mock_pragma {
     use opus::constants::PRAGMA_DECIMALS;
     use opus::external::interfaces::{IPragmaSpotOracle, IPragmaTwapOracle};
-    use opus::types::pragma::{AggregationMode, DataType, PragmaPricesResponse};
+    use opus::types::pragma::{AggregationMode, Checkpoint, DataType, PragmaPricesResponse};
     use starknet::get_block_timestamp;
     use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
     use super::{IMockPragma, PragmaPricesResponseWrapper};
@@ -36,6 +39,10 @@ pub mod mock_pragma {
         get_data_response: Map<felt252, PragmaPricesResponseWrapper>,
         // Mapping from pair ID to TWAP price response for calculate_twap
         calculate_twap_response: Map<felt252, (u128, u32)>,
+        // Number of checkpoints per pair ID, for every aggregation mode
+        checkpoint_counts: Map<felt252, u64>,
+        // (pair ID, checkpoint index) -> checkpoint timestamp
+        checkpoint_timestamps: Map<(felt252, u64), u64>,
     }
 
     #[abi(embed_v0)]
@@ -71,6 +78,12 @@ pub mod mock_pragma {
         fn next_calculate_twap(ref self: ContractState, pair_id: felt252, response: (u128, u32)) {
             self.calculate_twap_response.write(pair_id, response);
         }
+
+        fn next_checkpoint(ref self: ContractState, pair_id: felt252, timestamp: u64) {
+            let count: u64 = self.checkpoint_counts.read(pair_id);
+            self.checkpoint_timestamps.write((pair_id, count), timestamp);
+            self.checkpoint_counts.write(pair_id, count + 1);
+        }
     }
 
     #[abi(embed_v0)]
@@ -93,6 +106,39 @@ pub mod mock_pragma {
                 _ => { core::panic_with_felt252('only spot') },
             }
         }
+
+        fn get_latest_checkpoint_index(
+            self: @ContractState, data_type: DataType, aggregation_mode: AggregationMode,
+        ) -> (u64, bool) {
+            let count: u64 = self.checkpoint_counts.read(spot_pair_id(data_type));
+            if count == 0 {
+                (0, false)
+            } else {
+                (count - 1, true)
+            }
+        }
+
+        // As Pragma's search: the last checkpoint at or before `timestamp`, or the first if none is
+        fn get_last_checkpoint_before(
+            self: @ContractState, data_type: DataType, timestamp: u64, aggregation_mode: AggregationMode,
+        ) -> (Checkpoint, u64) {
+            let pair_id: felt252 = spot_pair_id(data_type);
+            let mut index: u64 = self.checkpoint_counts.read(pair_id);
+            while index != 0 {
+                index -= 1;
+                if self.checkpoint_timestamps.read((pair_id, index)) <= timestamp {
+                    break;
+                }
+            }
+
+            (checkpoint_at(self, pair_id, index, aggregation_mode), index)
+        }
+
+        fn get_checkpoint(
+            self: @ContractState, data_type: DataType, checkpoint_index: u64, aggregation_mode: AggregationMode,
+        ) -> Checkpoint {
+            checkpoint_at(self, spot_pair_id(data_type), checkpoint_index, aggregation_mode)
+        }
     }
 
     #[abi(embed_v0)]
@@ -104,6 +150,24 @@ pub mod mock_pragma {
                 DataType::SpotEntry(pair_id) => { self.calculate_twap_response.read(pair_id) },
                 _ => { core::panic_with_felt252('only spot') },
             }
+        }
+    }
+
+    fn spot_pair_id(data_type: DataType) -> felt252 {
+        match data_type {
+            DataType::SpotEntry(pair_id) => pair_id,
+            _ => core::panic_with_felt252('only spot'),
+        }
+    }
+
+    fn checkpoint_at(
+        self: @ContractState, pair_id: felt252, index: u64, aggregation_mode: AggregationMode,
+    ) -> Checkpoint {
+        Checkpoint {
+            timestamp: self.checkpoint_timestamps.read((pair_id, index)),
+            value: 0,
+            aggregation_mode,
+            num_sources_aggregated: 0,
         }
     }
 }

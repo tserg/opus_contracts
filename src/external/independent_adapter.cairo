@@ -35,8 +35,8 @@ pub mod independent_adapter {
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IOracle::IOracle;
     use opus::types::pragma::{
-        AggregationMode, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse,
-        PriceValidityThresholds,
+        AggregationMode, Checkpoint, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse,
+        PriceValidityThresholds, TwapReading,
     };
     use opus::types::{AssetInfo, BoundDirective};
     use opus::utils::math::{deviation_exceeds, pragma_price_to_wad};
@@ -103,6 +103,9 @@ pub mod independent_adapter {
         // decimals, read from the token once at configuration so that pricing makes no token calls
         // (asset address) -> (IndependentAssetSettings struct)
         asset_settings: Map<ContractAddress, IndependentAssetSettings>,
+        // Each pair's last TWAP, with what it stands on
+        // ((pair ID, aggregation mode)) -> (TwapReading struct)
+        twap_readings: Map<(felt252, AggregationMode), TwapReading>,
         // Source-agreement tolerance (ray), shared by all independent assets; the single
         // tolerance of this adapter — it gates the Exempt path (and nothing else)
         epsilon: Ray,
@@ -331,7 +334,6 @@ pub mod independent_adapter {
             let price_validity_thresholds: PriceValidityThresholds = self.price_validity_thresholds.read();
             let epsilon: Ray = self.epsilon.read();
             let block_timestamp: u64 = get_block_timestamp();
-            let pragma_twap_start_time: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
 
             // Each distinct pair's pessimistic Pragma price, or `None` if its spot reading is invalid
             let mut pragma_prices: Array<Option<Wad>> = Default::default();
@@ -345,7 +347,8 @@ pub mod independent_adapter {
                 let pragma_price: Option<Wad> = if is_valid_price_update(
                     spot_response, price_validity_thresholds, block_timestamp,
                 ) {
-                    let twap_price: Wad = fetch_twap_price(twap_oracle, pair_settings, pragma_twap_start_time);
+                    let twap_price: Wad = self
+                        .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
 
                     Option::Some(min(spot_price, twap_price))
                 } else {
@@ -364,7 +367,7 @@ pub mod independent_adapter {
                 };
                 pragma_prices.append(pragma_price);
             }
-            
+
             let mut ekubo_prices: Span<Result<Wad, felt252>> = if known_assets.is_empty() {
                 array![].span()
             } else {
@@ -459,6 +462,43 @@ pub mod independent_adapter {
 
             self.emit(PriceValidityThresholdsUpdated { old_thresholds, new_thresholds });
         }
+
+        // A pair's TWAP depends only on the checkpoints at the two ends of its window, so its last reading
+        // stands until Pragma adds a checkpoint or the window's start reaches the next one
+        fn read_twap_price(
+            ref self: ContractState,
+            spot_oracle: IPragmaSpotOracleDispatcher,
+            twap_oracle: IPragmaTwapOracleDispatcher,
+            pair_settings: PairSettings,
+            block_timestamp: u64,
+        ) -> Wad {
+            let pair: (felt252, AggregationMode) = (pair_settings.pair_id, pair_settings.aggregation_mode);
+            let data_type: DataType = DataType::SpotEntry(pair_settings.pair_id);
+            let (latest_checkpoint_index, _): (u64, bool) = spot_oracle
+                .get_latest_checkpoint_index(data_type, pair_settings.aggregation_mode);
+            let last_reading: TwapReading = self.twap_readings.read(pair);
+            if last_reading.latest_checkpoint_index == latest_checkpoint_index
+                && block_timestamp < last_reading.valid_until {
+                return last_reading.twap;
+            }
+
+            let window_start: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
+            let (pragma_twap, decimals): (u128, u32) = twap_oracle
+                .calculate_twap(data_type, pair_settings.aggregation_mode, PRAGMA_TWAP_DURATION, window_start);
+            let twap: Wad = pragma_price_to_wad(pragma_twap, decimals);
+
+            // The window starts at the last checkpoint at or before `window_start`, so it moves on once
+            // `window_start` reaches the next one
+            let (_, window_start_index): (Checkpoint, u64) = spot_oracle
+                .get_last_checkpoint_before(data_type, window_start, pair_settings.aggregation_mode);
+            let next_checkpoint: Checkpoint = spot_oracle
+                .get_checkpoint(data_type, window_start_index + 1, pair_settings.aggregation_mode);
+            let valid_until: u64 = next_checkpoint.timestamp + PRAGMA_TWAP_DURATION;
+
+            self.twap_readings.write(pair, TwapReading { twap, latest_checkpoint_index, valid_until });
+
+            twap
+        }
     }
 
     // The position of `pair_settings` among the batch's distinct pairs, appended if new. A pair is
@@ -476,17 +516,6 @@ pub mod independent_adapter {
         }
 
         index
-    }
-
-    fn fetch_twap_price(twap_oracle: IPragmaTwapOracleDispatcher, pair_settings: PairSettings, start_time: u64) -> Wad {
-        let (twap, decimals): (u128, u32) = twap_oracle
-            .calculate_twap(
-                DataType::SpotEntry(pair_settings.pair_id),
-                pair_settings.aggregation_mode,
-                PRAGMA_TWAP_DURATION,
-                start_time,
-            );
-        pragma_price_to_wad(twap, decimals)
     }
 
     fn is_valid_price_update(

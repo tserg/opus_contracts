@@ -1,6 +1,8 @@
 use core::num::traits::{Bounded, Zero};
 use opus::types::ekubo::PoolKey;
-use opus::types::pragma::{AggregationMode, IndependentAssetSettings, PairSettings, PriceValidityThresholds};
+use opus::types::pragma::{
+    AggregationMode, IndependentAssetSettings, PairSettings, PriceValidityThresholds, TwapReading,
+};
 use opus::types::{
     ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, MedianOracleTokenPrice, PriceType, Provision,
     ReferencePool, ReferencePoolState, Request, Trove, YangAdapterClass, YangBalance, YangConfig,
@@ -319,6 +321,22 @@ fn test_independent_asset_settings_packing_round_trip(pair_id: felt252, mode: u8
     let settings = IndependentAssetSettings { pair_settings: PairSettings { pair_id, aggregation_mode }, decimals };
     let unpacked: IndependentAssetSettings = StorePacking::unpack(StorePacking::pack(settings));
     assert(unpacked == settings, 'asset settings round trip');
+}
+
+// A slot pair never written reads as a reading that has already expired
+#[test]
+fn test_twap_reading_packing() {
+    let unread = TwapReading { twap: Zero::zero(), latest_checkpoint_index: 0, valid_until: 0 };
+    let unpacked: TwapReading = StorePacking::unpack(0_u256);
+    assert(unpacked == unread, 'zero slots not unread');
+}
+
+#[test]
+#[fuzzer(runs: 256, seed: 20261119)]
+fn test_twap_reading_packing_round_trip(twap: u128, latest_checkpoint_index: u64, valid_until: u64) {
+    let reading = TwapReading { twap: twap.into(), latest_checkpoint_index, valid_until };
+    let unpacked: TwapReading = StorePacking::unpack(StorePacking::pack(reading));
+    assert(unpacked == reading, 'TWAP reading round trip');
 }
 
 // Both fields keep their full packed width
