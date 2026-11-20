@@ -2,17 +2,17 @@ mod test_ekubo {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
-    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait, ekubo as ekubo_contract};
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::roles::ekubo_roles;
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
     use opus::tests::external::utils::ekubo_utils::EkuboTestConfig;
-    use opus::types::{AssetInfo, TokenPair};
+    use opus::types::{AssetInfo, RawPrices, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{
         IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait, ekubo_oracle_adapter_component,
     };
-    use snforge_std::{CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events};
+    use snforge_std::{CheatSpan, cheat_caller_address};
     use starknet::ContractAddress;
     use wadray::{WAD_ONE, Wad};
 
@@ -69,10 +69,10 @@ mod test_ekubo {
     // Tests - Functionality
     //
 
-    // The 60s (spot) legs are all set ABOVE the 6h (long) legs, so the spot median exceeds
-    // the long median and the pessimistic min takes the latter: the exact 6h median.
+    // Each window's median is reported as is: the 60s (spot) legs are all set above the 6h (TWAP) legs,
+    // so a window mix-up or any pessimism applied here would show
     #[test]
-    fn test_fetch_price_pessimistic_median() {
+    fn test_fetch_raw_prices_window_medians() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
@@ -81,26 +81,23 @@ mod test_ekubo {
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
-        let long_prices: Span<Wad> = array![(1000 * WAD_ONE).into(), (995 * WAD_ONE).into(), (1005 * WAD_ONE).into()]
+        let twap_legs: Span<Wad> = array![(1000 * WAD_ONE).into(), (995 * WAD_ONE).into(), (1005 * WAD_ONE).into()]
             .span();
-        let spot_prices: Span<Wad> = array![(1050 * WAD_ONE).into(), (1045 * WAD_ONE).into(), (1055 * WAD_ONE).into()]
+        let spot_legs: Span<Wad> = array![(1050 * WAD_ONE).into(), (1045 * WAD_ONE).into(), (1055 * WAD_ONE).into()]
             .span();
         ekubo_utils::set_wad_prices_for_period(
-            mock_ekubo, eth, quote_tokens, long_prices, ekubo_utils::EKUBO_TWAP_DURATION,
+            mock_ekubo, eth, quote_tokens, twap_legs, ekubo_utils::EKUBO_TWAP_DURATION,
         );
-        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_legs, SPOT_TWAP_DURATION);
 
-        let result: Result<Wad, felt252> = *oracle
-            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
-            .at(0);
-        assert(result.is_ok(), 'fetch price failed');
-        // min(median(60s legs), median(6h legs)) = min(1050, 1000) = the 6h median
-        assert_eq!(result.unwrap(), (1000 * WAD_ONE).into(), "wrong pessimistic median");
+        let raw_prices: RawPrices = fetch_eth_raw_prices(oracle, eth);
+        let expected = RawPrices { spot: (1050 * WAD_ONE).into(), twap: (1000 * WAD_ONE).into() };
+        assert_eq!(raw_prices, expected, "wrong window medians");
     }
 
-    // A zero leg participates in its duration's median unchanged: median(0, a, b) = min(a, b)
+    // A zero leg participates in its window's median unchanged: median(0, a, b) = min(a, b)
     #[test]
-    fn test_fetch_price_one_zero_leg() {
+    fn test_fetch_raw_prices_one_zero_leg() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
@@ -109,23 +106,21 @@ mod test_ekubo {
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
-        // the first quote token's (DAI) quote is zero at both durations; the other two are non-zero
-        let prices: Span<Wad> = array![Zero::zero(), (1000 * WAD_ONE).into(), (1010 * WAD_ONE).into()].span();
-        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, prices, SPOT_TWAP_DURATION);
-        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, prices, ekubo_utils::EKUBO_TWAP_DURATION);
+        // the first quote token's (DAI) quote is zero over both windows; the other two are non-zero
+        let legs: Span<Wad> = array![Zero::zero(), (1000 * WAD_ONE).into(), (1010 * WAD_ONE).into()].span();
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, legs, SPOT_TWAP_DURATION);
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, legs, ekubo_utils::EKUBO_TWAP_DURATION);
 
-        let result: Result<Wad, felt252> = *oracle
-            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
-            .at(0);
-        assert(result.is_ok(), 'fetch price failed');
-        // both duration medians are median(0, 1000, 1010) = 1000 = min of the non-zero legs
-        assert_eq!(result.unwrap(), (1000 * WAD_ONE).into(), "wrong zero-leg median");
+        // both windows' medians are median(0, 1000, 1010) = 1000 = min of the non-zero legs
+        let raw_prices: RawPrices = fetch_eth_raw_prices(oracle, eth);
+        let expected = RawPrices { spot: (1000 * WAD_ONE).into(), twap: (1000 * WAD_ONE).into() };
+        assert_eq!(raw_prices, expected, "wrong zero-leg medians");
     }
 
-    // Dead pairs in different durations do not compound: a missing spot quote only dents
-    // the spot median and a missing long quote only dents the long median
+    // Dead pairs in different windows do not compound: a missing spot quote only dents the spot
+    // median and a missing TWAP quote only dents the TWAP median
     #[test]
-    fn test_fetch_price_cross_zero_quotes() {
+    fn test_fetch_raw_prices_cross_zero_quotes() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
@@ -135,57 +130,22 @@ mod test_ekubo {
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
         // spot: DAI zero, USDC 2000, USDT 3000 -> median = min of the non-zero pair = 2000
-        let spot_prices: Span<Wad> = array![Zero::zero(), (2000 * WAD_ONE).into(), (3000 * WAD_ONE).into()].span();
-        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_prices, SPOT_TWAP_DURATION);
-        // long: DAI 4000, USDC zero, USDT 5000 -> median = min of the non-zero pair = 4000
-        let long_prices: Span<Wad> = array![(4000 * WAD_ONE).into(), Zero::zero(), (5000 * WAD_ONE).into()].span();
+        let spot_legs: Span<Wad> = array![Zero::zero(), (2000 * WAD_ONE).into(), (3000 * WAD_ONE).into()].span();
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_legs, SPOT_TWAP_DURATION);
+        // TWAP: DAI 4000, USDC zero, USDT 5000 -> median = min of the non-zero pair = 4000
+        let twap_legs: Span<Wad> = array![(4000 * WAD_ONE).into(), Zero::zero(), (5000 * WAD_ONE).into()].span();
         ekubo_utils::set_wad_prices_for_period(
-            mock_ekubo, eth, quote_tokens, long_prices, ekubo_utils::EKUBO_TWAP_DURATION,
+            mock_ekubo, eth, quote_tokens, twap_legs, ekubo_utils::EKUBO_TWAP_DURATION,
         );
 
-        let result: Result<Wad, felt252> = *oracle
-            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
-            .at(0);
-        assert(result.is_ok(), 'fetch price failed');
-        // min(median(0, 2000, 3000), median(4000, 0, 5000)) = min(2000, 4000) = 2000
-        assert_eq!(result.unwrap(), (2000 * WAD_ONE).into(), "wrong cross-zero median");
+        let raw_prices: RawPrices = fetch_eth_raw_prices(oracle, eth);
+        let expected = RawPrices { spot: (2000 * WAD_ONE).into(), twap: (4000 * WAD_ONE).into() };
+        assert_eq!(raw_prices, expected, "wrong cross-zero medians");
     }
 
+    // A window missing two quotes prices at zero, and leaves the other window's price alone
     #[test]
-    fn test_fetch_price_all_zero_legs_fail() {
-        let token_class = common::declare_token();
-        let EkuboTestConfig { ekubo, .. } = ekubo_utils::ekubo_deploy(Option::None, Option::Some(token_class));
-        let oracle = IEkuboOracleDispatcher { contract_address: ekubo };
-
-        let eth = common::eth_token_deploy(Option::Some(token_class));
-
-        let mut spy = spy_events();
-
-        let result: Result<Wad, felt252> = *oracle
-            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
-            .at(0);
-        assert(result.is_err(), 'fetch price should fail');
-        assert(result.unwrap_err() == 'EKB: Invalid price update', 'wrong err');
-
-        spy
-            .assert_emitted(
-                @array![
-                    (
-                        ekubo,
-                        ekubo_contract::Event::InvalidPriceUpdate(
-                            ekubo_contract::InvalidPriceUpdate {
-                                yang: eth, spot_median_quote: Zero::zero(), long_median_quote: Zero::zero(),
-                            },
-                        ),
-                    ),
-                ],
-            );
-    }
-
-    // The failure event reports each window's median quote: here the spot median is zero and the long one is not, so
-    // a window mix-up shows
-    #[test]
-    fn test_fetch_price_two_zero_quotes_fail() {
+    fn test_fetch_raw_prices_two_zero_quotes() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
@@ -194,40 +154,24 @@ mod test_ekubo {
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
 
-        // spot: DAI and USDC zero, USDT 1000 -> median 0; long: DAI 2001, USDC 2000, USDT 2002 -> median 2001
-        let spot_quotes: Span<Wad> = array![Zero::zero(), Zero::zero(), (1000 * WAD_ONE).into()].span();
-        let long_quotes: Span<Wad> = array![(2001 * WAD_ONE).into(), (2000 * WAD_ONE).into(), (2002 * WAD_ONE).into()]
+        // spot: DAI and USDC zero, USDT 1000 -> median 0; TWAP: DAI 2001, USDC 2000, USDT 2002 -> median 2001
+        let spot_legs: Span<Wad> = array![Zero::zero(), Zero::zero(), (1000 * WAD_ONE).into()].span();
+        let twap_legs: Span<Wad> = array![(2001 * WAD_ONE).into(), (2000 * WAD_ONE).into(), (2002 * WAD_ONE).into()]
             .span();
-        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_quotes, SPOT_TWAP_DURATION);
+        ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, spot_legs, SPOT_TWAP_DURATION);
         ekubo_utils::set_wad_prices_for_period(
-            mock_ekubo, eth, quote_tokens, long_quotes, ekubo_utils::EKUBO_TWAP_DURATION,
+            mock_ekubo, eth, quote_tokens, twap_legs, ekubo_utils::EKUBO_TWAP_DURATION,
         );
 
-        let mut spy = spy_events();
-        let result: Result<Wad, felt252> = *oracle
-            .fetch_prices(array![AssetInfo { address: eth, decimals: 18 }].span())
-            .at(0);
-        assert(result.unwrap_err() == 'EKB: Invalid price update', 'wrong err');
-
-        spy
-            .assert_emitted(
-                @array![
-                    (
-                        ekubo,
-                        ekubo_contract::Event::InvalidPriceUpdate(
-                            ekubo_contract::InvalidPriceUpdate {
-                                yang: eth, spot_median_quote: Zero::zero(), long_median_quote: (2001 * WAD_ONE).into(),
-                            },
-                        ),
-                    ),
-                ],
-            );
+        let raw_prices: RawPrices = fetch_eth_raw_prices(oracle, eth);
+        let expected = RawPrices { spot: Zero::zero(), twap: (2001 * WAD_ONE).into() };
+        assert_eq!(raw_prices, expected, "wrong two-zero medians");
     }
 
-    // One call prices a batch: each result belongs to its asset, in input order, and an unpriced
-    // asset fails alone
+    // One call prices a batch: each result belongs to its asset, in input order, and an asset
+    // without quotes prices at zero alone
     #[test]
-    fn test_fetch_prices_batch() {
+    fn test_fetch_raw_prices_batch() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
@@ -236,35 +180,24 @@ mod test_ekubo {
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
         let wbtc = common::wbtc_token_deploy(Option::Some(token_class));
-        ekubo_utils::set_uniform_wad_price(mock_ekubo, eth, quote_tokens, (1000 * WAD_ONE).into());
+        let eth_price: Wad = (1000 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(mock_ekubo, eth, quote_tokens, eth_price);
 
-        let mut spy = spy_events();
         let assets: Span<AssetInfo> = array![
             AssetInfo { address: wbtc, decimals: 8 }, AssetInfo { address: eth, decimals: 18 },
         ]
             .span();
-        let results: Span<Result<Wad, felt252>> = oracle.fetch_prices(assets);
+        let raw_prices: Span<RawPrices> = oracle.fetch_raw_prices(assets);
 
-        assert_eq!(results.len(), 2, "wrong result count");
-        assert((*results.at(0)).unwrap_err() == 'EKB: Invalid price update', 'unpriced asset should fail');
-        assert_eq!((*results.at(1)).unwrap(), (1000 * WAD_ONE).into(), "wrong batched price");
-        spy
-            .assert_emitted(
-                @array![
-                    (
-                        ekubo,
-                        ekubo_contract::Event::InvalidPriceUpdate(
-                            ekubo_contract::InvalidPriceUpdate {
-                                yang: wbtc, spot_median_quote: Zero::zero(), long_median_quote: Zero::zero(),
-                            },
-                        ),
-                    ),
-                ],
-            );
+        let expected: Span<RawPrices> = array![
+            RawPrices { spot: Zero::zero(), twap: Zero::zero() }, RawPrices { spot: eth_price, twap: eth_price },
+        ]
+            .span();
+        assert_eq!(raw_prices, expected, "wrong batched prices");
     }
 
     #[test]
-    fn test_fetch_prices_and_pair_prices() {
+    fn test_fetch_raw_prices_and_pair_prices() {
         let token_class = common::declare_token();
         let EkuboTestConfig {
             ekubo, mock_ekubo, quote_tokens,
@@ -289,8 +222,8 @@ mod test_ekubo {
             TokenPair { asset: eth, asset_decimals: 18, counterpart: *quote_tokens.at(0), counterpart_decimals: 18 },
         ]
             .span();
-        let (_, pair_prices): (Span<Result<Wad, felt252>>, Span<Wad>) = ekubo_oracle
-            .fetch_prices_and_pair_prices(array![].span(), pairs, SPOT_TWAP_DURATION);
+        let (_, pair_prices): (Span<RawPrices>, Span<Wad>) = ekubo_oracle
+            .fetch_raw_prices_and_pair_prices(array![].span(), pairs, SPOT_TWAP_DURATION);
         assert_eq!(
             pair_prices,
             array![(1001 * WAD_ONE).into(), Zero::zero(), (1000 * WAD_ONE).into()].span(),
@@ -298,13 +231,16 @@ mod test_ekubo {
         );
     }
 
+    fn fetch_eth_raw_prices(oracle: IEkuboOracleDispatcher, eth: ContractAddress) -> RawPrices {
+        *oracle.fetch_raw_prices(array![AssetInfo { address: eth, decimals: 18 }].span()).at(0)
+    }
+
     //
     // Tests - Cached oracle token prices
     //
 
     // Any caller may clear, since clearing only makes the next batch read the extension again; the Seer clears at the
-    // end of every update. The oracle token prices at min(spot, TWAP) of its prices in the quote tokens, so a clear
-    // that left either window cached would show
+    // end of every update. Both windows' prices are read back, so a clear that left either cached would show
     #[test]
     fn test_clear_oracle_token_prices() {
         let EkuboTestConfig { ekubo, mock_ekubo, quote_tokens } = ekubo_utils::ekubo_deploy(Option::None, Option::None);
@@ -316,14 +252,14 @@ mod test_ekubo {
             .span();
 
         set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, 2, 1);
-        oracle.fetch_prices(batch);
+        oracle.fetch_raw_prices(batch);
 
         set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, 4, 3);
         cheat_caller_address(ekubo, common::BAD_GUY, CheatSpan::TargetCalls(1));
         IEkuboOracleDispatcher { contract_address: ekubo }.clear_oracle_token_prices();
 
-        // min(4, 3); a cached spot window would price min(2, 3) and a cached TWAP window min(4, 1)
-        assert_eq!((*oracle.fetch_prices(batch).at(0)).unwrap(), (3 * WAD_ONE).into(), "cached prices outlived clear");
+        let expected = RawPrices { spot: (4 * WAD_ONE).into(), twap: (3 * WAD_ONE).into() };
+        assert_eq!(*oracle.fetch_raw_prices(batch).at(0), expected, "cached prices outlived clear");
     }
 
     // The oracle token's price in every quote token: `spot_price` over the spot window and `twap_price` over the

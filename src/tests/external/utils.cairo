@@ -257,27 +257,37 @@ pub mod ekubo_utils {
     }
 
     // Prices `asset` at exactly `price` in every quote token at both the spot (60s) and the long
-    // (6h) durations, through its price in the oracle token, which is worth exactly one of each
-    // quote token as deployed. The oracle token itself is priced through its price in each quote
-    // token, which moves every other asset's quotes with it
+    // (6h) durations, as `set_uniform_wad_price_for_period` does
     pub fn set_uniform_wad_price(
         mock_ekubo: IMockEkuboOracleExtensionDispatcher,
         asset: ContractAddress,
         quote_tokens: Span<ContractAddress>,
         price: Wad,
     ) {
+        set_uniform_wad_price_for_period(mock_ekubo, asset, quote_tokens, price, SPOT_TWAP_DURATION);
+        set_uniform_wad_price_for_period(mock_ekubo, asset, quote_tokens, price, EKUBO_TWAP_DURATION);
+    }
+
+    // Prices `asset` at exactly `price` in every quote token over `period`, through its price in the
+    // oracle token, which is worth exactly one of each quote token as deployed. The oracle token
+    // itself is priced through its price in each quote token, which moves every other asset's quotes
+    // with it
+    pub fn set_uniform_wad_price_for_period(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher,
+        asset: ContractAddress,
+        quote_tokens: Span<ContractAddress>,
+        price: Wad,
+        period: u64,
+    ) {
         let oracle_token: ContractAddress = oracle_token(mock_ekubo);
         if asset == oracle_token {
-            let prices: Span<Wad> = array![price, price, price].span();
-            set_wad_prices_for_period(mock_ekubo, asset, quote_tokens, prices, SPOT_TWAP_DURATION);
-            set_wad_prices_for_period(mock_ekubo, asset, quote_tokens, prices, EKUBO_TWAP_DURATION);
+            set_wad_prices_for_period(mock_ekubo, asset, quote_tokens, array![price, price, price].span(), period);
             return;
         }
 
         let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
         let asset_price: u256 = wad_to_x128(price, base_decimals, ORACLE_TOKEN_DECIMALS);
-        mock_ekubo.next_get_price_x128_over_last_for_period(asset, oracle_token, SPOT_TWAP_DURATION, asset_price);
-        mock_ekubo.next_get_price_x128_over_last_for_period(asset, oracle_token, EKUBO_TWAP_DURATION, asset_price);
+        mock_ekubo.next_get_price_x128_over_last_for_period(asset, oracle_token, period, asset_price);
     }
 
     // Prices `asset` at exactly `price` against each of `quote_tokens` as a pair read directly at

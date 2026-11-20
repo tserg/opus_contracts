@@ -2,6 +2,7 @@ mod test_independent_adapter {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
     use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS, WBTC_USD_PAIR_ID};
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::independent_adapter::{
         IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait, independent_adapter as independent_contract,
     };
@@ -149,12 +150,98 @@ mod test_independent_adapter {
                         cfg.independent,
                         independent_contract::Event::EpsilonExceeded(
                             independent_contract::EpsilonExceeded {
-                                asset: cfg.eth, pragma: twap_price, ekubo: ekubo_price,
+                                asset: cfg.eth, pragma_spot_price: spot_price, ekubo_spot_price: ekubo_price,
                             },
                         ),
                     ),
                 ],
             );
+    }
+
+    // The sources are compared on their spot prices: Ekubo's within epsilon of Pragma's exempts Pragma's
+    // pessimistic price, though the TWAPs pull the two pessimistic prices more than epsilon apart
+    #[test]
+    fn test_fetch_agreement_compares_spot_prices() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IOracleDispatcher { contract_address: cfg.independent };
+
+        let pragma_twap: Wad = (1800 * WAD_ONE).into();
+        mock_eth_spot_and_twap(cfg, (2000 * WAD_ONE).into(), pragma_twap);
+        // Ekubo's spot 2% above Pragma's, its pessimistic price 1900, 5.6% above Pragma's 1800
+        set_ekubo_eth_prices(cfg, (2040 * WAD_ONE).into(), (1900 * WAD_ONE).into());
+
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        assert_eq!(price, pragma_twap, "candidate should be pragma min");
+        assert(directive == BoundDirective::Exempt, 'spot prices should agree');
+    }
+
+    // Pessimistic prices within epsilon grant nothing when the spot prices are not: Ekubo's spot 10%
+    // above Pragma's, while the TWAPs pull the pessimistic prices within 0.5% of each other
+    #[test]
+    fn test_fetch_dissent_compares_spot_prices() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IOracleDispatcher { contract_address: cfg.independent };
+
+        let pragma_spot: Wad = (2000 * WAD_ONE).into();
+        let pragma_twap: Wad = (1900 * WAD_ONE).into();
+        let ekubo_spot: Wad = (2200 * WAD_ONE).into();
+        mock_eth_spot_and_twap(cfg, pragma_spot, pragma_twap);
+        set_ekubo_eth_prices(cfg, ekubo_spot, (1910 * WAD_ONE).into());
+        let mut spy = spy_events();
+
+        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        assert_eq!(price, pragma_twap, "candidate should be pragma min");
+        assert(directive == BoundDirective::Standard, 'spot prices should disagree');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::EpsilonExceeded(
+                            independent_contract::EpsilonExceeded {
+                                asset: cfg.eth, pragma_spot_price: pragma_spot, ekubo_spot_price: ekubo_spot,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    // The tolerance is inclusive and a fraction of Pragma's spot price: Ekubo's spot exactly epsilon (3%)
+    // of it away on either side still agrees, and the next whole unit out does not
+    #[test]
+    fn test_fetch_epsilon_boundary() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IOracleDispatcher { contract_address: cfg.independent };
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, (2000 * WAD_ONE).into(), get_block_timestamp());
+
+        let cases: Span<(u128, BoundDirective)> = array![
+            (2060, BoundDirective::Exempt),
+            (2061, BoundDirective::Standard),
+            (1940, BoundDirective::Exempt),
+            (1939, BoundDirective::Standard),
+        ]
+            .span();
+        for case in cases {
+            let (ekubo_spot, expected): (u128, BoundDirective) = *case;
+            ekubo_utils::set_uniform_wad_price(
+                cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, (ekubo_spot * WAD_ONE).into(),
+            );
+
+            let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+            assert!(directive == expected, "wrong directive at Ekubo spot {}", ekubo_spot);
+        }
+    }
+
+    // ETH's Ekubo quotes at `spot` over the spot window and at `twap` over the TWAP duration
+    fn set_ekubo_eth_prices(cfg: IndependentTestConfig, spot: Wad, twap: Wad) {
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot, SPOT_TWAP_DURATION,
+        );
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, twap, ekubo_utils::EKUBO_TWAP_DURATION,
+        );
     }
 
     // Invalid Pragma (valid sources gone stale past the freshness window): Ekubo prices,
@@ -196,6 +283,25 @@ mod test_independent_adapter {
                     ),
                 ],
             );
+    }
+
+    // Invalid Pragma: the candidate is Ekubo's pessimistic min(spot, TWAP), whichever of the two is lower
+    #[test]
+    fn test_fetch_invalid_pragma_candidate_is_ekubo_min() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let class = IOracleDispatcher { contract_address: cfg.independent };
+        independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2050 * WAD_ONE).into(), get_block_timestamp());
+
+        let lower: Wad = (2000 * WAD_ONE).into();
+        let higher: Wad = (2100 * WAD_ONE).into();
+
+        set_ekubo_eth_prices(cfg, higher, lower);
+        let result = common::fetch_one(class, cfg.eth).unwrap();
+        assert(result == (lower, BoundDirective::UpFrozen), 'wrong result below spot');
+
+        set_ekubo_eth_prices(cfg, lower, higher);
+        let result = common::fetch_one(class, cfg.eth).unwrap();
+        assert(result == (lower, BoundDirective::UpFrozen), 'wrong result below TWAP');
     }
 
     // Freshness is inclusive: a reading exactly `freshness` old is still valid (agreement
@@ -261,9 +367,9 @@ mod test_independent_adapter {
                 @array![
                     (
                         cfg.independent,
-                        independent_contract::Event::EkuboOracleErrored(
-                            independent_contract::EkuboOracleErrored {
-                                asset: cfg.eth, error: 'EKB: Invalid price update',
+                        independent_contract::Event::InvalidEkuboPriceUpdate(
+                            independent_contract::InvalidEkuboPriceUpdate {
+                                asset: cfg.eth, spot_price: Zero::zero(), twap_price: Zero::zero(),
                             },
                         ),
                     ),
@@ -271,17 +377,19 @@ mod test_independent_adapter {
             );
     }
 
-    // Valid Pragma with dead Ekubo legs (the listing invariant — every Independent yang
-    // has an extension pool — violated): the price is Pragma's pessimistic min, never
-    // exempt from the guard, and the dead leg is reported
+    // Valid Pragma with a dead Ekubo window (the listing invariant — every Independent yang
+    // has an extension pool — violated): the price is Pragma's pessimistic min, never exempt
+    // from the guard, and the report carries each window's price. Here the spot window is dead
+    // and the TWAP one is not, so a window mix-up shows
     #[test]
-    fn test_fetch_valid_pragma_dead_ekubo_legs() {
+    fn test_fetch_valid_pragma_dead_ekubo_window() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let class = IOracleDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
+        let ekubo_twap: Wad = (2001 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp());
-        // ekubo legs left unset: the extension mock returns zero for the pair
+        set_ekubo_eth_prices(cfg, Zero::zero(), ekubo_twap);
 
         let mut spy = spy_events();
 
@@ -294,9 +402,9 @@ mod test_independent_adapter {
                 @array![
                     (
                         cfg.independent,
-                        independent_contract::Event::EkuboOracleErrored(
-                            independent_contract::EkuboOracleErrored {
-                                asset: cfg.eth, error: 'EKB: Invalid price update',
+                        independent_contract::Event::InvalidEkuboPriceUpdate(
+                            independent_contract::InvalidEkuboPriceUpdate {
+                                asset: cfg.eth, spot_price: Zero::zero(), twap_price: ekubo_twap,
                             },
                         ),
                     ),
@@ -377,7 +485,7 @@ mod test_independent_adapter {
                         cfg.independent,
                         independent_contract::Event::EpsilonExceeded(
                             independent_contract::EpsilonExceeded {
-                                asset: wbtc, pragma: wbtc_pragma, ekubo: wbtc_ekubo,
+                                asset: wbtc, pragma_spot_price: wbtc_pragma, ekubo_spot_price: wbtc_ekubo,
                             },
                         ),
                     ),

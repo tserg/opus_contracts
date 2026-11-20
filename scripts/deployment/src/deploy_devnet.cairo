@@ -34,14 +34,14 @@ fn main() {
     let wbtc: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Wrapped BTC', 'WBTC', WBTC_DECIMALS, constants::WBTC_INITIAL_SUPPLY, admin,
     );
-    // Stable quote tokens for the Ekubo pessimistic oracle
+    // Stable quote tokens for the Ekubo oracle
     let dai: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Dai Stablecoin', 'DAI', DAI_DECIMALS, constants::DAI_INITIAL_SUPPLY, admin,
     );
     let usdt: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Tether USD', 'USDT', USDT_DECIMALS, constants::USDT_INITIAL_SUPPLY, admin,
     );
-    // The oracle extension's oracle token: the pessimistic oracle composes its quotes through it,
+    // The oracle extension's oracle token: the Ekubo oracle composes its quotes through it,
     // and the Native adapter prices it without a reference pool
     let ekubo_token: ContractAddress = mock_deployment::deploy_erc20_mintable(
         erc20_mintable_class_hash, 'Ekubo', 'EKUBO', 18, constants::EKUBO_INITIAL_SUPPLY, admin,

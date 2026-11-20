@@ -23,7 +23,8 @@ mod test_seer {
     use opus::types::ekubo::PoolKey;
     use opus::types::pragma::PragmaPricesResponse;
     use opus::types::{
-        AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangAdapterClass, YangSuspensionStatus,
+        AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, PriceType, RawPrices, YangAdapterClass,
+        YangSuspensionStatus,
     };
     use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
@@ -167,8 +168,11 @@ mod test_seer {
             AssetInfo { address: oracle_token, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
         ]
             .span();
-        let price: Wad = (*IEkuboOracleDispatcher { contract_address: cfg.ekubo }.fetch_prices(batch).at(0)).unwrap();
-        assert_eq!(price, (2 * WAD_ONE).into(), "cached prices outlived the update");
+        let raw_prices: RawPrices = *IEkuboOracleDispatcher { contract_address: cfg.ekubo }
+            .fetch_raw_prices(batch)
+            .at(0);
+        let expected = RawPrices { spot: (2 * WAD_ONE).into(), twap: (2 * WAD_ONE).into() };
+        assert_eq!(raw_prices, expected, "cached prices outlived the update");
     }
 
     #[test]
@@ -1040,8 +1044,9 @@ mod test_seer {
             AssetInfo { address: oracle_token2, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
         ]
             .span();
-        let price: Wad = (*IEkuboOracleDispatcher { contract_address: ekubo2 }.fetch_prices(batch).at(0)).unwrap();
-        assert_eq!(price, (2 * WAD_ONE).into(), "cached prices outlived the update");
+        let raw_prices: RawPrices = *IEkuboOracleDispatcher { contract_address: ekubo2 }.fetch_raw_prices(batch).at(0);
+        let expected = RawPrices { spot: (2 * WAD_ONE).into(), twap: (2 * WAD_ONE).into() };
+        assert_eq!(raw_prices, expected, "cached prices outlived the update");
     }
 
     //

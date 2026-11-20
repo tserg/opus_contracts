@@ -14,10 +14,10 @@ pub trait INativeAdapter<TContractState> {
 
 // Class adapter for Native yangs: assets priced by Ekubo alone (no off-chain feed), screened by
 // a reference pool check (just-in-time liquidity detection + venue agreement).
-// Pricing comes from the standalone pessimistic `ekubo` oracle by address; the reference
-// pool is read directly from Ekubo Core and MUST NOT be a pool the oracle extension draws
-// from, so that the check is structurally independent of the priced venue. The oracle token
-// itself has no reference pool to check: arbitrage across its quote pools (the
+// Pricing is the pessimistic median of the raw prices the standalone `ekubo` oracle reports, read
+// by address; the reference pool is read directly from Ekubo Core and MUST NOT be a pool the
+// oracle extension draws from, so that the check is structurally independent of the priced venue.
+// The oracle token itself has no reference pool to check: arbitrage across its quote pools (the
 // pricing venues) is assumed, and the guard bounds every move.
 #[starknet::contract]
 pub mod native_adapter {
@@ -32,7 +32,7 @@ pub mod native_adapter {
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IOracle::IOracle;
     use opus::types::ekubo::{PoolKey, PoolPrice};
-    use opus::types::{AssetInfo, BoundDirective, ReferencePool, ReferencePoolState, TokenPair};
+    use opus::types::{AssetInfo, BoundDirective, RawPrices, ReferencePool, ReferencePoolState, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, x128_to_ray};
     use starknet::storage::{
@@ -254,7 +254,7 @@ pub mod native_adapter {
     // Batch pricing types
     //
 
-    // An asset priced by the pessimistic oracle that still awaits its reference pool check
+    // An asset with a pessimistic price that still awaits its reference pool check
     #[derive(Copy, Drop)]
     struct ReferencePoolCheck {
         asset: ContractAddress,
@@ -318,17 +318,16 @@ pub mod native_adapter {
                 configurations.append(configuration);
             }
 
-            // Pricing and the agreement legs' extension prices, in one call. An asset whose pricing fails still has
-            // its extension price read, which keeps the two spans aligned
-            let (mut prices, mut pair_prices): (Span<Result<Wad, felt252>>, Span<Wad>) = if priced_assets.is_empty() {
+            // The raw prices and the agreement legs' extension prices, in one call. An asset without a usable price
+            // still has its extension price read, which keeps the two spans aligned
+            let (mut raw_prices, mut pair_prices): (Span<RawPrices>, Span<Wad>) = if priced_assets.is_empty() {
                 (array![].span(), array![].span())
             } else {
-                ekubo_oracle.fetch_prices_and_pair_prices(priced_assets.span(), pairs.span(), SPOT_TWAP_DURATION)
+                ekubo_oracle.fetch_raw_prices_and_pair_prices(priced_assets.span(), pairs.span(), SPOT_TWAP_DURATION)
             };
 
-            // Second pass, in input order: a pricing error propagates the pessimistic oracle's error
-            // unchanged ('EKB: ...'), and each reference pool check reads and writes its asset's state
-            // in turn
+            // Second pass, in input order: an asset without a usable price fails on its own, and each
+            // reference pool check reads and writes its asset's state in turn
             let ekubo_core: IEkuboCoreDispatcher = self.core.read();
             let now_ts: u64 = get_block_timestamp();
             let mut configurations: Span<AssetConfiguration> = configurations.span();
@@ -337,13 +336,13 @@ pub mod native_adapter {
                 let asset: ContractAddress = *asset;
                 let result: Result<(Wad, BoundDirective), felt252> = match *configurations.pop_front().unwrap() {
                     AssetConfiguration::Unknown => Result::Err('NAT: Unknown asset'),
-                    AssetConfiguration::OracleToken => match *prices.pop_front().unwrap() {
+                    AssetConfiguration::OracleToken => match pessimistic_price(*raw_prices.pop_front().unwrap()) {
                         Result::Ok(price) => Result::Ok((price, BoundDirective::DownAccelerated)),
                         Result::Err(error) => Result::Err(error),
                     },
                     AssetConfiguration::ReferencePool(reference_pool) => {
                         let extension_price: Wad = *pair_prices.pop_front().unwrap();
-                        match *prices.pop_front().unwrap() {
+                        match pessimistic_price(*raw_prices.pop_front().unwrap()) {
                             Result::Ok(price) => {
                                 let pending: ReferencePoolCheck = ReferencePoolCheck { asset, price, reference_pool };
                                 self.reference_pool_check(ekubo_core, pending, extension_price, now_ts)
@@ -475,6 +474,18 @@ pub mod native_adapter {
                 }
                 WAD_ONE.into() / quote_in_asset
             }
+        }
+    }
+
+    // The pessimistic median: the lower of an asset's spot and TWAP prices — the pessimistic of two
+    // venue-consensus prices, mirroring the Pragma min(spot, TWAP) construction. A zero one means at
+    // least two quotes of one window are missing: no usable price
+    fn pessimistic_price(raw_prices: RawPrices) -> Result<Wad, felt252> {
+        let price: Wad = min(raw_prices.spot, raw_prices.twap);
+        if price.is_zero() {
+            Result::Err('NAT: No usable price')
+        } else {
+            Result::Ok(price)
         }
     }
 

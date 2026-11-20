@@ -1,18 +1,19 @@
-use opus::types::{AssetInfo, TokenPair};
+use opus::types::{AssetInfo, RawPrices, TokenPair};
 use wadray::Wad;
 
 #[starknet::interface]
 pub trait IEkuboOracle<TContractState> {
-    // Prices each of `assets` in one call: the result at index i belongs to `assets[i]`, and each succeeds or fails on
-    // its own. The caller supplies each asset's decimals, so pricing makes no token calls
-    fn fetch_prices(ref self: TContractState, assets: Span<AssetInfo>) -> Span<Result<Wad, felt252>>;
-    // The pessimistic prices of `assets`, as `fetch_prices` returns them, and in the same call the extension's price
-    // of each pair's `asset` in its `counterpart`'s terms over `duration`, with no pessimism applied, in input order:
-    // the Native adapter's pricing and agreement legs. The counterpart may be any token, not just a configured quote
-    // token, and the caller supplies both tokens' decimals, so pricing a pair makes no token calls
-    fn fetch_prices_and_pair_prices(
+    // The raw prices of each of `assets` in one call: the result at index i belongs to `assets[i]`. Any pessimism is
+    // applied within the class adapter that fetches them. The caller supplies each asset's decimals, so pricing makes
+    // no token calls
+    fn fetch_raw_prices(ref self: TContractState, assets: Span<AssetInfo>) -> Span<RawPrices>;
+    // The raw prices of `assets`, as `fetch_raw_prices` returns them, and in the same call the extension's price of
+    // each pair's `asset` in its `counterpart`'s terms over `duration`, in input order: the Native adapter's pricing
+    // and agreement legs. The counterpart may be any token, not just a configured quote token, and the caller supplies
+    // both tokens' decimals, so pricing a pair makes no token calls
+    fn fetch_raw_prices_and_pair_prices(
         ref self: TContractState, assets: Span<AssetInfo>, pairs: Span<TokenPair>, duration: u64,
-    ) -> (Span<Result<Wad, felt252>>, Span<Wad>);
+    ) -> (Span<RawPrices>, Span<Wad>);
     // Clears the oracle token's median prices cached by an update's class batches; the Seer calls it once its batches
     // are done
     fn clear_oracle_token_prices(ref self: TContractState);
@@ -21,11 +22,9 @@ pub trait IEkuboOracle<TContractState> {
 #[starknet::contract]
 pub mod ekubo {
     use access_control::access_control_component;
-    use core::cmp::min;
-    use core::num::traits::Zero;
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::external::roles::ekubo_roles;
-    use opus::types::{AssetInfo, QuoteTokenInfo, TokenPair};
+    use opus::types::{AssetInfo, QuoteTokenInfo, RawPrices, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
     use opus::utils::math::convert_ekubo_oracle_price_to_wad;
     use starknet::ContractAddress;
@@ -36,8 +35,8 @@ pub mod ekubo {
     // Constants
     //
 
-    // The duration in seconds treated as the "spot" side of the pessimistic quote;
-    // the long side is the stored `twap_duration`
+    // The duration in seconds of the window treated as "spot" in a raw price; the TWAP window is the
+    // stored `twap_duration`
     pub const SPOT_TWAP_DURATION: u64 = 60;
 
     //
@@ -76,20 +75,6 @@ pub mod ekubo {
     pub enum Event {
         AccessControlEvent: access_control_component::Event,
         EkuboOracleAdapterEvent: ekubo_oracle_adapter_component::Event,
-        InvalidPriceUpdate: InvalidPriceUpdate,
-    }
-
-    // Each window's median quote across the quote tokens, at least one of them zero.
-    // Not authoritative for monitoring: `fetch_prices` is permissionless and prices with the
-    // caller-supplied decimals, so a third party can produce this event for any address (bogus
-    // decimals floor healthy quotes to zero). The Seer's `PriceUpdateMissed`, emitted from the
-    // adapters' configuration-cached decimals, is the authoritative unpriced-yang signal
-    #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct InvalidPriceUpdate {
-        #[key]
-        pub yang: ContractAddress,
-        pub spot_median_quote: Wad,
-        pub long_median_quote: Wad,
     }
 
     //
@@ -154,40 +139,23 @@ pub mod ekubo {
 
     #[abi(embed_v0)]
     impl IEkuboOracleImpl of IEkuboOracle<ContractState> {
-        fn fetch_prices(ref self: ContractState, assets: Span<AssetInfo>) -> Span<Result<Wad, felt252>> {
-            // The pessimistic quote: the median across quote tokens of the spot quotes and of
-            // the long (stored `twap_duration`) quotes separately, then the lower of the two
-            // medians — the pessimistic of two venue-consensus prices, mirroring the Pragma
-            // min(spot, TWAP) construction. A zero (missing) quote participates in its
-            // duration's median unchanged (median of {0, a, b} = min(a, b)), so a single dead
-            // pair cannot poison the other duration; a zero result means at least two quotes
-            // of one duration are missing — no usable quote.
-            let mut median_quotes_per_asset: Span<Span<Wad>> = self
+        fn fetch_raw_prices(ref self: ContractState, assets: Span<AssetInfo>) -> Span<RawPrices> {
+            let median_quotes_per_asset: Span<Span<Wad>> = self
                 .ekubo_oracle_adapter
                 .get_median_quotes_for_durations(assets, self.quote_durations());
 
-            let mut prices: Array<Result<Wad, felt252>> = Default::default();
-            for asset in assets {
-                let median_quotes: Span<Wad> = *median_quotes_per_asset.pop_front().unwrap();
-                let spot_median_quote: Wad = *median_quotes.at(0);
-                let long_median_quote: Wad = *median_quotes.at(1);
-                let median_price: Wad = min(spot_median_quote, long_median_quote);
-
-                let price: Result<Wad, felt252> = if median_price.is_zero() {
-                    self.emit(InvalidPriceUpdate { yang: *asset.address, spot_median_quote, long_median_quote });
-                    Result::Err('EKB: Invalid price update')
-                } else {
-                    Result::Ok(median_price)
-                };
-                prices.append(price);
+            let mut raw_prices: Array<RawPrices> = Default::default();
+            for median_quotes in median_quotes_per_asset {
+                let median_quotes: Span<Wad> = *median_quotes;
+                raw_prices.append(RawPrices { spot: *median_quotes.at(0), twap: *median_quotes.at(1) });
             }
-            prices.span()
+            raw_prices.span()
         }
 
-        fn fetch_prices_and_pair_prices(
+        fn fetch_raw_prices_and_pair_prices(
             ref self: ContractState, assets: Span<AssetInfo>, pairs: Span<TokenPair>, duration: u64,
-        ) -> (Span<Result<Wad, felt252>>, Span<Wad>) {
-            let prices: Span<Result<Wad, felt252>> = self.fetch_prices(assets);
+        ) -> (Span<RawPrices>, Span<Wad>) {
+            let raw_prices: Span<RawPrices> = self.fetch_raw_prices(assets);
 
             let oracle_extension: IEkuboOracleExtensionDispatcher = self.ekubo_oracle_adapter.get_oracle_extension();
             let mut pair_prices: Array<Wad> = Default::default();
@@ -197,7 +165,7 @@ pub mod ekubo {
                 pair_prices.append(convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals));
             }
 
-            (prices, pair_prices.span())
+            (raw_prices, pair_prices.span())
         }
 
         // Clearing only makes the next batch read the extension again, so any caller may clear

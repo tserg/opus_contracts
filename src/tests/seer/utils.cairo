@@ -125,7 +125,7 @@ pub mod seer_utils {
     }
 
     // Deploys the Independent adapter stack (mock pragma + mock extension + quote tokens +
-    // pessimistic ekubo + independent adapter) and configures pair settings for each of
+    // ekubo oracle + independent adapter) and configures pair settings for each of
     // `yangs` (pair id resolved from the token symbol; Pragma mocks primed with
     // `init_prices` so the config probes pass). Classification is the caller's concern:
     // the Seer wires both class adapters at construction, after this stack exists.
@@ -234,7 +234,7 @@ pub mod seer_utils {
     }
 
     // Full deployment: shrine + sentinel with ETH/WBTC gates, a LORDS yang (18 decimals),
-    // mocks (pragma, ekubo extension, ekubo core), one pessimistic ekubo oracle, both class
+    // mocks (pragma, ekubo extension, ekubo core), one ekubo oracle, both class
     // adapters and a wired seer. ETH and WBTC are Independent; LORDS is Native with a
     // LORDS/DAI reference pool and bootstrapped (sustained) liveness.
     pub fn deploy_full() -> SeerTestConfig {

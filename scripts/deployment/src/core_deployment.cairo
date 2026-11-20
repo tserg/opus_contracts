@@ -12,8 +12,8 @@ const BETA_P: u8 = 8;
 const ALPHA_I: u8 = 1;
 const BETA_I: u8 = 2;
 
-// Constants for Ekubo pessimistic oracle
-const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours (pessimistic long leg)
+// Constants for Ekubo oracle
+const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours (TWAP window)
 
 // Constants for Receptor
 const RECEPTOR_UPDATE_FREQUENCY: u64 = 1000;

@@ -20,7 +20,7 @@ pub trait IIndependentAdapter<TContractState> {
 
 // Class adapter for Independent yangs: assets with an off-chain (Pragma) feed and an Ekubo
 // cross-check. The Pragma leg is folded in (only Independent assets have a feed); the Ekubo
-// leg is read from the standalone pessimistic `ekubo` oracle by address.
+// leg's raw prices are read from the standalone `ekubo` oracle by address.
 #[starknet::contract]
 pub mod independent_adapter {
     use access_control::access_control_component;
@@ -38,7 +38,7 @@ pub mod independent_adapter {
         AggregationMode, Checkpoint, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse,
         PriceValidityThresholds, TwapReading,
     };
-    use opus::types::{AssetInfo, BoundDirective};
+    use opus::types::{AssetInfo, BoundDirective, RawPrices};
     use opus::utils::math::{deviation_exceeds, pragma_price_to_wad};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
@@ -89,7 +89,7 @@ pub mod independent_adapter {
         spot_oracle: IPragmaSpotOracleDispatcher,
         // interface to the twap Pragma oracle contract
         twap_oracle: IPragmaTwapOracleDispatcher,
-        // the standalone pessimistic Ekubo oracle
+        // the standalone Ekubo oracle
         ekubo_oracle: IEkuboOracleDispatcher,
         // values used to determine if we consider a price update from the spot
         // oracle fresh or stale:
@@ -119,10 +119,10 @@ pub mod independent_adapter {
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub enum Event {
         AccessControlEvent: access_control_component::Event,
-        EkuboOracleErrored: EkuboOracleErrored,
         EkuboOracleUpdated: EkuboOracleUpdated,
         EpsilonExceeded: EpsilonExceeded,
         EpsilonUpdated: EpsilonUpdated,
+        InvalidEkuboPriceUpdate: InvalidEkuboPriceUpdate,
         InvalidSpotPriceUpdate: InvalidSpotPriceUpdate,
         PairSettingsUpdated: PairSettingsUpdated,
         PriceValidityThresholdsUpdated: PriceValidityThresholdsUpdated,
@@ -147,18 +147,19 @@ pub mod independent_adapter {
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct EkuboOracleErrored {
+    pub struct InvalidEkuboPriceUpdate {
         #[key]
         pub asset: ContractAddress,
-        pub error: felt252,
+        pub spot_price: Wad,
+        pub twap_price: Wad,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct EpsilonExceeded {
         #[key]
         pub asset: ContractAddress,
-        pub pragma: Wad,
-        pub ekubo: Wad,
+        pub pragma_spot_price: Wad,
+        pub ekubo_spot_price: Wad,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -332,11 +333,10 @@ pub mod independent_adapter {
             let spot_oracle: IPragmaSpotOracleDispatcher = self.spot_oracle.read();
             let twap_oracle: IPragmaTwapOracleDispatcher = self.twap_oracle.read();
             let price_validity_thresholds: PriceValidityThresholds = self.price_validity_thresholds.read();
-            let epsilon: Ray = self.epsilon.read();
             let block_timestamp: u64 = get_block_timestamp();
 
-            // Each distinct pair's pessimistic Pragma price, or `None` if its spot reading is invalid
-            let mut pragma_prices: Array<Option<Wad>> = Default::default();
+            // Each distinct pair's Pragma spot and pessimistic prices, or `None` if its spot reading is invalid
+            let mut pragma_readings: Array<Option<(Wad, Wad)>> = Default::default();
             for pair_settings in distinct_pairs {
                 // The raw spot reading is always taken: its validity picks the path, and an
                 // invalid reading is reported
@@ -344,13 +344,13 @@ pub mod independent_adapter {
                     .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
                 let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
 
-                let pragma_price: Option<Wad> = if is_valid_price_update(
+                let pragma_reading: Option<(Wad, Wad)> = if is_valid_price_update(
                     spot_response, price_validity_thresholds, block_timestamp,
                 ) {
                     let twap_price: Wad = self
                         .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
 
-                    Option::Some(min(spot_price, twap_price))
+                    Option::Some((spot_price, min(spot_price, twap_price)))
                 } else {
                     self
                         .emit(
@@ -365,13 +365,15 @@ pub mod independent_adapter {
 
                     Option::None
                 };
-                pragma_prices.append(pragma_price);
+                pragma_readings.append(pragma_reading);
             }
 
-            let mut ekubo_prices: Span<Result<Wad, felt252>> = if known_assets.is_empty() {
+            let epsilon: Ray = self.epsilon.read();
+
+            let mut ekubo_raw_prices: Span<RawPrices> = if known_assets.is_empty() {
                 array![].span()
             } else {
-                self.ekubo_oracle.read().fetch_prices(known_assets.span())
+                self.ekubo_oracle.read().fetch_raw_prices(known_assets.span())
             };
             let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
             let mut pair_index_per_asset: Span<Option<u32>> = pair_index_per_asset.span();
@@ -385,40 +387,52 @@ pub mod independent_adapter {
                     },
                 };
 
-                // An erroring Ekubo leg means "leg unavailable", not a hard failure
-                let ekubo_price: Wad = match *ekubo_prices.pop_front().unwrap() {
-                    Result::Ok(price) => price,
-                    Result::Err(error) => {
-                        self.emit(EkuboOracleErrored { asset, error });
-                        Zero::zero()
-                    },
-                };
+                let RawPrices {
+                    spot: ekubo_spot_price, twap: ekubo_twap_price,
+                }: RawPrices = *ekubo_raw_prices.pop_front().unwrap();
 
-                let result: Result<(Wad, BoundDirective), felt252> = match *pragma_prices.at(pair_index) {
-                    Option::Some(pragma_price) => {
-                        let directive: BoundDirective = if ekubo_price.is_zero() {
+                // The pessimistic of two venue-consensus prices, mirroring the Pragma leg's min(spot, TWAP). A zero
+                // one means "leg unavailable", not a hard failure: at least two quotes of one window are missing
+                let ekubo_pessimistic_price: Wad = min(ekubo_spot_price, ekubo_twap_price);
+                if ekubo_pessimistic_price.is_zero() {
+                    self
+                        .emit(
+                            InvalidEkuboPriceUpdate {
+                                asset, spot_price: ekubo_spot_price, twap_price: ekubo_twap_price,
+                            },
+                        );
+                }
+
+                let result: Result<(Wad, BoundDirective), felt252> = match *pragma_readings.at(pair_index) {
+                    Option::Some((
+                        pragma_spot_price, pragma_pessimistic_price,
+                    )) => {
+                        // Agreement is judged on the spot prices alone: each pessimistic price also takes a TWAP,
+                        // and the two TWAPs' windows differ (7 days for Pragma), so they lag a move by different
+                        // amounts
+                        let directive: BoundDirective = if ekubo_pessimistic_price.is_zero() {
                             // listing invariant (every Independent yang has an Ekubo pool) violated;
                             // defensive: price from Pragma, but never exempt from the guard
                             BoundDirective::Standard
-                        } else if deviation_exceeds(ekubo_price, pragma_price, epsilon) {
-                            self.emit(EpsilonExceeded { asset, pragma: pragma_price, ekubo: ekubo_price });
+                        } else if deviation_exceeds(ekubo_spot_price, pragma_spot_price, epsilon) {
+                            self.emit(EpsilonExceeded { asset, pragma_spot_price, ekubo_spot_price });
 
                             BoundDirective::Standard
                         } else {
                             BoundDirective::Exempt
                         };
 
-                        Result::Ok((pragma_price, directive))
+                        Result::Ok((pragma_pessimistic_price, directive))
                     },
                     Option::None => {
-                        if ekubo_price.is_zero() {
+                        if ekubo_pessimistic_price.is_zero() {
                             Result::Err('IND: No usable price')
                         } else {
                             // No valid primary reading: the Ekubo candidate is a single unvalidated
                             // source, so it may never move the price up. The invalid reading is NOT
                             // consulted as a verification baseline — a sub-floor-sources price field
                             // is publisher-chosen, and agreeing with it must grant nothing.
-                            Result::Ok((ekubo_price, BoundDirective::UpFrozen))
+                            Result::Ok((ekubo_pessimistic_price, BoundDirective::UpFrozen))
                         }
                     },
                 };

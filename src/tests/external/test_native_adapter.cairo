@@ -259,7 +259,7 @@ mod test_native_adapter {
         let results = class.fetch(array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span());
 
         assert_eq!(results.len(), 5, "wrong result count");
-        assert((*results.at(0)).unwrap_err() == 'EKB: Invalid price update', 'unpriced should fail');
+        assert((*results.at(0)).unwrap_err() == 'NAT: No usable price', 'unpriced should fail');
         // fresh listings are not yet sustained, so both reference pool checks degrade
         assert((*results.at(1)).unwrap() == (price, BoundDirective::UpFrozen), 'wrong diverging result');
         assert(
@@ -629,12 +629,41 @@ mod test_native_adapter {
     }
 
     //
-    // Tests - pricing error propagation
+    // Tests - pessimistic median
     //
 
-    // A zero pessimistic median in the ekubo oracle propagates its error unchanged
+    // The price is the lower of the asset's spot and TWAP prices, whichever of the two it is
     #[test]
-    fn test_pricing_error_propagated() {
+    fn test_fetch_prices_at_pessimistic_median() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let class = IOracleDispatcher { contract_address: cfg.native };
+        native_utils::setup_eth(cfg);
+
+        let lower: Wad = (1900 * WAD_ONE).into();
+        let higher: Wad = (2100 * WAD_ONE).into();
+
+        set_eth_prices(cfg, higher, lower);
+        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        assert_eq!(price, lower, "wrong price below spot");
+
+        set_eth_prices(cfg, lower, higher);
+        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        assert_eq!(price, lower, "wrong price below TWAP");
+    }
+
+    // ETH's quotes at `spot` over the spot window and at `twap` over the TWAP duration
+    fn set_eth_prices(cfg: NativeTestConfig, spot: Wad, twap: Wad) {
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot, SPOT_TWAP_DURATION,
+        );
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, twap, ekubo_utils::EKUBO_TWAP_DURATION,
+        );
+    }
+
+    // A zero pessimistic median leaves the asset without a usable price
+    #[test]
+    fn test_fetch_no_usable_price() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let class = IOracleDispatcher { contract_address: cfg.native };
 
@@ -646,7 +675,7 @@ mod test_native_adapter {
 
         let result = common::fetch_one(class, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
-        assert(result.unwrap_err() == 'EKB: Invalid price update', 'wrong err');
+        assert(result.unwrap_err() == 'NAT: No usable price', 'wrong err');
     }
 
     //

@@ -215,12 +215,22 @@ pub struct TokenPair {
     pub counterpart_decimals: u8,
 }
 
-// An asset for the pessimistic oracle to price, with its decimals supplied by the caller (cached at
+// An asset for the Ekubo oracle to price, with its decimals supplied by the caller (cached at
 // configuration) so pricing makes no token calls
 #[derive(Copy, Debug, Drop, PartialEq, Serde)]
 pub struct AssetInfo {
     pub address: ContractAddress,
     pub decimals: u8,
+}
+
+// An asset's prices from the Ekubo oracle with no pessimism applied: its median quote across the quote tokens over the
+// spot window and over the TWAP duration. A zero (missing) quote participates in its window's median unchanged (median
+// of {0, a, b} = min(a, b)), so a single dead pair cannot poison a window, and a zero price means at least two of the
+// window's quotes are missing
+#[derive(Copy, Debug, Drop, PartialEq, Serde)]
+pub struct RawPrices {
+    pub spot: Wad,
+    pub twap: Wad,
 }
 
 //
