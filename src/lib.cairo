@@ -39,7 +39,6 @@ mod interfaces {
     pub mod ICaretaker;
     pub mod IController;
     pub mod IERC20;
-    pub mod IERC4626;
     pub mod IEqualizer;
     pub mod IFlashBorrower;
     pub mod IFlashMint;
@@ -76,7 +75,6 @@ pub mod mock {
     pub mod blesser;
     pub mod erc20;
     pub mod erc20_mintable;
-    pub mod erc4626_mintable;
     pub mod flash_borrower;
     pub mod flash_liquidator;
     pub mod mock_ekubo_core;

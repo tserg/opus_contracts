@@ -116,50 +116,6 @@ pub mod sentinel_utils {
         (yang, gate)
     }
 
-
-    pub fn add_eth_vault_yang(
-        sentinel: ISentinelDispatcher,
-        shrine: IShrineDispatcher,
-        vault_class: Option<ContractClass>,
-        gate_class: ContractClass,
-        eth: ContractAddress,
-    ) -> (ContractAddress, IGateDispatcher) {
-        let eth_vault: ContractAddress = common::eth_vault_deploy(vault_class, eth);
-        let eth_params = common::YANG1_PARAMS;
-        deploy_gate_and_add_yang(shrine, sentinel, Option::Some(gate_class), eth_vault, ETH_ASSET_MAX, eth_params)
-    }
-
-    pub fn add_wbtc_vault_yang(
-        sentinel: ISentinelDispatcher,
-        shrine: IShrineDispatcher,
-        vault_class: Option<ContractClass>,
-        gate_class: ContractClass,
-        wbtc: ContractAddress,
-    ) -> (ContractAddress, IGateDispatcher) {
-        let wbtc_vault: ContractAddress = common::wbtc_vault_deploy(vault_class, wbtc);
-        let wbtc_params = common::YANG2_PARAMS;
-        deploy_gate_and_add_yang(shrine, sentinel, Option::Some(gate_class), wbtc_vault, WBTC_ASSET_MAX, wbtc_params)
-    }
-
-    pub fn add_vaults_to_sentinel(
-        shrine: IShrineDispatcher,
-        sentinel: ISentinelDispatcher,
-        gate_class: ContractClass,
-        vault_class: Option<ContractClass>,
-        eth: ContractAddress,
-        wbtc: ContractAddress,
-    ) -> (Span<ContractAddress>, Span<IGateDispatcher>) {
-        let vault_class = Option::Some(vault_class.unwrap_or(*declare("erc4626_mintable").unwrap().contract_class()));
-
-        let (eth_vault, eth_vault_gate) = add_eth_vault_yang(sentinel, shrine, vault_class, gate_class, eth);
-        let (wbtc_vault, wbtc_vault_gate) = add_wbtc_vault_yang(sentinel, shrine, vault_class, gate_class, wbtc);
-
-        let vaults: Span<ContractAddress> = array![eth_vault, wbtc_vault].span();
-        let gates: Span<IGateDispatcher> = array![eth_vault_gate, wbtc_vault_gate].span();
-
-        (vaults, gates)
-    }
-
     pub fn deploy_sentinel_with_eth_gate(classes: Option<SentinelTestClasses>) -> SentinelTestConfig {
         let classes = classes.unwrap_or(declare_contracts());
 

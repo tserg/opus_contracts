@@ -1,21 +1,20 @@
 #[starknet::contract]
 pub mod seer {
     use access_control::access_control_component;
-    use core::num::traits::{Bounded, Pow, Zero};
+    use core::num::traits::{Pow, Zero};
     use opus::core::roles::seer_roles;
     use opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD;
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::ITask;
     use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
-    use opus::interfaces::IERC4626::{IERC4626Dispatcher, IERC4626DispatcherTrait};
     use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
     use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::interfaces::ISeer::ISeer;
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{
-        BoundDirective, ConsecutiveClamps, GuardParams, PriceType, YangAdapterClass, YangConfig, YangSuspensionStatus,
+        BoundDirective, ConsecutiveClamps, GuardParams, YangAdapterClass, YangConfig, YangSuspensionStatus,
     };
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{
@@ -60,10 +59,8 @@ pub mod seer {
         shrine: IShrineDispatcher,
         // Sentinel associated with the Shrine and this module
         sentinel: ISentinelDispatcher,
-        // Each yang's class, price type and the cached scaling inputs of its Sentinel entry
+        // Each yang's class and the cached scaling inputs of its Sentinel entry
         yang_configs: Map<ContractAddress, YangConfig>,
-        // The underlying asset of a Vault yang, read only for Vault yangs
-        vault_assets: Map<ContractAddress, ContractAddress>,
         // Exactly one adapter per class; both accessors reject `None`, and the constructor sets
         // both classes, so a read never sees an unset entry.
         // Any fallback occurs within the class adapter itself.
@@ -94,7 +91,6 @@ pub mod seer {
         UpdatePricesDone: UpdatePricesDone,
         YangAdapterClassSet: YangAdapterClassSet,
         YangNotConfigured: YangNotConfigured,
-        YangPriceTypeUpdated: YangPriceTypeUpdated,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -140,13 +136,6 @@ pub mod seer {
     pub struct YangNotConfigured {
         #[key]
         pub yang: ContractAddress,
-    }
-
-    #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct YangPriceTypeUpdated {
-        #[key]
-        pub yang: ContractAddress,
-        pub price_type: PriceType,
     }
 
     //
@@ -200,10 +189,6 @@ pub mod seer {
             self.update_frequency.read()
         }
 
-        fn get_yang_price_type(self: @ContractState, yang: ContractAddress) -> PriceType {
-            self.yang_configs.read(yang).price_type
-        }
-
         fn set_class_adapter(ref self: ContractState, class: YangAdapterClass, adapter: ContractAddress) {
             self.access_control.assert_has_role(seer_roles::SET_CLASS_ADAPTER);
 
@@ -237,36 +222,6 @@ pub mod seer {
             self.access_control.assert_has_role(seer_roles::SET_UPDATE_FREQUENCY);
 
             self.set_update_frequency_internal(new_frequency);
-        }
-
-        fn set_yang_price_type(ref self: ContractState, yang: ContractAddress, price_type: PriceType) {
-            self.access_control.assert_has_role(seer_roles::SET_YANG_PRICE_TYPE);
-
-            let (conversion_rate_scale, asset): (u128, ContractAddress) = match price_type {
-                PriceType::Direct => (0, Zero::zero()),
-                PriceType::Vault => {
-                    assert(
-                        IERC20Dispatcher { contract_address: yang }.decimals() == WAD_DECIMALS, 'SEER: Not wad scale',
-                    );
-
-                    let vault = IERC4626Dispatcher { contract_address: yang };
-                    // This will throw if the yang is not a vault
-                    let asset: ContractAddress = vault.asset();
-                    let conversion_rate: u256 = vault.convert_to_assets(WAD_ONE.into());
-                    assert(conversion_rate.is_non_zero(), 'SEER: Zero conversion rate');
-
-                    let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
-                    assert(asset_decimals <= WAD_DECIMALS, 'SEER: Too many decimals');
-
-                    (10_u128.pow((WAD_DECIMALS - asset_decimals).into()), asset)
-                },
-            };
-
-            let config: YangConfig = self.yang_configs.read(yang);
-            self.yang_configs.write(yang, YangConfig { price_type, conversion_rate_scale, ..config });
-            self.vault_assets.write(yang, asset);
-
-            self.emit(YangPriceTypeUpdated { yang, price_type });
         }
 
         fn update_prices(ref self: ContractState) {
@@ -346,12 +301,12 @@ pub mod seer {
             let sentinel: ISentinelDispatcher = self.sentinel.read();
             let now: u64 = get_block_timestamp();
 
-            // First pass: resolve each yang's class and price-bearing asset, gathering the assets of
-            // each class into one batch. A permanently suspended yang is skipped, and a yang
-            // without a class emits `YangNotConfigured` and is skipped
+            // First pass: resolve each yang's class, gathering the yangs of each class into one
+            // batch. A permanently suspended yang is skipped, and a yang without a class emits
+            // `YangNotConfigured` and is skipped
             let mut classed_yangs: Array<(ContractAddress, YangConfig)> = Default::default();
-            let mut independent_assets: Array<ContractAddress> = Default::default();
-            let mut native_assets: Array<ContractAddress> = Default::default();
+            let mut independent_yangs: Array<ContractAddress> = Default::default();
+            let mut native_yangs: Array<ContractAddress> = Default::default();
             for yang in sentinel.get_yang_addresses() {
                 let yang: ContractAddress = *yang;
                 let config: YangConfig = self.yang_configs.read(yang);
@@ -382,15 +337,10 @@ pub mod seer {
                     continue;
                 }
 
-                let asset: ContractAddress = match config.price_type {
-                    PriceType::Direct => yang,
-                    PriceType::Vault => self.vault_assets.read(yang),
-                };
-
                 if config.class == YangAdapterClass::Native {
-                    native_assets.append(asset);
+                    native_yangs.append(yang);
                 } else {
-                    independent_assets.append(asset);
+                    independent_yangs.append(yang);
                 }
                 classed_yangs.append((yang, config));
             }
@@ -400,10 +350,10 @@ pub mod seer {
             let native_adapter: IOracleDispatcher = self.class_adapters.read(YangAdapterClass::Native);
 
             let mut independent_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
-                independent_adapter, independent_assets.span(),
+                independent_adapter, independent_yangs.span(),
             );
             let mut native_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
-                native_adapter, native_assets.span(),
+                native_adapter, native_yangs.span(),
             );
 
             // The batches share the oracle token's median prices through the cache of the Ekubo oracle that the Native
@@ -411,7 +361,7 @@ pub mod seer {
             self.ekubo_oracle.read().clear_oracle_token_prices();
 
             // Second pass, in the Sentinel's yang order: scale each yang's result, guard the
-            // candidate, then call shrine.advance(). Any per-yang fetch/scaling failure emits
+            // candidate, then call shrine.advance(). Any per-yang fetch failure emits
             // `PriceUpdateMissed` and moves on, so one broken feed cannot block the rest
             // (adapters return Err instead of panicking).
             //
@@ -431,36 +381,21 @@ pub mod seer {
 
                 match result {
                     Result::Ok((
-                        adapter_price, directive,
+                        asset_price, directive,
                     )) => {
-                        let asset_price: Option<Wad> = match config.price_type {
-                            PriceType::Direct => Option::Some(adapter_price),
-                            PriceType::Vault => scale_vault_price(yang, config.conversion_rate_scale, adapter_price),
+                        let candidate: Wad = asset_price * asset_amt_per_yang(config);
+                        let price: Wad = if directive == BoundDirective::Exempt {
+                            // agreeing independent sources: accept uncapped and
+                            // clear the consecutive-clamp counters
+                            self.price_guard.reset_consecutive_clamps(yang);
+
+                            candidate
+                        } else {
+                            self.price_guard.bound(shrine, yang, candidate, directive, config.class, now)
                         };
+                        shrine.advance(yang, price);
 
-                        match asset_price {
-                            Option::Some(asset_price) => {
-                                let candidate: Wad = asset_price * asset_amt_per_yang(config);
-                                let price: Wad = if directive == BoundDirective::Exempt {
-                                    // agreeing independent sources: accept uncapped and
-                                    // clear the consecutive-clamp counters
-                                    self.price_guard.reset_consecutive_clamps(yang);
-
-                                    candidate
-                                } else {
-                                    self.price_guard.bound(shrine, yang, candidate, directive, config.class, now)
-                                };
-                                shrine.advance(yang, price);
-
-                                self
-                                    .emit(
-                                        PriceUpdate {
-                                            adapter: adapter.contract_address, yang, price, candidate, directive,
-                                        },
-                                    );
-                            },
-                            Option::None => { self.emit(PriceUpdateMissed { yang }); },
-                        }
+                        self.emit(PriceUpdate { adapter: adapter.contract_address, yang, price, candidate, directive });
                     },
                     Result::Err(_) => { self.emit(PriceUpdateMissed { yang }); },
                 }
@@ -490,21 +425,5 @@ pub mod seer {
         let asset_amt: u128 = IGateDispatcher { contract_address: config.gate }.convert_to_assets(WAD_ONE.into());
 
         (asset_amt * config.asset_amt_scale).into()
-    }
-
-    // Vault-share scaling with value checks instead of a naked `convert_to_assets` unwrap:
-    // a zero or overflow-bound conversion rate becomes a missed update instead of a revert
-    // that would block every other yang in the loop.
-    fn scale_vault_price(yang: ContractAddress, conversion_rate_scale: u128, adapter_price: Wad) -> Option<Wad> {
-        let rate: u256 = IERC4626Dispatcher { contract_address: yang }.convert_to_assets(WAD_ONE.into());
-        if rate.is_zero() {
-            return Option::None;
-        }
-        let max_rate: u256 = (Bounded::<u128>::MAX / conversion_rate_scale).into();
-        if rate > max_rate {
-            return Option::None;
-        }
-        let scaled_rate: u128 = rate.try_into().unwrap() * conversion_rate_scale;
-        Option::Some(adapter_price * scaled_rate.into())
     }
 }

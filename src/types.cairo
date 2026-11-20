@@ -14,12 +14,10 @@ const TWO_POW_123: felt252 = 0x8000000000000000000000000000000;
 const TWO_POW_128: felt252 = 0x100000000000000000000000000000000;
 
 const TWO_POW_8_U128: u128 = 0x100;
-const TWO_POW_16_U128: u128 = 0x10000;
 const TWO_POW_32_U128: u128 = 0x100000000;
 const TWO_POW_40_U128: u128 = 0x10000000000;
 const TWO_POW_64_U128: u128 = 0x10000000000000000;
 const TWO_POW_72_U128: u128 = 0x1000000000000000000;
-const TWO_POW_80_U128: u128 = 0x100000000000000000000;
 const TWO_POW_96_U128: u128 = 0x1000000000000000000000000;
 
 const TWO_POW_32_U64: u64 = 0x100000000;
@@ -389,28 +387,16 @@ pub mod pragma {
 // Seer
 //
 
-#[derive(Copy, Default, Drop, Debug, PartialEq, Serde)]
-pub enum PriceType {
-    #[default]
-    Direct,
-    Vault,
-}
-
-// The Seer's configuration of one yang: its oracle adapter class, how its token maps to a priced asset,
-// what the Seer needs from the yang's Sentinel entry to scale a price to the yang — the gate
-// holding its assets and the scale of its decimals, both fixed once the yang is added and
-// cached when it is classed — and the Seer's cached reading of the yang's suspension in the
-// Shrine. A Vault yang's underlying asset is stored beside this, read only for Vault yangs
+// The Seer's configuration of one yang: its oracle adapter class, what the Seer needs from the
+// yang's Sentinel entry to scale a price to the yang — the gate holding its assets and the scale
+// of its decimals, both fixed once the yang is added and cached when it is classed — and the
+// Seer's cached reading of the yang's suspension in the Shrine
 #[derive(Copy, Drop, Debug, PartialEq)]
 pub struct YangConfig {
     pub class: YangAdapterClass,
-    pub price_type: PriceType,
     // 10^(18 - the yang token's decimals): multiplied with an asset amount in the token's
     // decimals to get wad precision; zero until the yang is classed
     pub asset_amt_scale: u128,
-    // 10^(18 - the underlying asset's decimals) of a Vault yang: multiplied with the vault's
-    // conversion rate to assets to get wad precision; zero for a Direct yang
-    pub conversion_rate_scale: u128,
     // The gate holding the yang's assets; zero until the yang is classed
     pub gate: ContractAddress,
     // The time from which the Seer re-reads the yang's suspension status: before it, the Shrine
@@ -420,27 +406,17 @@ pub struct YangConfig {
     pub delisted: bool,
 }
 
-// Two slots, read for every yang on every update: the first holds the two scales in its low
-// 128 bits (64 bits each — powers of ten up to 10^18, inside 2^64, and the width is asserted
-// here) and, above them, the class (0 None, 1 Independent, 2 Native), the price type (0 Direct,
-// 1 Vault), the next suspension check (64 bits) and the delisted flag; the gate takes the
-// second slot. Slots never written read as an unclassed Direct yang with its suspension unread
+// Two slots, read for every yang on every update: the first holds the asset amount scale in its
+// low 128 bits and, above them, the class (0 None, 1 Independent, 2 Native), the next suspension
+// check (64 bits) and the delisted flag; the gate takes the second slot. Slots never written read
+// as an unclassed yang with its suspension unread
 impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddress)> {
     fn pack(value: YangConfig) -> (felt252, ContractAddress) {
-        let YangConfig {
-            class, price_type, asset_amt_scale, conversion_rate_scale, gate, next_suspension_check, delisted,
-        }: YangConfig = value;
-        assert(
-            asset_amt_scale < TWO_POW_64_U128 && conversion_rate_scale < TWO_POW_64_U128, 'YangConfig field too wide',
-        );
+        let YangConfig { class, asset_amt_scale, gate, next_suspension_check, delisted }: YangConfig = value;
         let class_index: u128 = match class {
             YangAdapterClass::None => 0,
             YangAdapterClass::Independent => 1,
             YangAdapterClass::Native => 2,
-        };
-        let price_type_index: u128 = match price_type {
-            PriceType::Direct => 0,
-            PriceType::Vault => 1,
         };
         let delisted_index: u128 = if delisted {
             1
@@ -448,22 +424,16 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
             0
         };
 
-        let scales: u128 = asset_amt_scale + conversion_rate_scale * TWO_POW_64_U128;
         let flags: u128 = class_index
-            + price_type_index * TWO_POW_8_U128
-            + next_suspension_check.into() * TWO_POW_16_U128
-            + delisted_index * TWO_POW_80_U128;
-        (scales.into() + flags.into() * TWO_POW_128, gate)
+            + next_suspension_check.into() * TWO_POW_8_U128
+            + delisted_index * TWO_POW_72_U128;
+        (asset_amt_scale.into() + flags.into() * TWO_POW_128, gate)
     }
 
     fn unpack(value: (felt252, ContractAddress)) -> YangConfig {
         let (packed_fields, gate): (felt252, ContractAddress) = value;
-        let u256 { low: scales, high: flags }: u256 = packed_fields.into();
-        let (conversion_rate_scale, asset_amt_scale): (u128, u128) = DivRem::div_rem(
-            scales, TWO_POW_64_U128.try_into().unwrap(),
-        );
+        let u256 { low: asset_amt_scale, high: flags }: u256 = packed_fields.into();
         let (rest, class_index): (u128, u128) = DivRem::div_rem(flags, TWO_POW_8_U128.try_into().unwrap());
-        let (rest, price_type_index): (u128, u128) = DivRem::div_rem(rest, TWO_POW_8_U128.try_into().unwrap());
         let (delisted_index, next_suspension_check): (u128, u128) = DivRem::div_rem(
             rest, TWO_POW_64_U128.try_into().unwrap(),
         );
@@ -473,17 +443,10 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
             2 => YangAdapterClass::Native,
             _ => core::panic_with_felt252('Invalid yang adapter class'),
         };
-        let price_type: PriceType = match price_type_index {
-            0 => PriceType::Direct,
-            1 => PriceType::Vault,
-            _ => core::panic_with_felt252('Invalid price type'),
-        };
 
         YangConfig {
             class,
-            price_type,
             asset_amt_scale,
-            conversion_rate_scale,
             gate,
             next_suspension_check: next_suspension_check.try_into().unwrap(),
             delisted: delisted_index == 1,
