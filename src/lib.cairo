@@ -37,13 +37,13 @@ mod interfaces {
     pub mod IAbsorber;
     pub mod IAllocator;
     pub mod ICaretaker;
+    pub mod IClassAdapter;
     pub mod IController;
     pub mod IERC20;
     pub mod IEqualizer;
     pub mod IFlashBorrower;
     pub mod IFlashMint;
     pub mod IGate;
-    pub mod IOracle;
     pub mod IPurger;
     pub mod IReceptor;
     pub mod ISRC5;

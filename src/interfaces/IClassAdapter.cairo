@@ -3,7 +3,7 @@ use starknet::ContractAddress;
 use wadray::Wad;
 
 #[starknet::interface]
-pub trait IOracle<TContractState> {
+pub trait IClassAdapter<TContractState> {
     // human readable identifier
     fn get_name(self: @TContractState) -> felt252;
 

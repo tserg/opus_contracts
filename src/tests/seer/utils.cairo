@@ -4,7 +4,7 @@ pub mod seer_utils {
     use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
     use opus::external::native_adapter::native_adapter::REQUIRED_LIVE_OBS;
     use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
-    use opus::interfaces::IOracle::IOracleDispatcher;
+    use opus::interfaces::IClassAdapter::IClassAdapterDispatcher;
     use opus::interfaces::ISeer::{ISeerDispatcher, ISeerDispatcherTrait};
     use opus::interfaces::ISentinel::ISentinelDispatcher;
     use opus::interfaces::IShrine::IShrineDispatcher;
@@ -396,7 +396,7 @@ pub mod seer_utils {
     // Eight periodic live observations, 6h (12 intervals) apart; leaves the asset's
     // reference pool liveness sustained
     pub fn bootstrap_native_liveness(cfg: SeerTestConfig, asset: ContractAddress) {
-        let native = IOracleDispatcher { contract_address: cfg.native };
+        let native = IClassAdapterDispatcher { contract_address: cfg.native };
         let mut i: u8 = 0;
         while i != REQUIRED_LIVE_OBS {
             common::advance_intervals(12);

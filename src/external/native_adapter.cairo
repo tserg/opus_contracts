@@ -29,8 +29,8 @@ pub mod native_adapter {
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::{IEkuboCoreDispatcher, IEkuboCoreDispatcherTrait};
     use opus::external::roles::native_adapter_roles;
+    use opus::interfaces::IClassAdapter::IClassAdapter;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
-    use opus::interfaces::IOracle::IOracle;
     use opus::types::ekubo::{PoolKey, PoolPrice};
     use opus::types::{AssetInfo, BoundDirective, RawPrices, ReferencePool, ReferencePoolState, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
@@ -276,7 +276,7 @@ pub mod native_adapter {
     //
 
     #[abi(embed_v0)]
-    impl IOracleImpl of IOracle<ContractState> {
+    impl IClassAdapterImpl of IClassAdapter<ContractState> {
         fn get_name(self: @ContractState) -> felt252 {
             'Native'
         }

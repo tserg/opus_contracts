@@ -7,7 +7,7 @@ mod test_native_adapter {
         INativeAdapterDispatcher, INativeAdapterDispatcherTrait, native_adapter as native_contract,
     };
     use opus::external::roles::native_adapter_roles;
-    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
+    use opus::interfaces::IClassAdapter::{IClassAdapterDispatcher, IClassAdapterDispatcherTrait};
     use opus::mock::mock_ekubo_core::IMockEkuboCoreDispatcherTrait;
     use opus::tests::common;
     use opus::tests::external::utils::native_utils::NativeTestConfig;
@@ -28,13 +28,13 @@ mod test_native_adapter {
     fn test_native_setup() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeAdapterDispatcher { contract_address: cfg.native };
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         let native_ac = IAccessControlDispatcher { contract_address: cfg.native };
         assert(native_ac.get_admin() == native_utils::NAT_ADMIN, 'wrong admin');
         assert(native_ac.get_roles(native_utils::NAT_ADMIN) == native_adapter_roles::ADMIN, 'wrong admin role');
 
-        assert(class.get_name() == 'Native', 'wrong name');
+        assert(adapter.get_name() == 'Native', 'wrong name');
 
         let mut spy = spy_events();
         let pool: PoolKey = native_utils::setup_eth(cfg);
@@ -163,7 +163,7 @@ mod test_native_adapter {
     #[test]
     fn test_reference_price_uses_cached_decimals() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         let counterpart: ContractAddress = common::deploy_token(
             'Six Decimals', 'SIX', 6, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -190,7 +190,7 @@ mod test_native_adapter {
         assert(reference_pool.token0_decimals == 18 && reference_pool.token1_decimals == 6, 'wrong cached decimals');
 
         let mut spy = spy_events();
-        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, _) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price, ETH as token0");
         spy.assert_emitted(@array![expected_divergence]);
 
@@ -201,7 +201,7 @@ mod test_native_adapter {
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
 
         let mut spy = spy_events();
-        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, _) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price, ETH as token1");
         spy.assert_emitted(@array![expected_divergence]);
     }
@@ -212,9 +212,9 @@ mod test_native_adapter {
     #[test]
     fn test_fetch_unknown_asset() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
-        let result = common::fetch_one(class, cfg.eth);
+        let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'NAT: Unknown asset', 'wrong err');
     }
@@ -224,7 +224,7 @@ mod test_native_adapter {
     #[test]
     fn test_fetch_batch_results_in_input_order() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         let price: Wad = native_utils::ETH_PRICE.into();
         // reference spot 1 wad; the extension leg agrees at 1 wad
         native_utils::setup_eth(cfg);
@@ -256,7 +256,7 @@ mod test_native_adapter {
         );
 
         let mut spy = spy_events();
-        let results = class.fetch(array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span());
+        let results = adapter.fetch(array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span());
 
         assert_eq!(results.len(), 5, "wrong result count");
         assert((*results.at(0)).unwrap_err() == 'NAT: No usable price', 'unpriced should fail');
@@ -297,12 +297,12 @@ mod test_native_adapter {
     fn test_jit_liveness() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeAdapterDispatcher { contract_address: cfg.native };
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         let pool: PoolKey = native_utils::setup_eth(cfg);
         let start_ts: u64 = get_block_timestamp();
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
 
@@ -316,7 +316,7 @@ mod test_native_adapter {
 
         let mut spy = spy_events();
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
@@ -346,13 +346,13 @@ mod test_native_adapter {
     #[test]
     fn test_bootstrap_requires_sustained_liveness() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         native_utils::setup_eth(cfg);
 
         let mut spy = spy_events();
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
         spy
             .assert_emitted(
@@ -370,14 +370,14 @@ mod test_native_adapter {
         let mut i: u8 = 1;
         while i != REQUIRED_LIVE_OBS - 1 {
             start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
-            let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+            let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
             assert(directive == BoundDirective::UpFrozen, 'wrong mid directive');
             i += 1;
         }
 
         // the 8th consecutive periodic live observation confirms
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::DownAccelerated, 'wrong directive #8');
         spy
@@ -398,15 +398,15 @@ mod test_native_adapter {
     fn test_observation_rate_limit() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeAdapterDispatcher { contract_address: cfg.native };
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         native_utils::setup_eth(cfg);
         let start_ts: u64 = get_block_timestamp();
 
-        common::fetch_one(class, cfg.eth).unwrap();
+        common::fetch_one(adapter, cfg.eth).unwrap();
 
         start_cheat_block_timestamp_global(start_ts + OBS_PERIOD - 1);
-        common::fetch_one(class, cfg.eth).unwrap();
+        common::fetch_one(adapter, cfg.eth).unwrap();
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
         assert(state.consecutive_live_obs == 1, 'second obs within period');
@@ -422,7 +422,7 @@ mod test_native_adapter {
     #[test]
     fn test_reference_divergence_and_recovery() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         native_utils::setup_eth(cfg);
 
@@ -436,7 +436,7 @@ mod test_native_adapter {
 
         let mut spy = spy_events();
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should degrade on divergence');
 
         spy
@@ -468,7 +468,7 @@ mod test_native_adapter {
 
         let mut spy = spy_events();
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'should recover');
 
         spy
@@ -491,7 +491,7 @@ mod test_native_adapter {
 
         let mut spy = spy_events();
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'zero leg should degrade');
 
         spy
@@ -514,7 +514,7 @@ mod test_native_adapter {
     #[test]
     fn test_token1_orientation() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         // asset deliberately as token1
         let pool = PoolKey {
@@ -540,14 +540,14 @@ mod test_native_adapter {
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 5 * WAD_ONE / 100).into(),
         );
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'boundary should agree');
 
         // 6% off: exceeded
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 3 * WAD_ONE / 50).into(),
         );
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should degrade');
     }
 
@@ -556,7 +556,7 @@ mod test_native_adapter {
     #[test]
     fn test_agreement_tolerance_adds_reference_pool_fee() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         // 2^128 / 32: a 3.125% fee
         let fee: u128 = 0x8000000000000000000000000000000;
@@ -578,13 +578,13 @@ mod test_native_adapter {
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, at_tolerance,
         );
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'boundary should agree');
 
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, at_tolerance + 1_u128.into(),
         );
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should degrade');
     }
 
@@ -598,9 +598,9 @@ mod test_native_adapter {
     fn test_oracle_token_zero_config() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeAdapterDispatcher { contract_address: cfg.native };
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
-        let (price, directive) = common::fetch_one(class, cfg.oracle_token).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.oracle_token).unwrap();
         assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
         assert(directive == BoundDirective::DownAccelerated, 'wrong directive');
 
@@ -615,7 +615,7 @@ mod test_native_adapter {
     #[test]
     fn test_fetch_zero_reference_price_err() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         let pool: PoolKey = native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
@@ -623,7 +623,7 @@ mod test_native_adapter {
 
         cfg.mock_core.set_pool_price(pool, Zero::zero());
 
-        let result = common::fetch_one(class, cfg.eth);
+        let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'NAT: Invalid reference price', 'wrong err');
     }
@@ -636,18 +636,18 @@ mod test_native_adapter {
     #[test]
     fn test_fetch_prices_at_pessimistic_median() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         native_utils::setup_eth(cfg);
 
         let lower: Wad = (1900 * WAD_ONE).into();
         let higher: Wad = (2100 * WAD_ONE).into();
 
         set_eth_prices(cfg, higher, lower);
-        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, _) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, lower, "wrong price below spot");
 
         set_eth_prices(cfg, lower, higher);
-        let (price, _) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, _) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, lower, "wrong price below TWAP");
     }
 
@@ -665,7 +665,7 @@ mod test_native_adapter {
     #[test]
     fn test_fetch_no_usable_price() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         // configured live reference pool, but no extension quotes at all
         let pool: PoolKey = native_utils::eth_ref_pool(cfg);
@@ -673,7 +673,7 @@ mod test_native_adapter {
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
 
-        let result = common::fetch_one(class, cfg.eth);
+        let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'NAT: No usable price', 'wrong err');
     }
@@ -699,10 +699,10 @@ mod test_native_adapter {
     #[should_panic(expected: 'Caller missing role')]
     fn test_fetch_requires_fetch_role() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         cheat_caller_address(cfg.native, 'no role caller'.try_into().unwrap(), CheatSpan::TargetCalls(1));
-        common::fetch_one(class, cfg.oracle_token).unwrap();
+        common::fetch_one(adapter, cfg.oracle_token).unwrap();
     }
 
     // Nonzero liquidity below the configured minimum is dust, not a standing market: the
@@ -711,7 +711,7 @@ mod test_native_adapter {
     fn test_liveness_below_minimum_liquidity() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeAdapterDispatcher { contract_address: cfg.native };
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         let pool: PoolKey = native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
@@ -722,7 +722,7 @@ mod test_native_adapter {
 
         let mut spy = spy_events();
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'dust liquidity should degrade');
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
@@ -759,7 +759,7 @@ mod test_native_adapter {
     fn test_reference_pool_swap_resets_liveness() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeAdapterDispatcher { contract_address: cfg.native };
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         let pool_a: PoolKey = native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
@@ -773,7 +773,7 @@ mod test_native_adapter {
         assert(native.get_reference_pool(cfg.eth).pool_key == pool_b, 'pool not swapped');
         assert(native.get_reference_pool(cfg.eth).minimum_liquidity == native_utils::REF_POOL_LIQUIDITY, 'wrong min');
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'swap inherited sustained');
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
@@ -790,11 +790,11 @@ mod test_native_adapter {
     fn test_repin_degraded_asset_keeps_degraded_stream() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let native = INativeAdapterDispatcher { contract_address: cfg.native };
-        let class = IOracleDispatcher { contract_address: cfg.native };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         let pool_a: PoolKey = native_utils::setup_eth(cfg);
 
         // a fresh listing degrades on its first fetch
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'setup should degrade');
 
         let pool_b: PoolKey = PoolKey { tick_spacing: native_utils::TICK_SPACING + 1, ..pool_a };
@@ -812,7 +812,7 @@ mod test_native_adapter {
         );
         let mut spy = spy_events();
 
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'should stay degraded');
         spy.assert_not_emitted(@array![entered]);
 

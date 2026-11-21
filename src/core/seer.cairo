@@ -7,9 +7,9 @@ pub mod seer {
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
     use opus::external::interfaces::ITask;
     use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
+    use opus::interfaces::IClassAdapter::{IClassAdapterDispatcher, IClassAdapterDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
-    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
     use opus::interfaces::ISeer::ISeer;
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
@@ -64,7 +64,7 @@ pub mod seer {
         // Exactly one adapter per class; both accessors reject `None`, and the constructor sets
         // both classes, so a read never sees an unset entry.
         // Any fallback occurs within the class adapter itself.
-        class_adapters: Map<YangAdapterClass, IOracleDispatcher>,
+        class_adapters: Map<YangAdapterClass, IClassAdapterDispatcher>,
         // Block timestamp of the last `update_prices_internal` execution
         last_update_prices_call_timestamp: u64,
         // The minimal time difference in seconds of how often we
@@ -291,7 +291,7 @@ pub mod seer {
                 self.ekubo_oracle.write(IEkuboOracleDispatcher { contract_address: ekubo_oracle });
             }
 
-            self.class_adapters.write(class, IOracleDispatcher { contract_address: adapter });
+            self.class_adapters.write(class, IClassAdapterDispatcher { contract_address: adapter });
 
             self.emit(ClassAdapterSet { class, adapter });
         }
@@ -346,8 +346,8 @@ pub mod seer {
             }
 
             // One call per class adapter for all of its assets
-            let independent_adapter: IOracleDispatcher = self.class_adapters.read(YangAdapterClass::Independent);
-            let native_adapter: IOracleDispatcher = self.class_adapters.read(YangAdapterClass::Native);
+            let independent_adapter: IClassAdapterDispatcher = self.class_adapters.read(YangAdapterClass::Independent);
+            let native_adapter: IClassAdapterDispatcher = self.class_adapters.read(YangAdapterClass::Native);
 
             let mut independent_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
                 independent_adapter, independent_yangs.span(),
@@ -373,10 +373,10 @@ pub mod seer {
             for classed_yang in classed_yangs {
                 let (yang, config): (ContractAddress, YangConfig) = classed_yang;
                 let is_native: bool = config.class == YangAdapterClass::Native;
-                let (adapter, result): (IOracleDispatcher, Result<(Wad, BoundDirective), felt252>) = if is_native {
-                    (native_adapter, *native_results.pop_front().unwrap())
+                let (adapter, result): (ContractAddress, Result<(Wad, BoundDirective), felt252>) = if is_native {
+                    (native_adapter.contract_address, *native_results.pop_front().unwrap())
                 } else {
-                    (independent_adapter, *independent_results.pop_front().unwrap())
+                    (independent_adapter.contract_address, *independent_results.pop_front().unwrap())
                 };
 
                 match result {
@@ -395,7 +395,7 @@ pub mod seer {
                         };
                         shrine.advance(yang, price);
 
-                        self.emit(PriceUpdate { adapter: adapter.contract_address, yang, price, candidate, directive });
+                        self.emit(PriceUpdate { adapter, yang, price, candidate, directive });
                     },
                     Result::Err(_) => { self.emit(PriceUpdateMissed { yang }); },
                 }
@@ -409,7 +409,7 @@ pub mod seer {
 
     // A class adapter's results for `assets`, skipping the call when the class has none
     fn fetch_batch(
-        adapter: IOracleDispatcher, assets: Span<ContractAddress>,
+        adapter: IClassAdapterDispatcher, assets: Span<ContractAddress>,
     ) -> Span<Result<(Wad, BoundDirective), felt252>> {
         if assets.is_empty() {
             array![].span()

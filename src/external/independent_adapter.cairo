@@ -32,8 +32,8 @@ pub mod independent_adapter {
         IPragmaTwapOracleDispatcherTrait,
     };
     use opus::external::roles::independent_adapter_roles;
+    use opus::interfaces::IClassAdapter::IClassAdapter;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
-    use opus::interfaces::IOracle::IOracle;
     use opus::types::pragma::{
         AggregationMode, Checkpoint, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse,
         PriceValidityThresholds, TwapReading,
@@ -302,7 +302,7 @@ pub mod independent_adapter {
     //
 
     #[abi(embed_v0)]
-    impl IOracleImpl of IOracle<ContractState> {
+    impl IClassAdapterImpl of IClassAdapter<ContractState> {
         fn get_name(self: @ContractState) -> felt252 {
             'Independent'
         }

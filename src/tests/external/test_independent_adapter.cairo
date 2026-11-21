@@ -7,7 +7,7 @@ mod test_independent_adapter {
         IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait, independent_adapter as independent_contract,
     };
     use opus::external::roles::independent_adapter_roles;
-    use opus::interfaces::IOracle::{IOracleDispatcher, IOracleDispatcherTrait};
+    use opus::interfaces::IClassAdapter::{IClassAdapterDispatcher, IClassAdapterDispatcherTrait};
     use opus::mock::mock_pragma::IMockPragmaDispatcherTrait;
     use opus::tests::common;
     use opus::tests::external::utils::independent_utils::IndependentTestConfig;
@@ -35,7 +35,7 @@ mod test_independent_adapter {
     fn test_independent_setup() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let independent_ac = IAccessControlDispatcher { contract_address: cfg.independent };
         assert(independent_ac.get_admin() == independent_utils::IND_ADMIN, 'wrong admin');
@@ -44,7 +44,7 @@ mod test_independent_adapter {
             'wrong admin role',
         );
 
-        assert(class.get_name() == 'Independent', 'wrong name');
+        assert(adapter.get_name() == 'Independent', 'wrong name');
         assert(independent.get_ekubo_oracle() == cfg.ekubo, 'wrong ekubo oracle');
 
         let thresholds = independent.get_price_validity_thresholds();
@@ -105,7 +105,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_agreement_exempt() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
         // 2% above Pragma, within the 3% epsilon
@@ -113,7 +113,7 @@ mod test_independent_adapter {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
         assert(directive == BoundDirective::Exempt, 'wrong directive');
     }
@@ -123,7 +123,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_dissent_candidate_is_pragma_min() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let spot_price: Wad = (2000 * WAD_ONE).into();
         let twap_price: Wad = (1900 * WAD_ONE).into();
@@ -138,7 +138,7 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
         let mut spy = spy_events();
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         // min(spot, twap) proves both the min and that the source is Pragma, not Ekubo
         assert_eq!(price, twap_price, "candidate should be pragma min");
         assert(directive == BoundDirective::Standard, 'wrong directive');
@@ -163,14 +163,14 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_agreement_compares_spot_prices() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let pragma_twap: Wad = (1800 * WAD_ONE).into();
         mock_eth_spot_and_twap(cfg, (2000 * WAD_ONE).into(), pragma_twap);
         // Ekubo's spot 2% above Pragma's, its pessimistic price 1900, 5.6% above Pragma's 1800
         set_ekubo_eth_prices(cfg, (2040 * WAD_ONE).into(), (1900 * WAD_ONE).into());
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_twap, "candidate should be pragma min");
         assert(directive == BoundDirective::Exempt, 'spot prices should agree');
     }
@@ -180,7 +180,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_dissent_compares_spot_prices() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let pragma_spot: Wad = (2000 * WAD_ONE).into();
         let pragma_twap: Wad = (1900 * WAD_ONE).into();
@@ -189,7 +189,7 @@ mod test_independent_adapter {
         set_ekubo_eth_prices(cfg, ekubo_spot, (1910 * WAD_ONE).into());
         let mut spy = spy_events();
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_twap, "candidate should be pragma min");
         assert(directive == BoundDirective::Standard, 'spot prices should disagree');
 
@@ -213,7 +213,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_epsilon_boundary() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, (2000 * WAD_ONE).into(), get_block_timestamp());
 
         let cases: Span<(u128, BoundDirective)> = array![
@@ -229,7 +229,7 @@ mod test_independent_adapter {
                 cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, (ekubo_spot * WAD_ONE).into(),
             );
 
-            let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+            let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
             assert!(directive == expected, "wrong directive at Ekubo spot {}", ekubo_spot);
         }
     }
@@ -249,7 +249,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_invalid_stale_pragma_freezes_up() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let spot_price: Wad = (2000 * WAD_ONE).into();
         let ekubo_price: Wad = (2500 * WAD_ONE).into();
@@ -262,7 +262,7 @@ mod test_independent_adapter {
 
         let mut spy = spy_events();
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
         assert(directive == BoundDirective::UpFrozen, 'wrong directive');
 
@@ -289,18 +289,18 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_invalid_pragma_candidate_is_ekubo_min() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2050 * WAD_ONE).into(), get_block_timestamp());
 
         let lower: Wad = (2000 * WAD_ONE).into();
         let higher: Wad = (2100 * WAD_ONE).into();
 
         set_ekubo_eth_prices(cfg, higher, lower);
-        let result = common::fetch_one(class, cfg.eth).unwrap();
+        let result = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(result == (lower, BoundDirective::UpFrozen), 'wrong result below spot');
 
         set_ekubo_eth_prices(cfg, lower, higher);
-        let result = common::fetch_one(class, cfg.eth).unwrap();
+        let result = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(result == (lower, BoundDirective::UpFrozen), 'wrong result below TWAP');
     }
 
@@ -309,7 +309,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_freshness_boundary() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let price: Wad = (2000 * WAD_ONE).into();
         let update_ts: u64 = get_block_timestamp();
@@ -317,11 +317,11 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
 
         start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS);
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::Exempt, 'edge reading should be valid');
 
         start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS + 1);
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'stale reading should freeze');
     }
 
@@ -332,7 +332,7 @@ mod test_independent_adapter {
     fn test_fetch_sources_boundary() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let price: Wad = (2000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, price, get_block_timestamp());
@@ -340,12 +340,12 @@ mod test_independent_adapter {
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_price_validity_thresholds(independent_utils::FRESHNESS, pragma_utils::DEFAULT_NUM_SOURCES);
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::Exempt, 'edge reading should be valid');
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_price_validity_thresholds(independent_utils::FRESHNESS, pragma_utils::DEFAULT_NUM_SOURCES + 1);
-        let (_, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert(directive == BoundDirective::UpFrozen, 'sub-floor reading should freeze');
     }
 
@@ -353,12 +353,12 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_no_usable_price() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2000 * WAD_ONE).into(), get_block_timestamp());
 
         let mut spy = spy_events();
-        let result = common::fetch_one(class, cfg.eth);
+        let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'IND: No usable price', 'wrong err');
 
@@ -384,7 +384,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_valid_pragma_dead_ekubo_window() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
         let ekubo_twap: Wad = (2001 * WAD_ONE).into();
@@ -393,7 +393,7 @@ mod test_independent_adapter {
 
         let mut spy = spy_events();
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
         assert(directive == BoundDirective::Standard, 'wrong directive');
 
@@ -418,7 +418,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_sub_floor_sources_never_exempt() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let spot_price: Wad = (2000 * WAD_ONE).into();
         // nudged to within 0.5% of the invalid spot
@@ -426,7 +426,7 @@ mod test_independent_adapter {
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, spot_price, get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
         assert(directive != BoundDirective::Exempt, 'must never be exempt');
         assert(directive == BoundDirective::UpFrozen, 'wrong directive');
@@ -435,11 +435,11 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_unknown_asset() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let unknown = common::wbtc_token_deploy(Option::None);
 
-        let result = common::fetch_one(class, unknown);
+        let result = common::fetch_one(adapter, unknown);
         assert(result.is_err(), 'fetch should fail');
         assert(result.unwrap_err() == 'IND: Unknown asset', 'wrong err');
     }
@@ -449,7 +449,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_batch_results_in_input_order() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         let unknown: ContractAddress = common::deploy_token(
             'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -472,7 +472,7 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_price);
 
         let mut spy = spy_events();
-        let results = class.fetch(array![unknown, wbtc, cfg.eth].span());
+        let results = adapter.fetch(array![unknown, wbtc, cfg.eth].span());
 
         assert_eq!(results.len(), 3, "wrong result count");
         assert((*results.at(0)).unwrap_err() == 'IND: Unknown asset', 'unknown should fail');
@@ -512,7 +512,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_shared_pair_read_once() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         let unknown: ContractAddress = common::deploy_token(
             'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -546,7 +546,7 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, meth, cfg.quote_tokens, eth_price);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_price);
 
-        let results = class.fetch(array![cfg.eth, unknown, weth, wbtc, cfg.eth, meth].span());
+        let results = adapter.fetch(array![cfg.eth, unknown, weth, wbtc, cfg.eth, meth].span());
 
         // ETH/USD under the median, WBTC/USD, and ETH/USD under the mean: one reading each
         let trace: CallTrace = get_call_trace();
@@ -570,7 +570,7 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_shared_invalid_pair_reported_once() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         let weth: ContractAddress = common::deploy_token(
             'Wrapped Ether', 'WETH', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -583,7 +583,7 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, weth, cfg.quote_tokens, weth_ekubo);
 
         let mut spy = spy_events();
-        let results = class.fetch(array![cfg.eth, weth].span());
+        let results = adapter.fetch(array![cfg.eth, weth].span());
 
         assert((*results.at(0)).unwrap() == (eth_ekubo, BoundDirective::UpFrozen), 'wrong eth result');
         assert((*results.at(1)).unwrap() == (weth_ekubo, BoundDirective::UpFrozen), 'wrong weth result');
@@ -619,7 +619,8 @@ mod test_independent_adapter {
     }
 
     fn fetch_eth_price(cfg: IndependentTestConfig) -> Wad {
-        let (price, _) = common::fetch_one(IOracleDispatcher { contract_address: cfg.independent }, cfg.eth).unwrap();
+        let (price, _) = common::fetch_one(IClassAdapterDispatcher { contract_address: cfg.independent }, cfg.eth)
+            .unwrap();
 
         price
     }
@@ -972,13 +973,13 @@ mod test_independent_adapter {
     #[test]
     fn test_fetch_future_timestamp_still_valid() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
-        let class = IOracleDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let pragma_price: Wad = (2000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, pragma_price, get_block_timestamp() + 1000);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, pragma_price);
 
-        let (price, directive) = common::fetch_one(class, cfg.eth).unwrap();
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
         assert(directive == BoundDirective::Exempt, 'wrong directive');
     }
