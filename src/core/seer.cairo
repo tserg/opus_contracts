@@ -332,15 +332,13 @@ pub mod seer {
                     }
                 }
 
-                if config.class == YangAdapterClass::None {
-                    self.emit(YangNotConfigured { yang });
-                    continue;
-                }
-
-                if config.class == YangAdapterClass::Native {
-                    native_yangs.append(yang);
-                } else {
-                    independent_yangs.append(yang);
+                match config.class {
+                    YangAdapterClass::None => {
+                        self.emit(YangNotConfigured { yang });
+                        continue;
+                    },
+                    YangAdapterClass::Independent => { independent_yangs.append(yang); },
+                    YangAdapterClass::Native => { native_yangs.append(yang); },
                 }
                 classed_yangs.append((yang, config));
             }
