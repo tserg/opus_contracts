@@ -19,8 +19,7 @@ pub trait IIndependentAdapter<TContractState> {
 }
 
 // Class adapter for Independent yangs: assets with an off-chain (Pragma) feed and an Ekubo
-// cross-check. The Pragma leg is folded in (only Independent assets have a feed); the Ekubo
-// leg's raw prices are read from the standalone `ekubo` oracle by address.
+// cross-check.
 #[starknet::contract]
 pub mod independent_adapter {
     use access_control::access_control_component;
@@ -35,7 +34,7 @@ pub mod independent_adapter {
     use opus::interfaces::IClassAdapter::IClassAdapter;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::types::pragma::{
-        AggregationMode, Checkpoint, DataType, IndependentAssetSettings, PairSettings, PragmaPricesResponse,
+        AggregationMode, Checkpoint, DataType, IndependentAssetConfig, PairSettings, PragmaPricesResponse,
         PriceValidityThresholds, TwapReading,
     };
     use opus::types::{AssetInfo, BoundDirective, RawPrices};
@@ -101,8 +100,8 @@ pub mod independent_adapter {
         price_validity_thresholds: PriceValidityThresholds,
         // A mapping between an asset's address and its pair settings in Pragma, with the asset's
         // decimals, read from the token once at configuration so that pricing makes no token calls
-        // (asset address) -> (IndependentAssetSettings struct)
-        asset_settings: Map<ContractAddress, IndependentAssetSettings>,
+        // (asset address) -> (IndependentAssetConfig struct)
+        asset_config: Map<ContractAddress, IndependentAssetConfig>,
         // Each pair's last TWAP, with what it stands on
         // ((pair ID, aggregation mode)) -> (TwapReading struct)
         twap_readings: Map<(felt252, AggregationMode), TwapReading>,
@@ -213,7 +212,7 @@ pub mod independent_adapter {
     #[abi(embed_v0)]
     impl IIndependentAdapterImpl of IIndependentAdapter<ContractState> {
         fn get_pair_settings(self: @ContractState, asset: ContractAddress) -> PairSettings {
-            self.asset_settings.read(asset).pair_settings
+            self.asset_config.read(asset).pair_settings
         }
 
         fn get_epsilon(self: @ContractState) -> Ray {
@@ -271,7 +270,7 @@ pub mod independent_adapter {
             let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
             assert(asset_decimals <= WAD_DECIMALS, 'IND: Too many decimals');
 
-            self.asset_settings.write(asset, IndependentAssetSettings { pair_settings, decimals: asset_decimals });
+            self.asset_config.write(asset, IndependentAssetConfig { pair_settings, decimals: asset_decimals });
 
             self.emit(PairSettingsUpdated { asset, pair_settings });
         }
@@ -312,21 +311,20 @@ pub mod independent_adapter {
         ) -> Span<Result<(Wad, BoundDirective), felt252>> {
             // An unknown asset is the Seer's cue to skip (loop-safe, not a panic) and needs no
             // Ekubo leg; the Ekubo legs of all known assets are priced in one call, with the
-            // decimals cached at configuration. Assets sharing a Pragma pair (tBTC, SolvBTC and
-            // uniBTC all price on BTC/USD) share one reading of it
+            // decimals cached at configuration. Assets sharing a Pragma pair share one reading.
             let mut distinct_pairs: Array<PairSettings> = Default::default();
             let mut pair_index_per_asset: Array<Option<u32>> = Default::default();
             let mut known_assets: Array<AssetInfo> = Default::default();
             for asset in assets {
                 let asset: ContractAddress = *asset;
-                let asset_settings: IndependentAssetSettings = self.asset_settings.read(asset);
-                let pair_settings: PairSettings = asset_settings.pair_settings;
+                let asset_config: IndependentAssetConfig = self.asset_config.read(asset);
+                let pair_settings: PairSettings = asset_config.pair_settings;
                 if pair_settings.pair_id.is_zero() {
                     pair_index_per_asset.append(Option::None);
                     continue;
                 }
 
-                known_assets.append(AssetInfo { address: asset, decimals: asset_settings.decimals });
+                known_assets.append(AssetInfo { address: asset, decimals: asset_config.decimals });
                 pair_index_per_asset.append(Option::Some(distinct_pair_index(ref distinct_pairs, pair_settings)));
             }
 

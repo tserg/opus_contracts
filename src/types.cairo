@@ -309,7 +309,7 @@ pub mod pragma {
     // An Independent asset's Pragma pair settings, and its decimals, read from the token once at
     // configuration so that pricing makes no token calls
     #[derive(Copy, Drop, PartialEq)]
-    pub struct IndependentAssetSettings {
+    pub struct IndependentAssetConfig {
         pub pair_settings: PairSettings,
         pub decimals: u8,
     }
@@ -317,8 +317,8 @@ pub mod pragma {
     // Two slots instead of the derived three: the pair ID takes a full felt, and the rest fits a u16
     // with the decimals in bits 0-7 and the aggregation mode (Median = 0, Mean = 1,
     // ConversionRate = 2, Error = 3) in bits 8-9, so an asset never configured reads as pair ID 0
-    impl IndependentAssetSettingsStorePacking of StorePacking<IndependentAssetSettings, (felt252, u16)> {
-        fn pack(value: IndependentAssetSettings) -> (felt252, u16) {
+    impl IndependentAssetConfigStorePacking of StorePacking<IndependentAssetConfig, (felt252, u16)> {
+        fn pack(value: IndependentAssetConfig) -> (felt252, u16) {
             let PairSettings { pair_id, aggregation_mode }: PairSettings = value.pair_settings;
             let aggregation_mode_index: u16 = match aggregation_mode {
                 AggregationMode::Median => 0,
@@ -330,7 +330,7 @@ pub mod pragma {
             (pair_id, value.decimals.into() + aggregation_mode_index * TWO_POW_8_U16)
         }
 
-        fn unpack(value: (felt252, u16)) -> IndependentAssetSettings {
+        fn unpack(value: (felt252, u16)) -> IndependentAssetConfig {
             let (pair_id, packed): (felt252, u16) = value;
             let (aggregation_mode_index, decimals): (u16, u16) = DivRem::div_rem(
                 packed, TWO_POW_8_U16.try_into().unwrap(),
@@ -343,7 +343,7 @@ pub mod pragma {
                 _ => core::panic_with_felt252('Invalid aggregation mode'),
             };
 
-            IndependentAssetSettings {
+            IndependentAssetConfig {
                 pair_settings: PairSettings { pair_id, aggregation_mode }, decimals: decimals.try_into().unwrap(),
             }
         }

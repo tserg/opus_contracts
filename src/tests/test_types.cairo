@@ -1,7 +1,7 @@
 use core::num::traits::{Bounded, Zero};
 use opus::types::ekubo::PoolKey;
 use opus::types::pragma::{
-    AggregationMode, IndependentAssetSettings, PairSettings, PriceValidityThresholds, TwapReading,
+    AggregationMode, IndependentAssetConfig, PairSettings, PriceValidityThresholds, TwapReading,
 };
 use opus::types::{
     ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, MedianOracleTokenPrice, Provision,
@@ -243,36 +243,36 @@ fn test_yang_config_packing_round_trip(class: u8, asset_amt_scale: u128, next_su
 // A slot pair never written reads as an unconfigured asset (pair ID 0), and every field keeps its
 // full packed width under each aggregation mode
 #[test]
-fn test_independent_asset_settings_packing() {
-    let unconfigured = IndependentAssetSettings {
+fn test_independent_asset_config_packing() {
+    let unconfigured = IndependentAssetConfig {
         pair_settings: PairSettings { pair_id: 0, aggregation_mode: AggregationMode::Median }, decimals: 0,
     };
-    let unpacked: IndependentAssetSettings = StorePacking::unpack((0, 0_u16));
+    let unpacked: IndependentAssetConfig = StorePacking::unpack((0, 0_u16));
     assert(unpacked == unconfigured, 'zero slots not unconfigured');
 
     let modes: Array<AggregationMode> = array![
         AggregationMode::Median, AggregationMode::Mean, AggregationMode::ConversionRate, AggregationMode::Error,
     ];
     for aggregation_mode in modes {
-        let settings = IndependentAssetSettings {
+        let settings = IndependentAssetConfig {
             pair_settings: PairSettings { pair_id: -1, aggregation_mode }, decimals: Bounded::<u8>::MAX,
         };
-        let unpacked: IndependentAssetSettings = StorePacking::unpack(StorePacking::pack(settings));
+        let unpacked: IndependentAssetConfig = StorePacking::unpack(StorePacking::pack(settings));
         assert(unpacked == settings, 'asset settings packing failed');
     }
 }
 
 #[test]
 #[fuzzer(runs: 256, seed: 20261110)]
-fn test_independent_asset_settings_packing_round_trip(pair_id: felt252, mode: u8, decimals: u8) {
+fn test_independent_asset_config_packing_round_trip(pair_id: felt252, mode: u8, decimals: u8) {
     let aggregation_mode: AggregationMode = match mode % 4 {
         0 => AggregationMode::Median,
         1 => AggregationMode::Mean,
         2 => AggregationMode::ConversionRate,
         _ => AggregationMode::Error,
     };
-    let settings = IndependentAssetSettings { pair_settings: PairSettings { pair_id, aggregation_mode }, decimals };
-    let unpacked: IndependentAssetSettings = StorePacking::unpack(StorePacking::pack(settings));
+    let settings = IndependentAssetConfig { pair_settings: PairSettings { pair_id, aggregation_mode }, decimals };
+    let unpacked: IndependentAssetConfig = StorePacking::unpack(StorePacking::pack(settings));
     assert(unpacked == settings, 'asset settings round trip');
 }
 
