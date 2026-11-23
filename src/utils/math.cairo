@@ -90,7 +90,7 @@ pub fn median_of_three<T, impl TPartialOrd: PartialOrd<T>, impl TDrop: Drop<T>, 
 
 // 10^exponent by lookup, for exponents up to 36 (18 + 18 decimals); `pow` costs more than the
 // whole table. A larger exponent means a token past 18 decimals, which configuration rejects
-fn pow10(exponent: u8) -> u128 {
+pub fn pow10(exponent: u8) -> u128 {
     match exponent {
         0 => 1,
         1 => 10,
