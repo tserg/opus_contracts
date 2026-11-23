@@ -92,19 +92,19 @@ pub mod mock_pragma {
             self: @ContractState, data_type: DataType, aggregation_mode: AggregationMode,
         ) -> PragmaPricesResponse {
             match data_type {
-                DataType::SpotEntry(pair_id) => {
-                    let wrapper: PragmaPricesResponseWrapper = self.get_data_response.read(pair_id);
-
-                    PragmaPricesResponse {
-                        price: wrapper.price,
-                        decimals: wrapper.decimals,
-                        last_updated_timestamp: wrapper.last_updated_timestamp,
-                        num_sources_aggregated: wrapper.num_sources_aggregated,
-                        expiration_timestamp: Option::None,
-                    }
-                },
+                DataType::SpotEntry(pair_id) => spot_response(self, pair_id),
                 _ => { core::panic_with_felt252('only spot') },
             }
+        }
+
+        fn get_data_median_multi(
+            self: @ContractState, data_types: Span<DataType>, sources: Span<felt252>,
+        ) -> Span<PragmaPricesResponse> {
+            let mut responses: Array<PragmaPricesResponse> = Default::default();
+            for data_type in data_types {
+                responses.append(spot_response(self, spot_pair_id(*data_type)));
+            }
+            responses.span()
         }
 
         fn get_latest_checkpoint_index(
@@ -150,6 +150,18 @@ pub mod mock_pragma {
                 DataType::SpotEntry(pair_id) => { self.calculate_twap_response.read(pair_id) },
                 _ => { core::panic_with_felt252('only spot') },
             }
+        }
+    }
+
+    fn spot_response(self: @ContractState, pair_id: felt252) -> PragmaPricesResponse {
+        let wrapper: PragmaPricesResponseWrapper = self.get_data_response.read(pair_id);
+
+        PragmaPricesResponse {
+            price: wrapper.price,
+            decimals: wrapper.decimals,
+            last_updated_timestamp: wrapper.last_updated_timestamp,
+            num_sources_aggregated: wrapper.num_sources_aggregated,
+            expiration_timestamp: Option::None,
         }
     }
 

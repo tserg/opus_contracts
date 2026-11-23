@@ -311,7 +311,8 @@ pub mod independent_adapter {
         ) -> Span<Result<(Wad, BoundDirective), felt252>> {
             // An unknown asset is the Seer's cue to skip (loop-safe, not a panic) and needs no
             // Ekubo leg; the Ekubo legs of all known assets are priced in one call, with the
-            // decimals cached at configuration. Assets sharing a Pragma pair share one reading.
+            // decimals cached at configuration. Assets sharing a Pragma pair share one reading, and
+            // the median pairs are read in one call.
             let mut distinct_pairs: Array<PairSettings> = Default::default();
             let mut pair_index_per_asset: Array<Option<u32>> = Default::default();
             let mut known_assets: Array<AssetInfo> = Default::default();
@@ -333,13 +334,16 @@ pub mod independent_adapter {
             let price_validity_thresholds: PriceValidityThresholds = self.price_validity_thresholds.read();
             let block_timestamp: u64 = get_block_timestamp();
 
+            // The raw spot readings are always taken: each one's validity picks its pair's path, and
+            // an invalid reading is reported
+            let mut spot_responses: Span<PragmaPricesResponse> = read_spot_responses(
+                spot_oracle, distinct_pairs.span(),
+            );
+
             // Each distinct pair's Pragma spot and pessimistic prices, or `None` if its spot reading is invalid
             let mut pragma_readings: Array<Option<(Wad, Wad)>> = Default::default();
             for pair_settings in distinct_pairs {
-                // The raw spot reading is always taken: its validity picks the path, and an
-                // invalid reading is reported
-                let spot_response: PragmaPricesResponse = spot_oracle
-                    .get_data(DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode);
+                let spot_response: PragmaPricesResponse = *spot_responses.pop_front().unwrap();
                 let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
 
                 let pragma_reading: Option<(Wad, Wad)> = if is_valid_price_update(
@@ -528,6 +532,40 @@ pub mod independent_adapter {
         }
 
         index
+    }
+
+    // The spot readings of `distinct_pairs`, in their order: the median pairs' from one
+    // `get_data_median_multi` call, which aggregates each pair's own sources as `get_data` does, and
+    // every other pair's from its own `get_data` call. The batched call does not route a pair Pragma
+    // prices by conversion and reads it as zero, an invalid reading, so such a pair configured under the
+    // median prices from its Ekubo leg with the upside frozen
+    fn read_spot_responses(
+        spot_oracle: IPragmaSpotOracleDispatcher, distinct_pairs: Span<PairSettings>,
+    ) -> Span<PragmaPricesResponse> {
+        let mut median_data_types: Array<DataType> = Default::default();
+        for pair_settings in distinct_pairs {
+            if *pair_settings.aggregation_mode == AggregationMode::Median {
+                median_data_types.append(DataType::SpotEntry(*pair_settings.pair_id));
+            }
+        }
+        let mut median_responses: Span<PragmaPricesResponse> = if median_data_types.is_empty() {
+            array![].span()
+        } else {
+            // An empty source list uses each pair's own sources
+            spot_oracle.get_data_median_multi(median_data_types.span(), array![].span())
+        };
+
+        let mut responses: Array<PragmaPricesResponse> = Default::default();
+        for pair_settings in distinct_pairs {
+            let response: PragmaPricesResponse = if *pair_settings.aggregation_mode == AggregationMode::Median {
+                *median_responses.pop_front().unwrap()
+            } else {
+                spot_oracle.get_data(DataType::SpotEntry(*pair_settings.pair_id), *pair_settings.aggregation_mode)
+            };
+            responses.append(response);
+        }
+
+        responses.span()
     }
 
     fn is_valid_price_update(

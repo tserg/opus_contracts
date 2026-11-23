@@ -508,7 +508,8 @@ mod test_independent_adapter {
     }
 
     // Assets sharing a pair share one Pragma reading of it, spot and TWAP, and each is still judged
-    // against its own Ekubo leg; the same pair ID under another aggregation mode is another reading
+    // against its own Ekubo leg; the same pair ID under another aggregation mode is another reading,
+    // and the median pairs' spot readings come from one batched call
     #[test]
     fn test_fetch_shared_pair_read_once() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
@@ -548,12 +549,14 @@ mod test_independent_adapter {
 
         let results = adapter.fetch(array![cfg.eth, unknown, weth, wbtc, cfg.eth, meth].span());
 
-        // ETH/USD under the median, WBTC/USD, and ETH/USD under the mean: one reading each
+        // ETH/USD and WBTC/USD under the median in one batched spot read, ETH/USD under the mean in its
+        // own, and one TWAP reading each
         let trace: CallTrace = get_call_trace();
         let fetch_call: @CallTrace = trace.nested_calls.at(trace.nested_calls.len() - 1);
         assert(*fetch_call.entry_point.entry_point_selector == selector!("fetch"), 'not the fetch call');
         let mock_pragma: ContractAddress = cfg.mock_pragma.contract_address;
-        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data")), 3, "wrong spot reads");
+        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data_median_multi")), 1, "wrong median reads");
+        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data")), 1, "wrong other spot reads");
         assert_eq!(count_calls(fetch_call, mock_pragma, selector!("calculate_twap")), 3, "wrong TWAP reads");
 
         assert_eq!(results.len(), 6, "wrong result count");

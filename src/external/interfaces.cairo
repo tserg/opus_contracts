@@ -24,6 +24,12 @@ pub trait IPragmaSpotOracle<TContractState> {
     fn get_data(
         self: @TContractState, data_type: pragma::DataType, aggregation_mode: pragma::AggregationMode,
     ) -> pragma::PragmaPricesResponse;
+    // Each data type's median, in input order, over the given sources or, with none given, over the
+    // pair's own sources as `get_data` aggregates them. Unlike `get_data`, it does not route a pair
+    // Pragma prices by conversion, which it reads as an all-zero response
+    fn get_data_median_multi(
+        self: @TContractState, data_types: Span<pragma::DataType>, sources: Span<felt252>,
+    ) -> Span<pragma::PragmaPricesResponse>;
     // The index of the pair's latest checkpoint, and whether it has any
     fn get_latest_checkpoint_index(
         self: @TContractState, data_type: pragma::DataType, aggregation_mode: pragma::AggregationMode,
