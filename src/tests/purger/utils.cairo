@@ -3,6 +3,7 @@ pub mod purger_utils {
     use opus::core::absorber::absorber as absorber_contract;
     use opus::core::purger::purger as purger_contract;
     use opus::core::roles::{absorber_roles, seer_roles, sentinel_roles, shrine_roles};
+    use opus::external::independent_adapter::independent_adapter::SOURCES_UPPER_BOUND;
     use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
     use opus::interfaces::IAbbot::IAbbotDispatcher;
     use opus::interfaces::IAbsorber::IAbsorberDispatcher;
@@ -15,7 +16,7 @@ pub mod purger_utils {
     use opus::tests::common;
     use opus::tests::seer::utils::seer_utils;
     use opus::tests::shrine::utils::shrine_utils;
-    use opus::types::{AssetBalance, Health, HealthTrait};
+    use opus::types::{AssetBalance, Health, HealthTrait, YangAdapterClass};
     use snforge_std::{
         CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, Event, cheat_caller_address, declare,
         start_cheat_caller_address, stop_cheat_caller_address,
@@ -502,6 +503,16 @@ pub mod purger_utils {
             seer_utils::refresh_independent_feeds(seer, *yang, new_price);
         }
         stop_cheat_caller_address(shrine.contract_address);
+    }
+
+    // Raises the Independent adapter's source floor above the sources of the mocked Pragma
+    // readings, so each later reading is invalid: the adapter prices from its Ekubo leg with the
+    // upside frozen, and the Purger's post-redistribution `update_prices` takes the guarded path
+    pub fn invalidate_pragma_readings(seer: ISeerDispatcher) {
+        let independent: ContractAddress = seer.get_class_adapter(YangAdapterClass::Independent);
+        cheat_caller_address(independent, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        IIndependentAdapterDispatcher { contract_address: independent }
+            .set_price_validity_thresholds(seer_utils::FRESHNESS, SOURCES_UPPER_BOUND);
     }
 
     // Helper function to adjust a trove's LTV to the target by manipulating the

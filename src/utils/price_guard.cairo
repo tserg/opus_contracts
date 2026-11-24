@@ -206,8 +206,8 @@ pub mod price_guard_component {
             // Interval idempotence: once a guarded price is stored for an interval, further
             // guarded updates in the same interval hold it (no event or counter writes), so
             // repeated calls can neither stack the speed band's per-interval caps nor escalate
-            // the acceleration. Same-interval repricing of genuine state changes (e.g. the gate
-            // rebase after a redistribution) rides the Exempt path, which bypasses `bound`.
+            // the acceleration. The Seer scales the held price by the gate rebase of a
+            // redistribution, and same-interval repricing on the Exempt path bypasses `bound`.
             if interval_last == interval_now {
                 return last_price;
             }

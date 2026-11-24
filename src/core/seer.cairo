@@ -1,7 +1,7 @@
 #[starknet::contract]
 pub mod seer {
     use access_control::access_control_component;
-    use core::num::traits::{Pow, Zero};
+    use core::num::traits::Zero;
     use opus::core::roles::seer_roles;
     use opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD;
     use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
@@ -16,6 +16,7 @@ pub mod seer {
     use opus::types::{
         BoundDirective, ConsecutiveClamps, GuardParams, YangAdapterClass, YangConfig, YangSuspensionStatus,
     };
+    use opus::utils::math::pow10;
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
@@ -59,7 +60,8 @@ pub mod seer {
         shrine: IShrineDispatcher,
         // Sentinel associated with the Shrine and this module
         sentinel: ISentinelDispatcher,
-        // Each yang's class and the cached scaling inputs of its Sentinel entry
+        // Each yang's class, the cached scaling inputs of its Sentinel entry, the cached reading of
+        // its suspension, and the gate's asset amount per yang at its last stored price
         yang_configs: Map<ContractAddress, YangConfig>,
         // Exactly one adapter per class; both accessors reject `None`, and the constructor sets
         // both classes, so a read never sees an unset entry.
@@ -198,22 +200,28 @@ pub mod seer {
         fn set_yang_adapter_class(ref self: ContractState, yang: ContractAddress, class: YangAdapterClass) {
             self.access_control.assert_has_role(seer_roles::SET_YANG_ADAPTER_CLASS);
 
-            // Classing caches the gate holding the yang's assets and the scale of its decimals, so
+            // Classing caches the gate holding the yang's assets and the decimals of its token, so
             // price updates call the gate directly and scale to wad without a `decimals()` call;
             // both are fixed once the yang is in the Sentinel. `None` stops pricing the yang
-            let (gate, asset_amt_scale): (ContractAddress, u128) = if class == YangAdapterClass::None {
+            let (gate, asset_decimals): (ContractAddress, u8) = if class == YangAdapterClass::None {
                 (Zero::zero(), 0)
             } else {
                 let gate: ContractAddress = self.sentinel.read().get_gate_address(yang);
                 assert(gate.is_non_zero(), 'SEER: Yang not in Sentinel');
 
                 // at most 18 for any yang the Sentinel admits
-                let decimals: u8 = IERC20Dispatcher { contract_address: yang }.decimals();
-                (gate, 10_u128.pow((WAD_DECIMALS - decimals).into()))
+                (gate, IERC20Dispatcher { contract_address: yang }.decimals())
             };
 
+            // Classing starts the yang's pricing afresh: the asset amount per yang of its last
+            // stored price is dropped, so its next price is guarded whole. This is also how the
+            // Seer is brought back in step after a price that it did not store itself
             let config: YangConfig = self.yang_configs.read(yang);
-            self.yang_configs.write(yang, YangConfig { class, asset_amt_scale, gate, ..config });
+            self
+                .yang_configs
+                .write(
+                    yang, YangConfig { class, asset_decimals, gate, last_asset_amt_per_yang: Zero::zero(), ..config },
+                );
 
             self.emit(YangAdapterClassSet { yang, class });
         }
@@ -227,7 +235,10 @@ pub mod seer {
         fn update_prices(ref self: ContractState) {
             self.access_control.assert_has_role(seer_roles::UPDATE_PRICES);
 
-            self.update_prices_internal();
+            // The Purger holds this role to update the prices right after a redistribution, and a
+            // call through this entry point is taken as that update
+            let manually_rebase: bool = true;
+            self.update_prices_internal(manually_rebase);
         }
     }
 
@@ -257,7 +268,9 @@ pub mod seer {
 
         fn execute_task(ref self: ContractState) {
             assert(self.probe_task(), 'SEER: Too soon to update prices');
-            self.update_prices_internal();
+
+            let manually_rebase: bool = false;
+            self.update_prices_internal(manually_rebase);
         }
     }
 
@@ -296,7 +309,7 @@ pub mod seer {
             self.emit(ClassAdapterSet { class, adapter });
         }
 
-        fn update_prices_internal(ref self: ContractState) {
+        fn update_prices_internal(ref self: ContractState, manually_rebase: bool) {
             let shrine: IShrineDispatcher = self.shrine.read();
             let sentinel: ISentinelDispatcher = self.sentinel.read();
             let now: u64 = get_block_timestamp();
@@ -318,19 +331,24 @@ pub mod seer {
                 // fixed grace period later, so a yang read unsuspended cannot be permanently
                 // suspended until that period has passed: its status is re-read only from then. A
                 // temporary suspension is re-read at every update, and a permanent one is final
-                if now >= config.next_suspension_check {
+                let config: YangConfig = if now >= config.next_suspension_check {
                     match shrine.get_yang_suspension_status(yang) {
                         YangSuspensionStatus::None => {
                             let next_suspension_check: u64 = now + SUSPENSION_GRACE_PERIOD;
-                            self.yang_configs.write(yang, YangConfig { next_suspension_check, ..config });
+                            let config: YangConfig = YangConfig { next_suspension_check, ..config };
+                            self.yang_configs.write(yang, config);
+
+                            config
                         },
-                        YangSuspensionStatus::Temporary => {},
+                        YangSuspensionStatus::Temporary => config,
                         YangSuspensionStatus::Permanent => {
                             self.yang_configs.write(yang, YangConfig { delisted: true, ..config });
                             continue;
                         },
                     }
-                }
+                } else {
+                    config
+                };
 
                 match config.class {
                     YangAdapterClass::None => {
@@ -365,9 +383,20 @@ pub mod seer {
             //
             // Repeat updates within an interval are allowed: the price guard holds the
             // already-stored price for guarded directives (interval idempotence — no cap
-            // stacking), while the Exempt path re-advances so same-interval repricings of
-            // genuine state changes (e.g. the Purger's post-redistribution gate rebase,
-            // which appreciates `asset_amt_per_yang`) take effect immediately.
+            // stacking), while the Exempt path re-advances.
+            //
+            // A redistribution rebases a gate: the Shrine takes the redistributed yang out of its
+            // total while the assets stay in the gate, so each remaining yang converts to more
+            // assets, and the troves that received the redistributed debt are valued without that
+            // collateral until the yang's price carries it. The Purger holds the `UPDATE_PRICES`
+            // role to update the prices right after a redistribution for this reason, so in an
+            // update through `update_prices` a rise of a yang's asset amount since the yang's last
+            // stored price is the rebase, and it reaches the stored price in full under every
+            // directive: the guard bounds the asset's price at the amount of the last stored
+            // price, and the Seer scales the guard's result by the rebase. In `execute_task` a
+            // rise — a donation to the gate — stays inside the guarded candidate, and so does the
+            // rebase of a yang whose price the Purger's update missed. A donation made between a
+            // yang's last stored price and a call to `update_prices` counts as the yang's rebase.
             for classed_yang in classed_yangs {
                 let (yang, config): (ContractAddress, YangConfig) = classed_yang;
                 let is_native: bool = config.class == YangAdapterClass::Native;
@@ -381,17 +410,37 @@ pub mod seer {
                     Result::Ok((
                         asset_price, directive,
                     )) => {
-                        let candidate: Wad = asset_price * asset_amt_per_yang(config);
+                        let asset_amt_per_yang: Wad = asset_amt_per_yang(config);
+                        let candidate: Wad = asset_price * asset_amt_per_yang;
+
                         let price: Wad = if directive == BoundDirective::Exempt {
                             // agreeing independent sources: accept uncapped and
                             // clear the consecutive-clamp counters
                             self.price_guard.reset_consecutive_clamps(yang);
 
                             candidate
+                        } else if manually_rebase && config.last_asset_amt_per_yang.is_non_zero() {
+                            // No amount is stored from the yang's classing until its next price, which
+                            // is guarded whole
+                            let candidate_before_rebase: Wad = asset_price * config.last_asset_amt_per_yang;
+                            let bounded: Wad = self
+                                .price_guard
+                                .bound(shrine, yang, candidate_before_rebase, directive, config.class, now);
+
+                            bounded * asset_amt_per_yang / config.last_asset_amt_per_yang
                         } else {
                             self.price_guard.bound(shrine, yang, candidate, directive, config.class, now)
                         };
+
                         shrine.advance(yang, price);
+
+                        // The stored amount is in memory, so the yang's slots are written only when
+                        // the amount has moved
+                        if asset_amt_per_yang != config.last_asset_amt_per_yang {
+                            self
+                                .yang_configs
+                                .write(yang, YangConfig { last_asset_amt_per_yang: asset_amt_per_yang, ..config });
+                        }
 
                         self.emit(PriceUpdate { adapter, yang, price, candidate, directive });
                     },
@@ -422,6 +471,6 @@ pub mod seer {
     fn asset_amt_per_yang(config: YangConfig) -> Wad {
         let asset_amt: u128 = IGateDispatcher { contract_address: config.gate }.convert_to_assets(WAD_ONE.into());
 
-        (asset_amt * config.asset_amt_scale).into()
+        (asset_amt * pow10(WAD_DECIMALS - config.asset_decimals)).into()
     }
 }

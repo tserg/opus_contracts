@@ -1,8 +1,6 @@
 use core::num::traits::{Bounded, Zero};
 use opus::types::ekubo::PoolKey;
-use opus::types::pragma::{
-    AggregationMode, IndependentAssetConfig, PairSettings, PriceValidityThresholds, TwapReading,
-};
+use opus::types::pragma::{AggregationMode, IndependentAssetConfig, PairSettings, PriceValidityThresholds, TwapReading};
 use opus::types::{
     ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, MedianOracleTokenPrice, Provision,
     ReferencePool, ReferencePoolState, Request, Trove, YangAdapterClass, YangBalance, YangConfig,
@@ -196,21 +194,33 @@ fn test_reference_pool_packing_rejects_wide_tick_spacing() {
 }
 
 fn sample_yang_config(
-    class: YangAdapterClass, asset_amt_scale: u128, next_suspension_check: u64, delisted: bool,
+    class: YangAdapterClass,
+    asset_decimals: u8,
+    next_suspension_check: u64,
+    delisted: bool,
+    last_asset_amt_per_yang: u128,
 ) -> YangConfig {
-    YangConfig { class, asset_amt_scale, gate: 'gate'.try_into().unwrap(), next_suspension_check, delisted }
+    YangConfig {
+        class,
+        asset_decimals,
+        gate: 'gate'.try_into().unwrap(),
+        next_suspension_check,
+        delisted,
+        last_asset_amt_per_yang: last_asset_amt_per_yang.into(),
+    }
 }
 
-// Slots never written read as an unclassed yang with its suspension unread, and the scale and the
-// next suspension check keep their full width under every class and delisted flag
+// Slots never written read as an unclassed yang with its suspension unread and no price stored,
+// and every field keeps its full width under every class and delisted flag
 #[test]
 fn test_yang_config_packing() {
     let unclassed = YangConfig {
         class: YangAdapterClass::None,
-        asset_amt_scale: 0,
+        asset_decimals: 0,
         gate: Zero::zero(),
         next_suspension_check: 0,
         delisted: false,
+        last_asset_amt_per_yang: Zero::zero(),
     };
     let unpacked: YangConfig = StorePacking::unpack((0, Zero::zero()));
     assert_eq!(unpacked, unclassed, "zero slots are not unclassed");
@@ -220,7 +230,9 @@ fn test_yang_config_packing() {
     ];
     for class in classes {
         for delisted in array![false, true] {
-            let widest = sample_yang_config(class, Bounded::<u128>::MAX, Bounded::<u64>::MAX, delisted);
+            let widest = sample_yang_config(
+                class, Bounded::<u8>::MAX, Bounded::<u64>::MAX, delisted, Bounded::<u128>::MAX,
+            );
             let unpacked: YangConfig = StorePacking::unpack(StorePacking::pack(widest));
             assert_eq!(unpacked, widest, "yang config packing failed");
         }
@@ -229,13 +241,17 @@ fn test_yang_config_packing() {
 
 #[test]
 #[fuzzer(runs: 256, seed: 20261111)]
-fn test_yang_config_packing_round_trip(class: u8, asset_amt_scale: u128, next_suspension_check: u64, delisted: u8) {
+fn test_yang_config_packing_round_trip(
+    class: u8, asset_decimals: u8, next_suspension_check: u64, delisted: u8, last_asset_amt_per_yang: u128,
+) {
     let class: YangAdapterClass = match class % 3 {
         0 => YangAdapterClass::None,
         1 => YangAdapterClass::Independent,
         _ => YangAdapterClass::Native,
     };
-    let config = sample_yang_config(class, asset_amt_scale, next_suspension_check, delisted % 2 == 1);
+    let config = sample_yang_config(
+        class, asset_decimals, next_suspension_check, delisted % 2 == 1, last_asset_amt_per_yang,
+    );
     let unpacked: YangConfig = StorePacking::unpack(StorePacking::pack(config));
     assert_eq!(unpacked, config, "yang config round trip failed");
 }

@@ -1332,6 +1332,49 @@ mod test_purger {
         kill_absorber: bool,
         absorber_yin_idx: usize,
     ) {
+        partial_absorb_with_redistribution_below_trove_debt(
+            target_trove_yang_asset_amts_idx,
+            recipient_trove_yang_asset_amts_idx,
+            is_recovery_mode,
+            kill_absorber,
+            absorber_yin_idx,
+            false,
+        );
+    }
+
+    // The Purger's post-redistribution price update on the guarded path, where the guard holds
+    // the price stored for the interval: the rebase of the redistributed yang still reaches the
+    // price, so the Purger's check that the absorption has not raised the trove's LTV holds
+    #[test]
+    #[test_case(name: "group3_04", 1, 0, false, true, 0)]
+    #[test_case(name: "group3_08", 1, 0, true, false, 1)]
+    #[test_case(name: "group3_10", 1, 0, true, true, 0)]
+    #[test_case(name: "group3_11", 1, 0, true, true, 1)]
+    fn test_partial_absorb_with_redistribution_below_trove_debt_guarded(
+        target_trove_yang_asset_amts_idx: usize,
+        recipient_trove_yang_asset_amts_idx: usize,
+        is_recovery_mode: bool,
+        kill_absorber: bool,
+        absorber_yin_idx: usize,
+    ) {
+        partial_absorb_with_redistribution_below_trove_debt(
+            target_trove_yang_asset_amts_idx,
+            recipient_trove_yang_asset_amts_idx,
+            is_recovery_mode,
+            kill_absorber,
+            absorber_yin_idx,
+            true,
+        );
+    }
+
+    fn partial_absorb_with_redistribution_below_trove_debt(
+        target_trove_yang_asset_amts_idx: usize,
+        recipient_trove_yang_asset_amts_idx: usize,
+        is_recovery_mode: bool,
+        kill_absorber: bool,
+        absorber_yin_idx: usize,
+        is_guarded: bool,
+    ) {
         let classes = Option::Some(purger_utils::declare_contracts());
 
         let target_trove_yang_asset_amts: Span<u128> = *purger_utils::interesting_yang_amts_for_redistributed_trove()
@@ -1351,6 +1394,9 @@ mod test_purger {
             let PurgerTestConfig {
                 shrine, abbot, seer, absorber, purger, yangs, gates,
             } = purger_utils::purger_deploy(classes);
+            if is_guarded {
+                purger_utils::invalidate_pragma_readings(seer);
+            }
 
             let mut spy = spy_events();
 
@@ -1671,6 +1717,22 @@ mod test_purger {
     #[test_case(3, true)]
     #[test_case(3, false)]
     fn test_absorb_full_redistribution(recipient_trove_yang_asset_amts_idx: usize, kill_absorber: bool) {
+        absorb_full_redistribution(recipient_trove_yang_asset_amts_idx, kill_absorber, false);
+    }
+
+    // The Purger's post-redistribution price update on the guarded path, where the guard holds
+    // the price stored for the interval: the rebase of the redistributed yangs still reaches the
+    // prices, so the recipient trove is valued with the collateral that came with its new debt
+    #[test]
+    #[test_case(0, true)]
+    #[test_case(1, false)]
+    #[test_case(2, true)]
+    #[test_case(3, false)]
+    fn test_absorb_full_redistribution_guarded(recipient_trove_yang_asset_amts_idx: usize, kill_absorber: bool) {
+        absorb_full_redistribution(recipient_trove_yang_asset_amts_idx, kill_absorber, true);
+    }
+
+    fn absorb_full_redistribution(recipient_trove_yang_asset_amts_idx: usize, kill_absorber: bool, is_guarded: bool) {
         let classes = Option::Some(purger_utils::declare_contracts());
 
         let recipient_trove_yang_asset_amts: Span<u128> = *purger_utils::interesting_yang_amts_for_recipient_trove()
@@ -1684,6 +1746,9 @@ mod test_purger {
                 let PurgerTestConfig {
                     shrine, abbot, seer, absorber, purger, yangs, gates,
                 } = purger_utils::purger_deploy(classes);
+                if is_guarded {
+                    purger_utils::invalidate_pragma_readings(seer);
+                }
 
                 let mut spy = spy_events();
 
