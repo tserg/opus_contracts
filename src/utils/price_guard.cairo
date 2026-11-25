@@ -65,7 +65,6 @@ pub mod price_guard_component {
     pub const DEPTH_BAND_FLOOR_LOWER_BOUND: u128 = 50 * RAY_PERCENT;
     pub const DEPTH_BAND_FLOOR_UPPER_BOUND: u128 = 95 * RAY_PERCENT;
 
-
     // Ceiling: 25% - 200% of trailing average price
     // - Tighter than +25% would pin honest dissenting pumps of volatile assets to the ceiling.
     // - Capped at +200% so a 10x error is still reduced to less than a third;
@@ -74,8 +73,8 @@ pub mod price_guard_component {
     pub const DEPTH_BAND_CEILING_UPPER_BOUND: u128 = 200 * RAY_PERCENT;
 
     // Constraints on the minimum number of intervals used for the trailing average.
-    pub const MIN_DEPTH_BAND_INTERVALS_LOWER_BOUND: u64 = 48; // 1 day
-    pub const MIN_DEPTH_BAND_INTERVALS_UPPER_BOUND: u64 = 14 * 48; // 14 days
+    pub const MINIMUM_DEPTH_BAND_INTERVALS_LOWER_BOUND: u64 = 48; // 1 day
+    pub const MINIMUM_DEPTH_BAND_INTERVALS_UPPER_BOUND: u64 = 14 * 48; // 14 days
 
     // Maximum number of intervals to scan backwards for price history.
     // Bounds worst-case gas after keeper outages; when the scan exhausts this value,
@@ -171,8 +170,8 @@ pub mod price_guard_component {
                 'PG: Param out of bounds',
             );
             assert(
-                MIN_DEPTH_BAND_INTERVALS_LOWER_BOUND <= params.minimum_depth_band_intervals
-                    && params.minimum_depth_band_intervals <= MIN_DEPTH_BAND_INTERVALS_UPPER_BOUND,
+                MINIMUM_DEPTH_BAND_INTERVALS_LOWER_BOUND <= params.minimum_depth_band_intervals
+                    && params.minimum_depth_band_intervals <= MINIMUM_DEPTH_BAND_INTERVALS_UPPER_BOUND,
                 'PG: Param out of bounds',
             );
             assert(
@@ -222,9 +221,9 @@ pub mod price_guard_component {
             let params: GuardParams = self.get_params(class);
             let n: u64 = min(interval_now - interval_last, MAX_SPEED_BAND_INTERVALS);
 
-            // Trailing average of Shrine's cumulative price, with a linear lookback for
-            // a populated history slot at `now - max_lookback_intervals`, falling back to the
-            // bookmark (the last stored price).
+            // Trailing average of Shrine's cumulative price, with a linear lookback from
+            // `now - minimum_depth_band_intervals` of at most `max_lookback_intervals` for a populated
+            // history slot, falling back to the bookmark (the last stored price).
             // `interval_now >= minimum_depth_band_intervals + max_lookback_intervals` is assumed.
             let mut trailing_average: Wad = last_price;
             let target: u64 = interval_now - params.minimum_depth_band_intervals;

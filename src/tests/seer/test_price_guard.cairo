@@ -623,7 +623,7 @@ mod test_price_guard {
             down_speed_limit: price_guard_component::SPEED_LIMIT_LOWER_BOUND.into(),
             depth_band_ceiling: price_guard_component::DEPTH_BAND_CEILING_LOWER_BOUND.into(),
             depth_band_floor: price_guard_component::DEPTH_BAND_FLOOR_LOWER_BOUND.into(),
-            minimum_depth_band_intervals: price_guard_component::MIN_DEPTH_BAND_INTERVALS_LOWER_BOUND,
+            minimum_depth_band_intervals: price_guard_component::MINIMUM_DEPTH_BAND_INTERVALS_LOWER_BOUND,
             max_lookback_intervals: 1,
         };
         let upper = GuardParams {
@@ -631,7 +631,7 @@ mod test_price_guard {
             down_speed_limit: price_guard_component::SPEED_LIMIT_UPPER_BOUND.into(),
             depth_band_ceiling: price_guard_component::DEPTH_BAND_CEILING_UPPER_BOUND.into(),
             depth_band_floor: price_guard_component::DEPTH_BAND_FLOOR_UPPER_BOUND.into(),
-            minimum_depth_band_intervals: price_guard_component::MIN_DEPTH_BAND_INTERVALS_UPPER_BOUND,
+            minimum_depth_band_intervals: price_guard_component::MINIMUM_DEPTH_BAND_INTERVALS_UPPER_BOUND,
             max_lookback_intervals: price_guard_component::MAX_LOOKBACK_INTERVALS,
         };
         let mut spy = spy_events();
@@ -999,7 +999,7 @@ mod test_price_guard {
         let (shrine, guard, host, yang) = setup();
         // the shortest memory window keeps each run cheap
         let params = GuardParams {
-            minimum_depth_band_intervals: price_guard_component::MIN_DEPTH_BAND_INTERVALS_LOWER_BOUND,
+            minimum_depth_band_intervals: price_guard_component::MINIMUM_DEPTH_BAND_INTERVALS_LOWER_BOUND,
             ..seer_utils::std_independent_guard(),
         };
         guard.set_guard_params(YangAdapterClass::Independent, params);

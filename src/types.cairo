@@ -465,7 +465,6 @@ impl YangConfigStorePacking of StorePacking<YangConfig, (felt252, ContractAddres
     }
 }
 
-
 //
 // Seer class dispatch, price guard and oracle adapter types
 //
