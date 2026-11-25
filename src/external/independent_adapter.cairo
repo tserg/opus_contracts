@@ -270,6 +270,19 @@ pub mod independent_adapter {
             let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
             assert(asset_decimals <= WAD_DECIMALS, 'IND: Too many decimals');
 
+            // Every update prices the known assets' Ekubo legs in one call, which reverts for an asset the
+            // extension cannot price and with it the update for every yang; a leg priced at zero leaves the
+            // asset without its cross-check. Both fail here instead
+            let RawPrices {
+                spot: ekubo_spot_price, twap: ekubo_twap_price,
+            }: RawPrices =
+                *self
+                    .ekubo_oracle
+                    .read()
+                    .fetch_raw_prices(array![AssetInfo { address: asset, decimals: asset_decimals }].span())
+                    .at(0);
+            assert(min(ekubo_spot_price, ekubo_twap_price).is_non_zero(), 'IND: Ekubo leg unavailable');
+
             self.asset_config.write(asset, IndependentAssetConfig { pair_settings, decimals: asset_decimals });
 
             self.emit(PairSettingsUpdated { asset, pair_settings });
@@ -536,9 +549,12 @@ pub mod independent_adapter {
 
     // The spot readings of `distinct_pairs`, in their order: the median pairs' from one
     // `get_data_median_multi` call, which aggregates each pair's own sources as `get_data` does, and
-    // every other pair's from its own `get_data` call. The batched call does not route a pair Pragma
-    // prices by conversion and reads it as zero, an invalid reading, so such a pair configured under the
-    // median prices from its Ekubo leg with the upside frozen
+    // every other pair's from its own `get_data` call. Unlike `get_data`, which prices a pair on Pragma's
+    // conversion list by conversion in any mode, the batched call reads such a pair as zero. A pair Pragma
+    // prices by conversion is therefore configured under the conversion-rate mode: under the median,
+    // `set_pair_settings` rejects it at its TWAP probe, since Pragma keeps no median checkpoints for it.
+    // Only a pair Pragma moves to conversion pricing after configuration reads as invalid here, and it
+    // prices from its Ekubo leg with the upside frozen
     fn read_spot_responses(
         spot_oracle: IPragmaSpotOracleDispatcher, distinct_pairs: Span<PairSettings>,
     ) -> Span<PragmaPricesResponse> {

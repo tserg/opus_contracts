@@ -126,7 +126,7 @@ pub mod seer_utils {
 
     // Deploys the Independent adapter stack (mock pragma + mock extension + quote tokens +
     // ekubo oracle + independent adapter) and configures pair settings for each of
-    // `yangs` (pair id resolved from the token symbol; Pragma mocks primed with
+    // `yangs` (pair id resolved from the token symbol; Pragma mocks and Ekubo legs primed with
     // `init_prices` so the config probes pass). Classification is the caller's concern:
     // the Seer wires both class adapters at construction, after this stack exists.
     pub fn deploy_independent_stack(
@@ -170,6 +170,7 @@ pub mod seer_utils {
         for yang in yangs {
             let init_price: Wad = *init_prices.pop_front().unwrap();
             pragma_utils::mock_valid_price_update(mock_pragma, *yang, init_price, now);
+            ekubo_utils::set_uniform_wad_price(mock_ext, *yang, quote_tokens, init_price);
 
             let pair_settings = PairSettings {
                 pair_id: pragma_utils::get_pair_id_for_yang(*yang), aggregation_mode: AggregationMode::Median,

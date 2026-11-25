@@ -356,6 +356,7 @@ mod test_independent_adapter {
         let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2000 * WAD_ONE).into(), get_block_timestamp());
+        set_ekubo_eth_prices(cfg, Zero::zero(), Zero::zero());
 
         let mut spy = spy_events();
         let result = common::fetch_one(adapter, cfg.eth);
@@ -459,12 +460,12 @@ mod test_independent_adapter {
         let wbtc_pragma: Wad = (20000 * WAD_ONE).into();
         let wbtc_ekubo: Wad = (21000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, wbtc, wbtc_pragma, get_block_timestamp());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_ekubo);
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         IIndependentAdapterDispatcher { contract_address: cfg.independent }
             .set_pair_settings(
                 wbtc, PairSettings { pair_id: WBTC_USD_PAIR_ID, aggregation_mode: AggregationMode::Median },
             );
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_ekubo);
 
         // ETH: valid Pragma and Ekubo agreeing
         let eth_price: Wad = (2000 * WAD_ONE).into();
@@ -520,9 +521,12 @@ mod test_independent_adapter {
 
         // WETH shares ETH's pair, its Ekubo leg 5% above Pragma (beyond the 3% epsilon); METH shares
         // the pair ID under the mean
+        let eth_price: Wad = (2000 * WAD_ONE).into();
+        let weth_ekubo: Wad = (2100 * WAD_ONE).into();
         let weth: ContractAddress = common::deploy_token(
             'Wrapped Ether', 'WETH', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, weth, cfg.quote_tokens, weth_ekubo);
         set_pair_settings(cfg, weth, independent_utils::eth_pair_settings());
         let meth: ContractAddress = common::deploy_token(
             'Mean Ether', 'METH', 18, WAD_ONE.into(), common::ADMIN, Option::None,
@@ -530,22 +534,19 @@ mod test_independent_adapter {
         let mean_settings = PairSettings {
             aggregation_mode: AggregationMode::Mean, ..independent_utils::eth_pair_settings(),
         };
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, meth, cfg.quote_tokens, eth_price);
         set_pair_settings(cfg, meth, mean_settings);
 
         let wbtc: ContractAddress = common::wbtc_token_deploy(Option::None);
         let wbtc_price: Wad = (20000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, wbtc, wbtc_price, get_block_timestamp());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_price);
         set_pair_settings(
             cfg, wbtc, PairSettings { pair_id: WBTC_USD_PAIR_ID, aggregation_mode: AggregationMode::Median },
         );
 
-        let eth_price: Wad = (2000 * WAD_ONE).into();
-        let weth_ekubo: Wad = (2100 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, eth_price, get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_price);
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, weth, cfg.quote_tokens, weth_ekubo);
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, meth, cfg.quote_tokens, eth_price);
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, wbtc, cfg.quote_tokens, wbtc_price);
 
         let results = adapter.fetch(array![cfg.eth, unknown, weth, wbtc, cfg.eth, meth].span());
 
@@ -574,16 +575,16 @@ mod test_independent_adapter {
     fn test_fetch_shared_invalid_pair_reported_once() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let eth_ekubo: Wad = (2010 * WAD_ONE).into();
+        let weth_ekubo: Wad = (1990 * WAD_ONE).into();
         let weth: ContractAddress = common::deploy_token(
             'Wrapped Ether', 'WETH', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, weth, cfg.quote_tokens, weth_ekubo);
         set_pair_settings(cfg, weth, independent_utils::eth_pair_settings());
 
-        let eth_ekubo: Wad = (2010 * WAD_ONE).into();
-        let weth_ekubo: Wad = (1990 * WAD_ONE).into();
         independent_utils::mock_invalid_sources_update(cfg.mock_pragma, (2000 * WAD_ONE).into(), get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_ekubo);
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, weth, cfg.quote_tokens, weth_ekubo);
 
         let mut spy = spy_events();
         let results = adapter.fetch(array![cfg.eth, weth].span());
@@ -709,6 +710,9 @@ mod test_independent_adapter {
         let mut spy = spy_events();
 
         let settings = independent_utils::eth_pair_settings();
+        ekubo_utils::set_uniform_wad_price(
+            cfg.mock_ekubo, asset, cfg.quote_tokens, independent_utils::ETH_INIT_PRICE.into(),
+        );
         set_pair_settings(cfg, asset, settings);
 
         assert(independent.get_pair_settings(asset) == settings, 'settings not stored');
@@ -774,6 +778,24 @@ mod test_independent_adapter {
         mock_test_pair_spot(cfg, PRAGMA_DECIMALS.into());
         cfg.mock_pragma.next_calculate_twap(TEST_PAIR_ID, (1, 19));
         set_pair_settings(cfg, cfg.eth, test_pair_settings());
+    }
+
+    // Each update prices the asset's Ekubo leg through the same call, where a dead window leaves the
+    // asset without its cross-check: the setter rejects a leg whose spot or TWAP window prices at zero
+    #[test]
+    #[should_panic(expected: 'IND: Ekubo leg unavailable')]
+    fn test_set_pair_settings_dead_ekubo_spot_window_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        set_ekubo_eth_prices(cfg, Zero::zero(), independent_utils::ETH_INIT_PRICE.into());
+        set_pair_settings(cfg, cfg.eth, independent_utils::eth_pair_settings());
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Ekubo leg unavailable')]
+    fn test_set_pair_settings_dead_ekubo_twap_window_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        set_ekubo_eth_prices(cfg, independent_utils::ETH_INIT_PRICE.into(), Zero::zero());
+        set_pair_settings(cfg, cfg.eth, independent_utils::eth_pair_settings());
     }
 
     #[test]

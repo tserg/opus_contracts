@@ -178,8 +178,8 @@ fn main() {
 
     println!("Minimum trove value set: {}", minimum_trove_value);
 
-    // Set up mock oracles: prices must be in place before `set_pair_settings`,
-    // whose sanity probes read the spot and TWAP feeds
+    // Set up mock oracles: prices must be in place before `set_pair_settings`, whose
+    // sanity probes read the Pragma spot and TWAP feeds and the asset's Ekubo leg
     println!("Setting up mock oracles");
     let eth_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_ETH_PRICE.into(), PRAGMA_DECIMALS);
     let strk_pragma_price: u128 = wad_to_fixed_point(constants::INITIAL_STRK_PRICE.into(), PRAGMA_DECIMALS);
@@ -195,11 +195,18 @@ fn main() {
         ]
             .span(),
     );
+    mock_utils::set_mock_ekubo_prices(
+        mock_ekubo_oracle_extension,
+        ekubo_token,
+        array![dai, usdc, usdt].span(),
+        array![eth, wbtc, strk].span(),
+        array![constants::INITIAL_ETH_PRICE, constants::INITIAL_WBTC_PRICE, constants::INITIAL_STRK_PRICE].span(),
+    );
 
     // Set up the Independent adapter's per-asset pair settings (the global epsilon is
-    // constructor-set; the Ekubo legs stay unset on devnet: price
-    // updates then take the guarded dissent path, which accepts any move within the
-    // per-interval caps)
+    // constructor-set; the Ekubo legs stay at the initial prices, so a Pragma price more
+    // than epsilon away from them takes the guarded dissent path, which accepts any move
+    // within the per-interval caps)
     println!("Setting up oracles");
     utils::set_pair_settings_for_oracle(independent, eth, constants::PRAGMA_ETH_PAIR_SETTINGS);
     utils::set_pair_settings_for_oracle(independent, wbtc, constants::PRAGMA_WBTC_PAIR_SETTINGS);

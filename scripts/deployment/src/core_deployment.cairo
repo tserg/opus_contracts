@@ -384,7 +384,6 @@ pub fn deploy_transmuter_restricted(
     deploy_transmuter_restricted.contract_address
 }
 
-
 pub fn deploy_independent_adapter(
     admin: ContractAddress,
     spot_oracle: ContractAddress,

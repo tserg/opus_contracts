@@ -368,6 +368,7 @@ pub mod independent_utils {
 
         // provide valid probe responses for the sanity checks in `set_pair_settings`
         pragma_utils::mock_valid_price_update(mock_pragma, eth, ETH_INIT_PRICE.into(), get_block_timestamp());
+        ekubo_utils::set_uniform_wad_price(ekubo_cfg.mock_ekubo, eth, ekubo_cfg.quote_tokens, ETH_INIT_PRICE.into());
 
         cheat_caller_address(independent, IND_ADMIN, CheatSpan::TargetCalls(1));
         IIndependentAdapterDispatcher { contract_address: independent }.set_pair_settings(eth, eth_pair_settings());
