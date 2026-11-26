@@ -19,9 +19,6 @@ const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours (TWAP window)
 const RECEPTOR_UPDATE_FREQUENCY: u64 = 1000;
 const RECEPTOR_TWAP_DURATION: u64 = 10800; // 3 hours
 
-// Constants for Seer
-const SEER_UPDATE_FREQUENCY: u64 = 1000;
-
 // Standardized per-class guard params for the Seer's price guard. The depth band windows set
 // the ceiling-pinned drift of the trailing average: per window it grows by e^x with
 // x = (1 + ceiling) x (1 - e^-x), i.e. x1.38/day at 96 intervals for +36% and x1.19/day at
@@ -111,7 +108,6 @@ pub fn deploy_seer(
         sentinel.into(),
         independent_adapter.into(),
         native_adapter.into(),
-        SEER_UPDATE_FREQUENCY.into(),
         // Independent guard params
         INDEPENDENT_GUARD_UP_SPEED_LIMIT.into(),
         GUARD_DOWN_SPEED_LIMIT.into(),

@@ -21,7 +21,9 @@ pub mod price_guard_component {
     use core::num::traits::Zero;
     use opus::core::shrine::shrine::TIME_INTERVAL;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
-    use opus::types::{Bound, BoundDirective, ConsecutiveClamps, GuardParams, YangAdapterClass};
+    use opus::types::{
+        Bound, BoundDirective, ConsecutiveClamps, DownAcceleratedPause, GuardParams, UpFrozenBound, YangAdapterClass,
+    };
     use starknet::ContractAddress;
     use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
@@ -49,6 +51,12 @@ pub mod price_guard_component {
     // Cap on the doublings the `DownAccelerated` fast lane applies to the down step
     // (2^4 = 16x); the multiplier lookup in `bound` covers exactly 0..=4
     pub const MAX_ACCELERATION_DOUBLINGS: u32 = 4;
+
+    // A disputed down-clamp (under `Standard` or `UpFrozen`) pauses a `DownAccelerated` streak, and the next
+    // confirmed clamp resumes it: the sender of an update controls the reference pool read, so ending the streak
+    // instead would let one forced divergent read reset a genuine collapse's acceleration. This many disputed
+    // clamps in a row end the streak, so the acceleration does not survive a long dispute
+    pub const DISPUTED_CLAMPS_ENDING_ACCELERATION: u32 = 3;
 
     //
     // Depth band constants
@@ -90,9 +98,11 @@ pub mod price_guard_component {
         // Mapping of oracle adapter class to its guard parameters
         params: Map<YangAdapterClass, GuardParams>,
         // The latest clamp streak per yang (kind and count, holds included), ended by an accepted
-        // candidate or a clamp of another kind; the `DownAccelerated` count sets the acceleration
-        // multiplier
+        // candidate or a clamp of another kind, except that disputed down-clamps pause an
+        // accelerated streak; the accelerated count sets the acceleration multiplier
         consecutive_clamps: Map<ContractAddress, ConsecutiveClamps>,
+        // The latest price bounded under `UpFrozen` per yang, with the state it was bounded from
+        up_frozen_bounds: Map<ContractAddress, UpFrozenBound>,
     }
 
     //
@@ -200,16 +210,52 @@ pub mod price_guard_component {
             class: YangAdapterClass,
             now: u64,
         ) -> Wad {
-            let (last_price, cumulative_last, interval_last): (Wad, Wad, u64) = shrine.get_current_yang_price(yang);
+            let (current_price, current_cumulative, current_interval): (Wad, Wad, u64) = shrine
+                .get_current_yang_price(yang);
             let interval_now: u64 = now / TIME_INTERVAL;
+
             // Interval idempotence: once a guarded price is stored for an interval, further
             // guarded updates in the same interval hold it (no event or counter writes), so
             // repeated calls can neither stack the speed band's per-interval caps nor escalate
             // the acceleration. The Seer scales the held price by the gate rebase of a
             // redistribution, and same-interval repricing on the Exempt path bypasses `bound`.
-            if interval_last == interval_now {
-                return last_price;
-            }
+            // A price bounded under `UpFrozen` is held only against unconfirmed updates: the sender
+            // of an update controls the reference pool check, so a `DownAccelerated` update later in
+            // the interval bounds its own candidate from the state that price was bounded from, and
+            // its result is held in its place
+            let (last_price, cumulative_last, interval_last): (Wad, Wad, u64) = if current_interval == interval_now {
+                if directive != BoundDirective::DownAccelerated {
+                    return current_price;
+                }
+                let up_frozen_bound: UpFrozenBound = self.up_frozen_bounds.read(yang);
+                if up_frozen_bound.interval != interval_now {
+                    return current_price;
+                }
+
+                self.up_frozen_bounds.write(yang, Default::default());
+                self.consecutive_clamps.write(yang, up_frozen_bound.consecutive_clamps);
+
+                let (last_price, cumulative_last): (Wad, Wad) = shrine
+                    .get_yang_price(yang, up_frozen_bound.last_interval);
+                (last_price, cumulative_last, up_frozen_bound.last_interval)
+            } else {
+                // Only a Native yang's update can confirm (`DownAccelerated`), so only its frozen price can be
+                // replaced
+                if directive == BoundDirective::UpFrozen && class == YangAdapterClass::Native {
+                    let consecutive_clamps: ConsecutiveClamps = self.consecutive_clamps.read(yang);
+                    self
+                        .up_frozen_bounds
+                        .write(
+                            yang,
+                            UpFrozenBound {
+                                interval: interval_now, last_interval: current_interval, consecutive_clamps,
+                            },
+                        );
+                }
+
+                (current_price, current_cumulative, current_interval)
+            };
+
             // The band always contains the last stored price, so a repeat of it is accepted
             // without reading the parameters or the history
             if candidate == last_price {
@@ -286,11 +332,15 @@ pub mod price_guard_component {
                 }
             } else {
                 // Lower bound — two speeds: walking pace by default; under `DownAccelerated`,
-                // consecutive accelerated down-clamps double the effective down step (the acceleration)
+                // accelerated down-clamps double the effective down step (the acceleration). A
+                // paused streak keeps its accelerated count for the next confirmed clamp
                 let streak: ConsecutiveClamps = self.consecutive_clamps.read(yang);
-                let accelerated_clamps_prior: u32 = match streak {
-                    ConsecutiveClamps::DownAccelerated(count) => count,
-                    _ => 0,
+                let (accelerated_clamps_prior, disputed_clamps_prior): (u32, u32) = match streak {
+                    ConsecutiveClamps::DownAccelerated(count) => (count, 0),
+                    ConsecutiveClamps::DownAcceleratedPaused(pause) => (
+                        pause.accelerated_clamps, pause.disputed_clamps,
+                    ),
+                    _ => (0, 0),
                 };
                 let acceleration_doublings: u32 = if directive == BoundDirective::DownAccelerated {
                     min(accelerated_clamps_prior, MAX_ACCELERATION_DOUBLINGS)
@@ -325,9 +375,19 @@ pub mod price_guard_component {
                     let consecutive_clamps: ConsecutiveClamps = if directive == BoundDirective::DownAccelerated {
                         ConsecutiveClamps::DownAccelerated(accelerated_clamps_prior + 1)
                     } else {
-                        match streak {
-                            ConsecutiveClamps::Down(count) => ConsecutiveClamps::Down(count + 1),
-                            _ => ConsecutiveClamps::Down(1),
+                        // A disputed clamp pauses an accelerated streak until the one that reaches
+                        // the limit ends it; the walking-pace streak then counts the whole row
+                        let disputed_clamps: u32 = disputed_clamps_prior + 1;
+                        if accelerated_clamps_prior.is_non_zero()
+                            && disputed_clamps < DISPUTED_CLAMPS_ENDING_ACCELERATION {
+                            ConsecutiveClamps::DownAcceleratedPaused(
+                                DownAcceleratedPause { accelerated_clamps: accelerated_clamps_prior, disputed_clamps },
+                            )
+                        } else {
+                            match streak {
+                                ConsecutiveClamps::Down(count) => ConsecutiveClamps::Down(count + 1),
+                                _ => ConsecutiveClamps::Down(disputed_clamps),
+                            }
                         }
                     };
                     self.consecutive_clamps.write(yang, consecutive_clamps);

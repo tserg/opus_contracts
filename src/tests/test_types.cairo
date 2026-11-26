@@ -2,8 +2,9 @@ use core::num::traits::{Bounded, Zero};
 use opus::types::ekubo::PoolKey;
 use opus::types::pragma::{AggregationMode, IndependentAssetConfig, PairSettings, PriceValidityThresholds, TwapReading};
 use opus::types::{
-    ConsecutiveClamps, DistributionInfo, GuardParams, Health, HealthTrait, MedianOracleTokenPrice, Provision,
-    ReferencePool, ReferencePoolState, Request, Trove, YangAdapterClass, YangBalance, YangConfig,
+    ConsecutiveClamps, DistributionInfo, DownAcceleratedPause, GuardParams, Health, HealthTrait, MedianOracleTokenPrice,
+    Provision, ReferencePool, ReferencePoolState, Request, Trove, UpFrozenBound, YangAdapterClass, YangBalance,
+    YangConfig,
 };
 use starknet::ContractAddress;
 use starknet::storage_access::StorePacking;
@@ -331,17 +332,45 @@ fn test_consecutive_clamps_packing() {
     assert_eq!(unpacked, ConsecutiveClamps::None, "zero slot is not None");
 
     let max: u32 = Bounded::<u32>::MAX;
+    // a paused streak's disputed clamps have the 29 bits above the kind
+    let max_disputed_clamps: u32 = 0x1fffffff;
     let streaks: Array<ConsecutiveClamps> = array![
         ConsecutiveClamps::None,
         ConsecutiveClamps::Up(0),
         ConsecutiveClamps::Up(max),
         ConsecutiveClamps::Down(max),
         ConsecutiveClamps::DownAccelerated(max),
+        ConsecutiveClamps::DownAcceleratedPaused(DownAcceleratedPause { accelerated_clamps: 0, disputed_clamps: 1 }),
+        ConsecutiveClamps::DownAcceleratedPaused(
+            DownAcceleratedPause { accelerated_clamps: max, disputed_clamps: max_disputed_clamps },
+        ),
     ];
     for streak in streaks {
         let unpacked: ConsecutiveClamps = StorePacking::unpack(StorePacking::pack(streak));
         assert_eq!(streak, unpacked, "consecutive clamps packing failed");
     }
+}
+
+// A slot never written reads as interval zero, and every field keeps its full width
+#[test]
+fn test_up_frozen_bound_packing() {
+    let unpacked: UpFrozenBound = StorePacking::unpack(0_u128);
+    assert_eq!(unpacked, Default::default(), "zero slot is not empty");
+
+    let widest_interval: u64 = Bounded::<u32>::MAX.into();
+    let bound = UpFrozenBound {
+        interval: widest_interval,
+        last_interval: widest_interval,
+        consecutive_clamps: ConsecutiveClamps::DownAcceleratedPaused(
+            DownAcceleratedPause { accelerated_clamps: Bounded::<u32>::MAX, disputed_clamps: 0x1fffffff },
+        ),
+    };
+    let unpacked: UpFrozenBound = StorePacking::unpack(StorePacking::pack(bound));
+    assert_eq!(bound, unpacked, "up frozen bound packing failed #1");
+
+    let bound = UpFrozenBound { interval: 977000, last_interval: 976998, consecutive_clamps: ConsecutiveClamps::Up(2) };
+    let unpacked: UpFrozenBound = StorePacking::unpack(StorePacking::pack(bound));
+    assert_eq!(bound, unpacked, "up frozen bound packing failed #2");
 }
 
 // Every field at the full width of its packed field: 96 bits per Ray, 32 bits per interval

@@ -39,13 +39,6 @@ pub mod seer {
     impl PriceGuardHelpers = price_guard_component::PriceGuardHelpers<ContractState>;
 
     //
-    // Constants
-    //
-
-    pub const UPDATE_FREQUENCY_LOWER_BOUND: u64 = 15; // seconds (approx. Starknet block prod goal)
-    pub const UPDATE_FREQUENCY_UPPER_BOUND: u64 = 4 * 60 * 60; // 4 hours * 60 minutes * 60 seconds
-
-    //
     // Storage
     //
 
@@ -67,11 +60,6 @@ pub mod seer {
         // both classes, so a read never sees an unset entry.
         // Any fallback occurs within the class adapter itself.
         class_adapters: Map<YangAdapterClass, IClassAdapterDispatcher>,
-        // Block timestamp of the last `update_prices_internal` execution
-        last_update_prices_call_timestamp: u64,
-        // The minimal time difference in seconds of how often we
-        // want to fetch from the oracle.
-        update_frequency: u64,
         // The Ekubo oracle the Native adapter quotes through, read from the adapter when it is
         // set: an adapter fixes its Ekubo oracle at construction, so only a swap changes it
         ekubo_oracle: IEkuboOracleDispatcher,
@@ -89,7 +77,6 @@ pub mod seer {
         ClassAdapterSet: ClassAdapterSet,
         PriceUpdate: PriceUpdate,
         PriceUpdateMissed: PriceUpdateMissed,
-        UpdateFrequencyUpdated: UpdateFrequencyUpdated,
         UpdatePricesDone: UpdatePricesDone,
         YangAdapterClassSet: YangAdapterClassSet,
         YangNotConfigured: YangNotConfigured,
@@ -116,12 +103,6 @@ pub mod seer {
     pub struct PriceUpdateMissed {
         #[key]
         pub yang: ContractAddress,
-    }
-
-    #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct UpdateFrequencyUpdated {
-        pub old_frequency: u64,
-        pub new_frequency: u64,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -152,7 +133,6 @@ pub mod seer {
         sentinel: ContractAddress,
         independent_adapter: ContractAddress,
         native_adapter: ContractAddress,
-        update_frequency: u64,
         independent_guard_params: GuardParams,
         native_guard_params: GuardParams,
     ) {
@@ -164,8 +144,6 @@ pub mod seer {
         self.sentinel.write(ISentinelDispatcher { contract_address: sentinel });
         self.set_class_adapter_internal(YangAdapterClass::Independent, independent_adapter);
         self.set_class_adapter_internal(YangAdapterClass::Native, native_adapter);
-
-        self.set_update_frequency_internal(update_frequency);
 
         self.price_guard.set_params(YangAdapterClass::Independent, independent_guard_params);
         self.price_guard.set_params(YangAdapterClass::Native, native_guard_params);
@@ -185,10 +163,6 @@ pub mod seer {
 
         fn get_yang_adapter_class(self: @ContractState, yang: ContractAddress) -> YangAdapterClass {
             self.yang_configs.read(yang).class
-        }
-
-        fn get_update_frequency(self: @ContractState) -> u64 {
-            self.update_frequency.read()
         }
 
         fn set_class_adapter(ref self: ContractState, class: YangAdapterClass, adapter: ContractAddress) {
@@ -226,12 +200,6 @@ pub mod seer {
             self.emit(YangAdapterClassSet { yang, class });
         }
 
-        fn set_update_frequency(ref self: ContractState, new_frequency: u64) {
-            self.access_control.assert_has_role(seer_roles::SET_UPDATE_FREQUENCY);
-
-            self.set_update_frequency_internal(new_frequency);
-        }
-
         fn update_prices(ref self: ContractState) {
             self.access_control.assert_has_role(seer_roles::UPDATE_PRICES);
 
@@ -261,14 +229,15 @@ pub mod seer {
 
     #[abi(embed_v0)]
     impl ITaskImpl of ITask<ContractState> {
+        // An update can run at any time, so keepers set their own cadence
         fn probe_task(self: @ContractState) -> bool {
-            let seconds_since_last_update: u64 = get_block_timestamp() - self.last_update_prices_call_timestamp.read();
-            self.update_frequency.read() <= seconds_since_last_update
+            true
         }
 
         fn execute_task(ref self: ContractState) {
-            assert(self.probe_task(), 'SEER: Too soon to update prices');
-
+            // Anyone can update at any time: the guard holds one price per interval, so a minimum
+            // spacing between updates would only let one update lock out the next, including a
+            // keeper's answer to a forced reference read
             let manually_rebase: bool = false;
             self.update_prices_internal(manually_rebase);
         }
@@ -280,18 +249,6 @@ pub mod seer {
 
     #[generate_trait]
     impl SeerInternalFunctions of SeerInternalFunctionsTrait {
-        fn set_update_frequency_internal(ref self: ContractState, new_frequency: u64) {
-            assert(
-                UPDATE_FREQUENCY_LOWER_BOUND <= new_frequency && new_frequency <= UPDATE_FREQUENCY_UPPER_BOUND,
-                'SEER: Frequency out of bounds',
-            );
-
-            let old_frequency: u64 = self.update_frequency.read();
-            self.update_frequency.write(new_frequency);
-
-            self.emit(UpdateFrequencyUpdated { old_frequency, new_frequency });
-        }
-
         fn set_class_adapter_internal(ref self: ContractState, class: YangAdapterClass, adapter: ContractAddress) {
             assert(adapter.is_non_zero(), 'SEER: Zero address');
             assert(class != YangAdapterClass::None, 'SEER: Invalid class');
@@ -383,7 +340,8 @@ pub mod seer {
             //
             // Repeat updates within an interval are allowed: the price guard holds the
             // already-stored price for guarded directives (interval idempotence — no cap
-            // stacking), while the Exempt path re-advances.
+            // stacking) except that a `DownAccelerated` update replaces a price bounded under
+            // `UpFrozen`, while the Exempt path re-advances.
             //
             // A redistribution rebases a gate: the Shrine takes the redistributed yang out of its
             // total while the assets stay in the gate, so each remaining yang converts to more
@@ -447,8 +405,6 @@ pub mod seer {
                     Result::Err(_) => { self.emit(PriceUpdateMissed { yang }); },
                 }
             }
-
-            self.last_update_prices_call_timestamp.write(now);
 
             self.emit(UpdatePricesDone {});
         }

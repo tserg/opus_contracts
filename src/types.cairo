@@ -497,20 +497,32 @@ pub enum BoundDirective {
 
 // The guard's per-yang clamp streak: the kind of the latest clamp and how many consecutive
 // clamps of that kind it has made (holds included); an accepted candidate or a clamp of
-// another kind ends the streak. Only the `DownAccelerated` count feeds the acceleration
-// multiplier — `Down` counts walking-pace falls (`Standard`, `UpFrozen`), so a disputed fall
-// never arms the acceleration and resets it.
-#[derive(Copy, Drop, Debug, PartialEq, Serde)]
+// another kind ends the streak. Only the accelerated count feeds the acceleration multiplier —
+// `Down` counts walking-pace falls (`Standard`, `UpFrozen`), so a disputed fall never arms the
+// acceleration. A disputed fall pauses an accelerated streak instead of ending it: the streak keeps
+// its accelerated count for the next confirmed clamp until enough disputed clamps in a row end it
+// (`DISPUTED_CLAMPS_ENDING_ACCELERATION`), so confirmations need not be adjacent.
+#[derive(Copy, Default, Drop, Debug, PartialEq, Serde)]
 pub enum ConsecutiveClamps {
+    #[default]
     None,
     Up: u32,
     Down: u32,
     DownAccelerated: u32,
+    DownAcceleratedPaused: DownAcceleratedPause,
 }
 
-// One slot instead of the derived variant-and-payload pair: the kind (None = 0, Up = 1,
-// Down = 2, DownAccelerated = 3) above the low 32 bits and the count in them, so a slot
-// never written reads as `None`
+// An accelerated streak paused by `disputed_clamps` walking-pace clamps in a row (at least one)
+#[derive(Copy, Drop, Debug, PartialEq, Serde)]
+pub struct DownAcceleratedPause {
+    pub accelerated_clamps: u32,
+    pub disputed_clamps: u32,
+}
+
+// One slot instead of the derived variant-and-payload pair: the count in the low 32 bits (a
+// paused streak's accelerated count), the kind (None = 0, Up = 1, Down = 2, DownAccelerated = 3,
+// DownAcceleratedPaused = 4) in the next three and a paused streak's disputed clamps in the 29
+// above them, so a slot never written reads as `None`
 impl ConsecutiveClampsStorePacking of StorePacking<ConsecutiveClamps, u64> {
     fn pack(value: ConsecutiveClamps) -> u64 {
         match value {
@@ -518,11 +530,14 @@ impl ConsecutiveClampsStorePacking of StorePacking<ConsecutiveClamps, u64> {
             ConsecutiveClamps::Up(count) => TWO_POW_32_U64 + count.into(),
             ConsecutiveClamps::Down(count) => 2 * TWO_POW_32_U64 + count.into(),
             ConsecutiveClamps::DownAccelerated(count) => 3 * TWO_POW_32_U64 + count.into(),
+            ConsecutiveClamps::DownAcceleratedPaused(pause) => (8 * pause.disputed_clamps.into() + 4) * TWO_POW_32_U64
+                + pause.accelerated_clamps.into(),
         }
     }
 
     fn unpack(value: u64) -> ConsecutiveClamps {
-        let (kind, count): (u64, u64) = DivRem::div_rem(value, TWO_POW_32_U64.try_into().unwrap());
+        let (kind_and_disputed_clamps, count): (u64, u64) = DivRem::div_rem(value, TWO_POW_32_U64.try_into().unwrap());
+        let (disputed_clamps, kind): (u64, u64) = DivRem::div_rem(kind_and_disputed_clamps, 8);
         let count: u32 = count.try_into().unwrap();
 
         match kind {
@@ -530,7 +545,46 @@ impl ConsecutiveClampsStorePacking of StorePacking<ConsecutiveClamps, u64> {
             1 => ConsecutiveClamps::Up(count),
             2 => ConsecutiveClamps::Down(count),
             3 => ConsecutiveClamps::DownAccelerated(count),
+            4 => ConsecutiveClamps::DownAcceleratedPaused(
+                DownAcceleratedPause {
+                    accelerated_clamps: count, disputed_clamps: disputed_clamps.try_into().unwrap(),
+                },
+            ),
             _ => core::panic_with_felt252('Invalid ConsecutiveClamps kind'),
+        }
+    }
+}
+
+// A price the guard bounded under `UpFrozen`: the interval it was stored for, and the interval of
+// the price before it and the clamp streak it was bounded from, so that a `DownAccelerated` update
+// later in the same interval bounds its own candidate from that state in its place
+#[derive(Copy, Default, Drop, Debug, PartialEq)]
+pub struct UpFrozenBound {
+    pub interval: u64,
+    pub last_interval: u64,
+    pub consecutive_clamps: ConsecutiveClamps,
+}
+
+// One slot: the clamp streak's packing above two 32-bit intervals (an interval index stays below
+// 2^32 for epoch-scale timestamps), so a slot never written reads as interval zero, which no update
+// is in
+impl UpFrozenBoundStorePacking of StorePacking<UpFrozenBound, u128> {
+    fn pack(value: UpFrozenBound) -> u128 {
+        let consecutive_clamps: u64 = ConsecutiveClampsStorePacking::pack(value.consecutive_clamps);
+        let interval: u32 = value.interval.try_into().unwrap();
+        let last_interval: u32 = value.last_interval.try_into().unwrap();
+
+        consecutive_clamps.into() * TWO_POW_64_U128 + last_interval.into() * TWO_POW_32_U128 + interval.into()
+    }
+
+    fn unpack(value: u128) -> UpFrozenBound {
+        let (consecutive_clamps, intervals): (u128, u128) = DivRem::div_rem(value, TWO_POW_64_U128.try_into().unwrap());
+        let (last_interval, interval): (u128, u128) = DivRem::div_rem(intervals, TWO_POW_32_U128.try_into().unwrap());
+
+        UpFrozenBound {
+            interval: interval.try_into().unwrap(),
+            last_interval: last_interval.try_into().unwrap(),
+            consecutive_clamps: ConsecutiveClampsStorePacking::unpack(consecutive_clamps.try_into().unwrap()),
         }
     }
 }

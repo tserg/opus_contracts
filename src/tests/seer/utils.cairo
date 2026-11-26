@@ -31,7 +31,6 @@ pub mod seer_utils {
     pub const WBTC_INIT_PRICE: u128 = 20000 * WAD_ONE; // 20_000 (Wad)
     pub const LORDS_INIT_PRICE: u128 = 100 * WAD_ONE; // 100 (wad)
 
-    pub const UPDATE_FREQUENCY: u64 = 30 * 60; // 30 minutes
     pub const FRESHNESS: u64 = 30 * 60; // 30 minutes
     pub const EPSILON: u128 = 3 * RAY_PERCENT; // 3% (ray)
     pub const EKUBO_TWAP_DURATION: u64 = 6 * 60 * 60; // 6 hours
@@ -110,7 +109,6 @@ pub mod seer_utils {
             sentinel.into(),
             independent_adapter.into(),
             native_adapter.into(),
-            UPDATE_FREQUENCY.into(),
         ];
         std_independent_guard().serialize(ref calldata);
         std_native_guard().serialize(ref calldata);

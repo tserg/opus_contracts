@@ -284,9 +284,9 @@ pub mod native_adapter {
         fn fetch(
             ref self: ContractState, assets: Span<ContractAddress>,
         ) -> Span<Result<(Wad, BoundDirective), felt252>> {
-            // Only the Seer can call this function to update liveness. An unrestricted
-            // entry point would let anyone schedule the periodic observations around
-            // their own liquidity
+            // Only the Seer can call this function, so liveness observations are taken only by price
+            // updates. Anyone can still send an update and choose its moment; `reference_pool_check`
+            // explains how that is contained
             self.access_control.assert_has_role(native_adapter_roles::FETCH);
 
             let ekubo_oracle: IEkuboOracleDispatcher = self.ekubo_oracle.read();
@@ -365,7 +365,20 @@ pub mod native_adapter {
     impl NativeAdapterInternalFunctions of NativeAdapterInternalFunctionsTrait {
         // The reference pool check of one priced asset, given its agreement-leg extension price: (1) the
         // periodic live-market observation, (2) agreement with the reference pool, then the
-        // degraded-mode edges and the state write
+        // degraded-mode edges and the state write.
+        //
+        // Both reads are taken at the instant of the update, and anyone can send an update, so its
+        // sender can move the reference pool around it. The guard and the configuration contain this:
+        // - A forced divergence (`UpFrozen`) lasts only until the next update in the same interval whose
+        //   read agrees: the guard bounds that update's candidate from the state the frozen price was
+        //   bounded from (`price_guard_component::bound`). `execute_task` takes no frequency check, so
+        //   keepers can always follow the forced update.
+        // - A divergence held for a whole interval pauses the acceleration instead of resetting it, and
+        //   only three such intervals in a row end it (`DISPUTED_CLAMPS_ENDING_ACCELERATION`).
+        // - A swap cannot force a dead observation, because `minimum_liquidity` sits at or below the
+        //   pool's full-range liquidity (an assumption, stated at the live-market observation below).
+        // - A forced agreement (`DownAccelerated`) moves the price only toward a candidate that the oracle
+        //   pool itself must carry over its 60s and 6h windows, and the guard still bounds every step.
         fn reference_pool_check(
             ref self: ContractState,
             ekubo_core: IEkuboCoreDispatcher,
@@ -380,6 +393,8 @@ pub mod native_adapter {
             // OBS_PERIOD; reading liquidity just-in-time at periodic updates makes
             // add-liquidity/observe/remove round trips cost the attacker the full period
             // per observation, and only liquidity clearing the configured minimum counts.
+            // The minimum is assumed to sit at or below the pool's full-range liquidity, which is
+            // in range at every price, so a swap cannot force a reading below it
             let mut state: ReferencePoolState = self.reference_pool_state.read(asset);
             if now_ts >= state.last_obs_ts + OBS_PERIOD {
                 let liquidity: u128 = ekubo_core.get_pool_liquidity(pool_key);

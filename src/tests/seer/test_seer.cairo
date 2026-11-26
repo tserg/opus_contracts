@@ -117,7 +117,6 @@ mod test_seer {
         assert(
             cfg.guard.get_guard_params(YangAdapterClass::Native).up_speed_limit == expected_cap, 'wrong native guard',
         );
-        assert(cfg.seer.get_update_frequency() == seer_utils::UPDATE_FREQUENCY, 'wrong frequency');
     }
 
     #[test]
@@ -239,64 +238,6 @@ mod test_seer {
                     ),
                 ],
             );
-    }
-
-    //
-    // Update frequency bounds
-    //
-
-    #[test]
-    fn test_set_update_frequency() {
-        let cfg = seer_utils::deploy_full();
-        let mut spy = spy_events();
-
-        let new_frequency: u64 = 1200;
-        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_update_frequency(new_frequency);
-        assert(cfg.seer.get_update_frequency() == new_frequency, 'wrong update frequency');
-
-        spy
-            .assert_emitted(
-                @array![
-                    (
-                        cfg.seer.contract_address,
-                        seer_contract::Event::UpdateFrequencyUpdated(
-                            seer_contract::UpdateFrequencyUpdated {
-                                old_frequency: seer_utils::UPDATE_FREQUENCY, new_frequency,
-                            },
-                        ),
-                    ),
-                ],
-            );
-    }
-
-    #[test]
-    #[should_panic(expected: 'Caller missing role')]
-    fn test_set_update_frequency_unauthorized() {
-        let cfg = seer_utils::deploy_full();
-
-        cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
-        cfg.seer.set_update_frequency(1200);
-    }
-
-    #[test]
-    #[should_panic(expected: 'SEER: Frequency out of bounds')]
-    fn test_set_update_frequency_oob_lower() {
-        let cfg = seer_utils::deploy_full();
-
-        let new_frequency: u64 = seer_contract::UPDATE_FREQUENCY_LOWER_BOUND - 1;
-        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_update_frequency(new_frequency);
-    }
-
-    #[test]
-    #[should_panic(expected: 'SEER: Frequency out of bounds')]
-    fn test_set_update_frequency_oob_higher() {
-        let cfg = seer_utils::deploy_full();
-
-        let new_frequency: u64 = seer_contract::UPDATE_FREQUENCY_UPPER_BOUND + 1;
-        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
-        cfg.seer.set_update_frequency(new_frequency);
     }
 
     //
@@ -496,6 +437,34 @@ mod test_seer {
         }
     }
 
+    // The sender of an update controls the reference pool check: at every interval's first update
+    // the sender swaps the reference pool back to the pre-crash price around its own read, which
+    // diverges, and a confirmed update follows in the same interval. Both go through the
+    // permissionless `execute_task`, which takes no frequency check, so the collapse is priced at
+    // the confirmed pace of `test_two_speeds_confirmed_collapse`
+    #[test]
+    fn test_confirmed_update_replaces_forced_divergence() {
+        let cfg = setup_synced();
+        let task = ITaskDispatcher { contract_address: cfg.seer.contract_address };
+        let lords_last: Wad = current_price(cfg, cfg.lords);
+        let crash_price: Wad = WAD_ONE.into();
+        seer_utils::set_lords_market(cfg, crash_price);
+
+        let step1: Wad = lords_last - wadray::rmul_rw((25 * RAY_PERCENT).into(), lords_last);
+        let step2: Wad = step1 - wadray::rmul_rw((50 * RAY_PERCENT).into(), step1);
+        for confirmed_price in array![step1, step2, crash_price].span() {
+            common::advance_intervals(1);
+            seer_utils::set_ref_pool_price(cfg, lords_last);
+            task.execute_task();
+            seer_utils::set_ref_pool_price(cfg, crash_price);
+
+            task.execute_task();
+            common::assert_equalish(
+                current_price(cfg, cfg.lords), *confirmed_price, 1000000_u128.into(), 'not priced as confirmed',
+            );
+        }
+    }
+
     //
     // Configuration gap: a `None`-classed yang emits YangNotConfigured
     //
@@ -624,35 +593,6 @@ mod test_seer {
         update_at(cfg, suspension_ts + opus::core::shrine::shrine::SUSPENSION_GRACE_PERIOD);
         assert(cfg.shrine.get_yang_suspension_status(cfg.wbtc) == YangSuspensionStatus::Permanent, 'not permanent');
         assert(current_slot_price(cfg, cfg.wbtc).is_zero(), 'delisted yang advanced');
-    }
-
-
-    //
-    // Task / frequency behavior
-    //
-
-    #[test]
-    fn test_probe_task() {
-        let cfg = setup_synced();
-        let task = ITaskDispatcher { contract_address: cfg.seer.contract_address };
-
-        assert(!task.probe_task(), 'should not be ready 1');
-
-        start_cheat_block_timestamp_global(get_block_timestamp() + cfg.seer.get_update_frequency() - 1);
-        assert(!task.probe_task(), 'should not be ready 2');
-
-        start_cheat_block_timestamp_global(get_block_timestamp() + 1);
-        assert(task.probe_task(), 'should be ready');
-        task.execute_task();
-        assert(!task.probe_task(), 'should not be ready 3');
-    }
-
-    #[test]
-    #[should_panic(expected: 'SEER: Too soon to update prices')]
-    fn test_execute_task_too_soon() {
-        let cfg = setup_synced();
-        let task = ITaskDispatcher { contract_address: cfg.seer.contract_address };
-        task.execute_task();
     }
 
     //
