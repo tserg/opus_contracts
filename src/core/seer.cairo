@@ -351,10 +351,12 @@ pub mod seer {
             // update through `update_prices` a rise of a yang's asset amount since the yang's last
             // stored price is the rebase, and it reaches the stored price in full under every
             // directive: the guard bounds the asset's price at the amount of the last stored
-            // price, and the Seer scales the guard's result by the rebase. In `execute_task` a
-            // rise — a donation to the gate — stays inside the guarded candidate, and so does the
-            // rebase of a yang whose price the Purger's update missed. A donation made between a
-            // yang's last stored price and a call to `update_prices` counts as the yang's rebase.
+            // price, and the Seer scales the guard's result by the rebase. A `DownAccelerated`
+            // update that later replaces a frozen price keeps the rebase too, as the guard bounds
+            // it at the frozen price's scale. In `execute_task` a rise — a donation to the gate —
+            // stays inside the guarded candidate, and so does the rebase of a yang whose price the
+            // Purger's update missed. A donation made between a yang's last stored price and a call
+            // to `update_prices` counts as the yang's rebase.
             for classed_yang in classed_yangs {
                 let (yang, config): (ContractAddress, YangConfig) = classed_yang;
                 let is_native: bool = config.class == YangAdapterClass::Native;

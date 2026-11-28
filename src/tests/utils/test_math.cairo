@@ -3,7 +3,8 @@ mod test_math {
     use core::num::traits::{Bounded, Pow, Zero};
     use opus::tests::common::assert_equalish;
     use opus::utils::math::{
-        convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three, pragma_price_to_wad, x128_to_ray,
+        convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three, pragma_price_to_wad, scale_wad_by_ratio,
+        x128_to_ray,
     };
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
 
@@ -132,6 +133,20 @@ mod test_math {
         assert_eq!(x128_to_ray(one_percent), (RAY_PERCENT - 1).into(), "wrong 1%");
         // the largest fraction stays below one
         assert_eq!(x128_to_ray(Bounded::MAX), (RAY_ONE - 1).into(), "wrong maximum");
+    }
+
+    // One product and one division: a value scaled by a ratio of itself is the numerator exactly,
+    // the quotient is truncated once, and the product is taken at its full width
+    #[test]
+    fn test_scale_wad_by_ratio() {
+        let value: Wad = 100000000000000000001_u128.into();
+        let numerator: Wad = 133333333332222222200_u128.into();
+        assert_eq!(scale_wad_by_ratio(value, numerator, value), numerator, "wrong ratio of itself");
+
+        assert_eq!(scale_wad_by_ratio(10_u128.into(), 2_u128.into(), 3_u128.into()), 6_u128.into(), "wrong truncation");
+
+        let max: Wad = Bounded::<u128>::MAX.into();
+        assert_eq!(scale_wad_by_ratio(max, max, max), max, "wrong full-width product");
     }
 
     #[test]

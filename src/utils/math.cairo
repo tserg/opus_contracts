@@ -25,6 +25,20 @@ pub fn div_u128_by_ray(lhs: u128, rhs: Ray) -> u128 {
     u128_rdiv(lhs, rhs.into())
 }
 
+// `lhs` scaled by the ratio of two Wads. The manual u256 fraction is deliberate: an in-type
+// composition (`rmul_wr(lhs, rdiv_ww(numerator, denominator))`) truncates twice — once per
+// operation — and pays two wide multiplications and two divisions for an approximate result;
+// this form truncates once and is exact
+#[inline(always)]
+pub fn scale_wad_by_ratio(lhs: Wad, numerator: Wad, denominator: Wad) -> Wad {
+    let lhs: u128 = lhs.into();
+    let denominator: u128 = denominator.into();
+    let scaled: u256 = lhs.wide_mul(numerator.into()) / denominator.into();
+    let scaled: u128 = scaled.try_into().unwrap();
+
+    scaled.into()
+}
+
 // See https://docs.ekubo.org/integration-guides/reference/reading-pool-price
 // for conversion of x128 values from the Ekubo Core. However, take note that
 // Ekubo oracle extension already gives the squared price.

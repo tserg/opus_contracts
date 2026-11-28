@@ -24,6 +24,7 @@ pub mod price_guard_component {
     use opus::types::{
         Bound, BoundDirective, ConsecutiveClamps, DownAcceleratedPause, GuardParams, UpFrozenBound, YangAdapterClass,
     };
+    use opus::utils::math::scale_wad_by_ratio;
     use starknet::ContractAddress;
     use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
@@ -210,8 +211,7 @@ pub mod price_guard_component {
             class: YangAdapterClass,
             now: u64,
         ) -> Wad {
-            let (current_price, current_cumulative, current_interval): (Wad, Wad, u64) = shrine
-                .get_current_yang_price(yang);
+            let (last_price, cumulative_last, interval_last): (Wad, Wad, u64) = shrine.get_current_yang_price(yang);
             let interval_now: u64 = now / TIME_INTERVAL;
 
             // Interval idempotence: once a guarded price is stored for an interval, further
@@ -219,43 +219,112 @@ pub mod price_guard_component {
             // repeated calls can neither stack the speed band's per-interval caps nor escalate
             // the acceleration. The Seer scales the held price by the gate rebase of a
             // redistribution, and same-interval repricing on the Exempt path bypasses `bound`.
-            // A price bounded under `UpFrozen` is held only against unconfirmed updates: the sender
-            // of an update controls the reference pool check, so a `DownAccelerated` update later in
-            // the interval bounds its own candidate from the state that price was bounded from, and
-            // its result is held in its place
-            let (last_price, cumulative_last, interval_last): (Wad, Wad, u64) = if current_interval == interval_now {
+            if interval_last == interval_now {
                 if directive != BoundDirective::DownAccelerated {
-                    return current_price;
-                }
-                let up_frozen_bound: UpFrozenBound = self.up_frozen_bounds.read(yang);
-                if up_frozen_bound.interval != interval_now {
-                    return current_price;
+                    return last_price;
                 }
 
+                // A frozen price is the exception: the sender of an update controls the reference
+                // pool check, so a Native yang's price bounded under `UpFrozen` is held only against
+                // unconfirmed updates, and the first `DownAccelerated` update in its interval
+                // replaces it. The Shrine accepts a zero price, and the scale of a zero price is
+                // undefined: the last price is held then, as it is when no frozen price is on record
+                let up_frozen_bound: UpFrozenBound = self.up_frozen_bounds.read(yang);
+                if up_frozen_bound.interval != interval_now || up_frozen_bound.price.is_zero() || last_price.is_zero() {
+                    return last_price;
+                }
+
+                // The frozen price is replaced once, and the replacement continues the clamp streak
+                // that the frozen price was bounded from
                 self.up_frozen_bounds.write(yang, Default::default());
                 self.consecutive_clamps.write(yang, up_frozen_bound.consecutive_clamps);
 
-                let (last_price, cumulative_last): (Wad, Wad) = shrine
+                // Replacing the frozen price: the candidate is bounded from the price before the
+                // frozen one, as if this update had been the interval's first. The last price is the
+                // frozen one scaled by every rebase that the Seer has carried on it since, which the
+                // price before it predates, so the candidate is bounded at the frozen price's scale
+                // and the result is scaled back
+                let candidate_before_rebases: Wad = scale_wad_by_ratio(candidate, up_frozen_bound.price, last_price);
+                let (price_before_frozen, cumulative_before_frozen): (Wad, Wad) = shrine
                     .get_yang_price(yang, up_frozen_bound.last_interval);
-                (last_price, cumulative_last, up_frozen_bound.last_interval)
-            } else {
-                // Only a Native yang's update can confirm (`DownAccelerated`), so only its frozen price can be
-                // replaced
-                if directive == BoundDirective::UpFrozen && class == YangAdapterClass::Native {
-                    let consecutive_clamps: ConsecutiveClamps = self.consecutive_clamps.read(yang);
-                    self
-                        .up_frozen_bounds
-                        .write(
-                            yang,
-                            UpFrozenBound {
-                                interval: interval_now, last_interval: current_interval, consecutive_clamps,
-                            },
-                        );
-                }
+                let bounded: Wad = self
+                    .bound_from(
+                        shrine,
+                        yang,
+                        candidate_before_rebases,
+                        directive,
+                        class,
+                        interval_now,
+                        price_before_frozen,
+                        cumulative_before_frozen,
+                        up_frozen_bound.last_interval,
+                    );
 
-                (current_price, current_cumulative, current_interval)
-            };
+                return scale_wad_by_ratio(bounded, last_price, up_frozen_bound.price);
+            }
 
+            // A Native yang's first update of an interval under `UpFrozen`: the candidate is bounded
+            // from the last price, and the result is kept with the state it was bounded from, the
+            // last price's interval and the clamp streak. Only a Native yang's update can confirm
+            // (`DownAccelerated`), so only its frozen price can be replaced
+            if directive == BoundDirective::UpFrozen && class == YangAdapterClass::Native {
+                let consecutive_clamps: ConsecutiveClamps = self.consecutive_clamps.read(yang);
+                let frozen_price: Wad = self
+                    .bound_from(
+                        shrine,
+                        yang,
+                        candidate,
+                        directive,
+                        class,
+                        interval_now,
+                        last_price,
+                        cumulative_last,
+                        interval_last,
+                    );
+
+                self
+                    .up_frozen_bounds
+                    .write(
+                        yang,
+                        UpFrozenBound {
+                            interval: interval_now,
+                            last_interval: interval_last,
+                            price: frozen_price,
+                            consecutive_clamps,
+                        },
+                    );
+
+                return frozen_price;
+            }
+
+            // Any other first update of an interval: the candidate is bounded from the last price
+            self
+                .bound_from(
+                    shrine, yang, candidate, directive, class, interval_now, last_price, cumulative_last, interval_last,
+                )
+        }
+    }
+
+    // The band arithmetic behind every case of `bound`, kept private: `bound` owns interval
+    // idempotence, which `bound_from` assumes
+    #[generate_trait]
+    impl PriceGuardInternalFunctions<
+        TContractState, +HasComponent<TContractState>,
+    > of PriceGuardInternalFunctionsTrait<TContractState> {
+        // Bounds `candidate` by the bands around `last_price`, the stored price it moves from, with
+        // Shrine's cumulative price `cumulative_last` for its interval `interval_last`
+        fn bound_from(
+            ref self: ComponentState<TContractState>,
+            shrine: IShrineDispatcher,
+            yang: ContractAddress,
+            candidate: Wad,
+            directive: BoundDirective,
+            class: YangAdapterClass,
+            interval_now: u64,
+            last_price: Wad,
+            cumulative_last: Wad,
+            interval_last: u64,
+        ) -> Wad {
             // The band always contains the last stored price, so a repeat of it is accepted
             // without reading the parameters or the history
             if candidate == last_price {

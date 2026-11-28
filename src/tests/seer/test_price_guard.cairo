@@ -557,6 +557,66 @@ mod test_price_guard {
         assert(repeat == accepted, 'lapsed bound replaced');
     }
 
+    // A third disputed clamp in a row ends a paused streak only if it stands: a confirmed update
+    // later in its interval takes the streak that the frozen price was bounded from and resumes it
+    #[test]
+    fn test_confirmed_update_resumes_streak_ended_by_up_frozen_bound() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        let candidate: Wad = (10 * WAD_ONE).into();
+
+        common::advance_intervals(1);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        store(shrine, yang, bounded);
+
+        // two disputed clamps pause the streak at 42.1875e18
+        let mut disputed_clamps: u32 = 0;
+        while disputed_clamps != 2 {
+            common::advance_intervals(1);
+            let bounded: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
+            store(shrine, yang, bounded);
+            disputed_clamps += 1;
+        }
+
+        common::advance_intervals(1);
+        let frozen: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
+        let ended = ConsecutiveClamps::Down(price_guard_component::DISPUTED_CLAMPS_ENDING_ACCELERATION);
+        assert(guard.get_consecutive_clamps(yang) == ended, 'streak not ended');
+        store(shrine, yang, frozen);
+
+        // one doubling: a 50% step off 42.1875e18
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert(bounded == 21093750000000000000_u128.into(), 'streak not resumed');
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(2), 'wrong clamp counts');
+    }
+
+    // The Shrine accepts a zero price from its other callers, and a frozen price cannot be replaced
+    // at the scale of one: a confirmed update holds a zero price stored over a frozen price, and
+    // then a price stored over the zero frozen price of the next interval
+    #[test]
+    fn test_up_frozen_bound_not_replaced_at_zero_price() {
+        let (shrine, _guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        let candidate: Wad = (150 * WAD_ONE).into();
+
+        common::advance_intervals(1);
+        let frozen: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
+        store(shrine, yang, frozen);
+        store(shrine, yang, Zero::zero());
+        let held: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert(held.is_zero(), 'zero price not held');
+
+        // the upside is frozen at the zero price
+        common::advance_intervals(1);
+        let frozen: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
+        assert(frozen.is_zero(), 'upside not frozen');
+        store(shrine, yang, frozen);
+        let restored: Wad = START_PRICE.into();
+        store(shrine, yang, restored);
+        let held: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert(held == restored, 'restored price not held');
+    }
+
     //
     // Case 9: parameter validation
     //

@@ -351,26 +351,49 @@ fn test_consecutive_clamps_packing() {
     }
 }
 
-// A slot never written reads as interval zero, and every field keeps its full width
+// A slot never written reads as interval zero, and every field keeps the full width of its packed
+// field: 128 bits for the price, 32 per interval and 59 for the clamp streak, which leaves 24
+// for a paused streak's disputed clamps
 #[test]
 fn test_up_frozen_bound_packing() {
-    let unpacked: UpFrozenBound = StorePacking::unpack(0_u128);
+    let unpacked: UpFrozenBound = StorePacking::unpack(0);
     assert_eq!(unpacked, Default::default(), "zero slot is not empty");
 
     let widest_interval: u64 = Bounded::<u32>::MAX.into();
     let bound = UpFrozenBound {
         interval: widest_interval,
         last_interval: widest_interval,
+        price: Bounded::<u128>::MAX.into(),
         consecutive_clamps: ConsecutiveClamps::DownAcceleratedPaused(
-            DownAcceleratedPause { accelerated_clamps: Bounded::<u32>::MAX, disputed_clamps: 0x1fffffff },
+            DownAcceleratedPause { accelerated_clamps: Bounded::<u32>::MAX, disputed_clamps: 0xffffff },
         ),
     };
     let unpacked: UpFrozenBound = StorePacking::unpack(StorePacking::pack(bound));
     assert_eq!(bound, unpacked, "up frozen bound packing failed #1");
 
-    let bound = UpFrozenBound { interval: 977000, last_interval: 976998, consecutive_clamps: ConsecutiveClamps::Up(2) };
+    let bound = UpFrozenBound {
+        interval: 977000,
+        last_interval: 976998,
+        price: 123456789012345678901_u128.into(),
+        consecutive_clamps: ConsecutiveClamps::Up(2),
+    };
     let unpacked: UpFrozenBound = StorePacking::unpack(StorePacking::pack(bound));
     assert_eq!(bound, unpacked, "up frozen bound packing failed #2");
+}
+
+// A clamp streak past its 59-bit field would not fit the felt with the price
+#[test]
+#[should_panic(expected: 'UpFrozenBound field too wide')]
+fn test_up_frozen_bound_packing_rejects_wide_streak() {
+    let bound = UpFrozenBound {
+        interval: 1,
+        last_interval: 1,
+        price: 1_u128.into(),
+        consecutive_clamps: ConsecutiveClamps::DownAcceleratedPaused(
+            DownAcceleratedPause { accelerated_clamps: 1, disputed_clamps: 0x1000000 },
+        ),
+    };
+    let _packed: felt252 = StorePacking::pack(bound);
 }
 
 // Every field at the full width of its packed field: 96 bits per Ray, 32 bits per interval

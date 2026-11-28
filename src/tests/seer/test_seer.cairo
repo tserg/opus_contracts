@@ -897,7 +897,11 @@ mod test_seer {
 
     const REDISTRIBUTED_TROVE_YANG_AMT: u128 = 10 * WAD_ONE;
     const RECIPIENT_TROVE_YANG_AMT: u128 = 30 * WAD_ONE;
+    const SECOND_RECIPIENT_TROVE_YANG_AMT: u128 = 20 * WAD_ONE;
     const REDISTRIBUTED_TROVE_DEBT: u128 = 100 * WAD_ONE;
+
+    // The guard and the Seer scale by a rebase in separate steps, and each step rounds down
+    const REBASE_ROUNDING_TOLERANCE: u128 = 100; // wei of price
 
     // Trove 1 and trove 2 hold an 18-decimal `yang` whose gate converts one yang to one asset,
     // with the assets behind them in the gate, and trove 1 borrows
@@ -913,15 +917,28 @@ mod test_seer {
         stop_cheat_caller_address(cfg.shrine.contract_address);
     }
 
-    // The Shrine redistributes trove 1 with all of its debt, as the Purger has it do when the
+    // Trove 3 holds `yang` too, so that trove 2 can be redistributed after trove 1
+    fn open_trove_3(cfg: SeerTestConfig, yang: ContractAddress) {
+        let gate: ContractAddress = cfg.sentinel.get_gate_address(yang);
+        IMintableDispatcher { contract_address: yang }.mint(gate, SECOND_RECIPIENT_TROVE_YANG_AMT.into());
+
+        cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.shrine.deposit(yang, common::TROVE_3, SECOND_RECIPIENT_TROVE_YANG_AMT.into());
+    }
+
+    // The Shrine redistributes a trove with all of its debt, as the Purger has it do when the
     // Absorber cannot cover an absorption: the trove's yang leaves the Shrine's total while its
     // assets stay in the gate, so the gate converts each remaining yang to more assets
-    fn redistribute_trove_1(cfg: SeerTestConfig) {
+    fn redistribute_trove(cfg: SeerTestConfig, trove_id: u64, trove_owner: ContractAddress) {
         start_cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN);
-        cfg.shrine.melt(common::TROVE1_OWNER_ADDR, common::TROVE_1, Zero::zero());
-        let debt: Wad = cfg.shrine.get_trove_health(common::TROVE_1).debt;
-        cfg.shrine.redistribute(common::TROVE_1, debt, RAY_ONE.into());
+        cfg.shrine.melt(trove_owner, trove_id, Zero::zero());
+        let debt: Wad = cfg.shrine.get_trove_health(trove_id).debt;
+        cfg.shrine.redistribute(trove_id, debt, RAY_ONE.into());
         stop_cheat_caller_address(cfg.shrine.contract_address);
+    }
+
+    fn redistribute_trove_1(cfg: SeerTestConfig) {
+        redistribute_trove(cfg, common::TROVE_1, common::TROVE1_OWNER_ADDR);
     }
 
     // A guarded price is already stored for the interval of the redistribution, as it is whenever
@@ -1001,6 +1018,131 @@ mod test_seer {
                     ),
                 ],
             );
+    }
+
+    // A confirmed update replaces a frozen price that carries a rebase, and the price stored in its
+    // place carries the rebase too. The extension's prices rise while the reference pool stays
+    // behind, so the Purger's update after the redistribution is frozen at the last price, scaled
+    // by the rebase. The reference pool then agrees, and the keeper's update is bounded at the
+    // depth band's ceiling over the flat history, scaled by the same rebase
+    #[test]
+    fn test_redistribution_rebase_survives_replacement() {
+        let cfg = setup_synced();
+        open_troves(cfg, cfg.lords);
+        let last: Wad = seer_utils::LORDS_INIT_PRICE.into();
+        seed_flat_history(cfg, cfg.lords, last, 200);
+        let asset_amt_per_yang_before: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.lords);
+
+        let market: Wad = last + wadray::rmul_rw((50 * RAY_PERCENT).into(), last);
+        seer_utils::set_ekubo_prices(cfg, cfg.lords, market);
+        common::advance_intervals(1);
+        redistribute_trove_1(cfg);
+        let asset_amt_per_yang_after: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.lords);
+        update_prices(cfg);
+
+        seer_utils::set_ref_pool_price(cfg, market);
+        ITaskDispatcher { contract_address: cfg.seer.contract_address }.execute_task();
+
+        let confirmed: Wad = last + wadray::rmul_rw(seer_utils::std_native_guard().depth_band_ceiling, last);
+        let expected_price: Wad = confirmed * asset_amt_per_yang_after / asset_amt_per_yang_before;
+        common::assert_equalish(
+            current_price(cfg, cfg.lords), expected_price, REBASE_ROUNDING_TOLERANCE.into(), 'rebase not kept',
+        );
+    }
+
+    // The same with the market inside the band: the keeper's candidate carries the rebase already,
+    // so the candidate is stored as it is and the rebase counts once
+    #[test]
+    fn test_redistribution_rebase_counts_once_in_accepted_replacement() {
+        let cfg = setup_synced();
+        open_troves(cfg, cfg.lords);
+        let last: Wad = seer_utils::LORDS_INIT_PRICE.into();
+        seed_flat_history(cfg, cfg.lords, last, 200);
+
+        let market: Wad = last + wadray::rmul_rw((10 * RAY_PERCENT).into(), last);
+        seer_utils::set_ekubo_prices(cfg, cfg.lords, market);
+        common::advance_intervals(1);
+        redistribute_trove_1(cfg);
+        let asset_amt_per_yang_after: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.lords);
+        update_prices(cfg);
+
+        seer_utils::set_ref_pool_price(cfg, market);
+        ITaskDispatcher { contract_address: cfg.seer.contract_address }.execute_task();
+
+        let expected_price: Wad = market * asset_amt_per_yang_after;
+        common::assert_equalish(
+            current_price(cfg, cfg.lords), expected_price, REBASE_ROUNDING_TOLERANCE.into(), 'wrong replacement price',
+        );
+        assert(cfg.guard.get_consecutive_clamps(cfg.lords) == ConsecutiveClamps::None, 'candidate clamped');
+    }
+
+    // The same in a fall, with the keeper's update first. In the second interval of a confirmed
+    // collapse the keeper's read of the reference pool diverges, so the price walks at the base
+    // step, and the Purger's updates after two redistributions scale that held price. The keeper's
+    // next read agrees, and its update stores the accelerated step in that price's place, scaled by
+    // both rebases
+    #[test]
+    fn test_redistribution_rebases_survive_replacement_of_held_price() {
+        let cfg = setup_synced();
+        open_troves(cfg, cfg.lords);
+        open_trove_3(cfg, cfg.lords);
+        let task = ITaskDispatcher { contract_address: cfg.seer.contract_address };
+        let asset_amt_per_yang_before: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.lords);
+
+        let crash_price: Wad = WAD_ONE.into();
+        seer_utils::set_lords_market(cfg, crash_price);
+        common::advance_intervals(1);
+        task.execute_task();
+        let last: Wad = current_price(cfg, cfg.lords);
+
+        common::advance_intervals(1);
+        seer_utils::set_ref_pool_price(cfg, seer_utils::LORDS_INIT_PRICE.into());
+        task.execute_task();
+        redistribute_trove_1(cfg);
+        update_prices(cfg);
+        redistribute_trove(cfg, common::TROVE_2, common::TROVE2_OWNER_ADDR);
+        update_prices(cfg);
+        let asset_amt_per_yang_after: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.lords);
+
+        seer_utils::set_ref_pool_price(cfg, crash_price);
+        task.execute_task();
+
+        let confirmed: Wad = last - wadray::rmul_rw((50 * RAY_PERCENT).into(), last);
+        let expected_price: Wad = confirmed * asset_amt_per_yang_after / asset_amt_per_yang_before;
+        common::assert_equalish(
+            current_price(cfg, cfg.lords), expected_price, REBASE_ROUNDING_TOLERANCE.into(), 'rebases not kept',
+        );
+    }
+
+    // Two redistributions in one interval: the Purger's update after the first is frozen, and its
+    // update after the second is confirmed and replaces it. The price carries both rebases: the
+    // guard scales its result by the first, which the frozen price carried, and the Seer scales it
+    // by the second
+    #[test]
+    fn test_redistribution_rebase_survives_replacement_by_purger() {
+        let cfg = setup_synced();
+        open_troves(cfg, cfg.lords);
+        open_trove_3(cfg, cfg.lords);
+        let last: Wad = seer_utils::LORDS_INIT_PRICE.into();
+        seed_flat_history(cfg, cfg.lords, last, 200);
+        let asset_amt_per_yang_before: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.lords);
+
+        let market: Wad = last + wadray::rmul_rw((50 * RAY_PERCENT).into(), last);
+        seer_utils::set_ekubo_prices(cfg, cfg.lords, market);
+        common::advance_intervals(1);
+        redistribute_trove_1(cfg);
+        update_prices(cfg);
+
+        redistribute_trove(cfg, common::TROVE_2, common::TROVE2_OWNER_ADDR);
+        let asset_amt_per_yang_after: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.lords);
+        seer_utils::set_ref_pool_price(cfg, market);
+        update_prices(cfg);
+
+        let confirmed: Wad = last + wadray::rmul_rw(seer_utils::std_native_guard().depth_band_ceiling, last);
+        let expected_price: Wad = confirmed * asset_amt_per_yang_after / asset_amt_per_yang_before;
+        common::assert_equalish(
+            current_price(cfg, cfg.lords), expected_price, REBASE_ROUNDING_TOLERANCE.into(), 'rebases not kept',
+        );
     }
 
     // The Seer has no asset amount per yang to compare with at a yang's first price, so that price

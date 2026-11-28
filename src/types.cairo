@@ -22,6 +22,7 @@ const TWO_POW_80_U128: u128 = 0x100000000000000000000;
 const TWO_POW_96_U128: u128 = 0x1000000000000000000000000;
 
 const TWO_POW_32_U64: u64 = 0x100000000;
+const TWO_POW_59_U64: u64 = 0x800000000000000;
 
 const TWO_POW_8_U16: u16 = 0x100;
 
@@ -555,35 +556,46 @@ impl ConsecutiveClampsStorePacking of StorePacking<ConsecutiveClamps, u64> {
     }
 }
 
-// A price the guard bounded under `UpFrozen`: the interval it was stored for, and the interval of
-// the price before it and the clamp streak it was bounded from, so that a `DownAccelerated` update
-// later in the same interval bounds its own candidate from that state in its place
+// A Native yang's price that the guard bounded under `UpFrozen`, kept for the `DownAccelerated`
+// update later in its interval that replaces it: the interval it was stored for, the price the
+// guard returned, and the interval of the price before it and the clamp streak it was bounded from
 #[derive(Copy, Default, Drop, Debug, PartialEq)]
 pub struct UpFrozenBound {
     pub interval: u64,
     pub last_interval: u64,
+    pub price: Wad,
     pub consecutive_clamps: ConsecutiveClamps,
 }
 
-// One slot: the clamp streak's packing above two 32-bit intervals (an interval index stays below
-// 2^32 for epoch-scale timestamps), so a slot never written reads as interval zero, which no update
-// is in
-impl UpFrozenBoundStorePacking of StorePacking<UpFrozenBound, u128> {
-    fn pack(value: UpFrozenBound) -> u128 {
+// One slot: the price is the felt's low 128 bits, and the 123 bits above them hold two 32-bit
+// intervals (an interval index stays below 2^32 for epoch-scale timestamps) under the clamp
+// streak's packing, which keeps 59 of its 64 bits — 24 for a paused streak's disputed clamps. A
+// slot never written reads as interval zero, which no update is in
+impl UpFrozenBoundStorePacking of StorePacking<UpFrozenBound, felt252> {
+    fn pack(value: UpFrozenBound) -> felt252 {
         let consecutive_clamps: u64 = ConsecutiveClampsStorePacking::pack(value.consecutive_clamps);
+        assert(consecutive_clamps < TWO_POW_59_U64, 'UpFrozenBound field too wide');
         let interval: u32 = value.interval.try_into().unwrap();
         let last_interval: u32 = value.last_interval.try_into().unwrap();
 
-        consecutive_clamps.into() * TWO_POW_64_U128 + last_interval.into() * TWO_POW_32_U128 + interval.into()
+        let price: u128 = value.price.into();
+        let intervals_and_consecutive_clamps: u128 = consecutive_clamps.into() * TWO_POW_64_U128
+            + last_interval.into() * TWO_POW_32_U128
+            + interval.into();
+        price.into() + intervals_and_consecutive_clamps.into() * TWO_POW_128
     }
 
-    fn unpack(value: u128) -> UpFrozenBound {
-        let (consecutive_clamps, intervals): (u128, u128) = DivRem::div_rem(value, TWO_POW_64_U128.try_into().unwrap());
+    fn unpack(value: felt252) -> UpFrozenBound {
+        let u256 { low: price, high: intervals_and_consecutive_clamps }: u256 = value.into();
+        let (consecutive_clamps, intervals): (u128, u128) = DivRem::div_rem(
+            intervals_and_consecutive_clamps, TWO_POW_64_U128.try_into().unwrap(),
+        );
         let (last_interval, interval): (u128, u128) = DivRem::div_rem(intervals, TWO_POW_32_U128.try_into().unwrap());
 
         UpFrozenBound {
             interval: interval.try_into().unwrap(),
             last_interval: last_interval.try_into().unwrap(),
+            price: price.into(),
             consecutive_clamps: ConsecutiveClampsStorePacking::unpack(consecutive_clamps.try_into().unwrap()),
         }
     }
