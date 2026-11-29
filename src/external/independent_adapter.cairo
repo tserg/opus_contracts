@@ -123,6 +123,7 @@ pub mod independent_adapter {
         EpsilonUpdated: EpsilonUpdated,
         InvalidEkuboPriceUpdate: InvalidEkuboPriceUpdate,
         InvalidSpotPriceUpdate: InvalidSpotPriceUpdate,
+        InvalidTwapPriceUpdate: InvalidTwapPriceUpdate,
         PairSettingsUpdated: PairSettingsUpdated,
         PriceValidityThresholdsUpdated: PriceValidityThresholdsUpdated,
     }
@@ -172,9 +173,17 @@ pub mod independent_adapter {
         #[key]
         pub pair_id: felt252,
         pub aggregation_mode: AggregationMode,
-        pub price: Wad,
+        pub pragma_price: u128,
+        pub pragma_decimals: u32,
         pub pragma_last_updated_ts: u64,
         pub pragma_num_sources: u32,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct InvalidTwapPriceUpdate {
+        #[key]
+        pub pair_id: felt252,
+        pub aggregation_mode: AggregationMode,
     }
 
     //
@@ -353,11 +362,12 @@ pub mod independent_adapter {
                 spot_oracle, distinct_pairs.span(),
             );
 
-            // Each distinct pair's Pragma spot and pessimistic prices, or `None` if its spot reading is invalid
+            // Each distinct pair's Pragma spot and pessimistic prices, or `None` if its reading is invalid. A reading
+            // is converted to a Wad only once it is valid: an invalid one can carry any price and any number of
+            // decimals, and a conversion that overflows would abort the update for every yang
             let mut pragma_readings: Array<Option<(Wad, Wad)>> = Default::default();
             for pair_settings in distinct_pairs {
                 let spot_response: PragmaPricesResponse = *spot_responses.pop_front().unwrap();
-                let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
 
                 let pragma_reading: Option<(Wad, Wad)> = if is_valid_price_update(
                     spot_response, price_validity_thresholds, block_timestamp,
@@ -365,14 +375,31 @@ pub mod independent_adapter {
                     let twap_price: Wad = self
                         .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
 
-                    Option::Some((spot_price, min(spot_price, twap_price)))
+                    // A zero TWAP would zero the candidate while the spot prices decide agreement, so it could
+                    // reach the Shrine unguarded under `Exempt`. A zero spot price remains a price: it never
+                    // agrees with the Ekubo leg, so the guard walks it down under `Standard`
+                    if twap_price.is_zero() {
+                        self
+                            .emit(
+                                InvalidTwapPriceUpdate {
+                                    pair_id: pair_settings.pair_id, aggregation_mode: pair_settings.aggregation_mode,
+                                },
+                            );
+
+                        Option::None
+                    } else {
+                        let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
+
+                        Option::Some((spot_price, min(spot_price, twap_price)))
+                    }
                 } else {
                     self
                         .emit(
                             InvalidSpotPriceUpdate {
                                 pair_id: pair_settings.pair_id,
                                 aggregation_mode: pair_settings.aggregation_mode,
-                                price: spot_price,
+                                pragma_price: spot_response.price,
+                                pragma_decimals: spot_response.decimals,
                                 pragma_last_updated_ts: spot_response.last_updated_timestamp,
                                 pragma_num_sources: spot_response.num_sources_aggregated,
                             },

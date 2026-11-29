@@ -1,6 +1,6 @@
 mod test_independent_adapter {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
-    use core::num::traits::Zero;
+    use core::num::traits::{Bounded, Zero};
     use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS, WBTC_USD_PAIR_ID};
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::independent_adapter::{
@@ -275,7 +275,8 @@ mod test_independent_adapter {
                             independent_contract::InvalidSpotPriceUpdate {
                                 pair_id: ETH_USD_PAIR_ID,
                                 aggregation_mode: AggregationMode::Median,
-                                price: spot_price,
+                                pragma_price: pragma_utils::convert_price_to_pragma_scale(spot_price),
+                                pragma_decimals: PRAGMA_DECIMALS.into(),
                                 pragma_last_updated_ts: update_ts,
                                 pragma_num_sources: pragma_utils::DEFAULT_NUM_SOURCES,
                             },
@@ -431,6 +432,96 @@ mod test_independent_adapter {
         assert_eq!(price, ekubo_price, "wrong price");
         assert(directive != BoundDirective::Exempt, 'must never be exempt');
         assert(directive == BoundDirective::UpFrozen, 'wrong directive');
+    }
+
+    // An invalid reading is set aside before its conversion to a Wad, so one whose price overflows the
+    // conversion, or one with more than 18 decimals, is reported as Pragma gave it and the Ekubo leg
+    // prices, where the conversion would abort the update
+    #[test]
+    fn test_fetch_invalid_reading_reported_unconverted() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let ekubo_price: Wad = (2000 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
+
+        let readings: Span<(u128, u32)> = array![(Bounded::<u128>::MAX, PRAGMA_DECIMALS.into()), (WAD_ONE, 19)].span();
+        for reading in readings {
+            let (pragma_price, pragma_decimals): (u128, u32) = *reading;
+            let response = PragmaPricesResponse {
+                price: pragma_price,
+                decimals: pragma_decimals,
+                last_updated_timestamp: get_block_timestamp(),
+                num_sources_aggregated: pragma_utils::SOURCES_THRESHOLD - 1,
+                expiration_timestamp: Option::None,
+            };
+            cfg.mock_pragma.next_get_data(ETH_USD_PAIR_ID, response);
+            let mut spy = spy_events();
+
+            let result = common::fetch_one(adapter, cfg.eth).unwrap();
+            assert(result == (ekubo_price, BoundDirective::UpFrozen), 'wrong result');
+
+            spy
+                .assert_emitted(
+                    @array![
+                        (
+                            cfg.independent,
+                            independent_contract::Event::InvalidSpotPriceUpdate(
+                                independent_contract::InvalidSpotPriceUpdate {
+                                    pair_id: ETH_USD_PAIR_ID,
+                                    aggregation_mode: AggregationMode::Median,
+                                    pragma_price,
+                                    pragma_decimals,
+                                    pragma_last_updated_ts: get_block_timestamp(),
+                                    pragma_num_sources: pragma_utils::SOURCES_THRESHOLD - 1,
+                                },
+                            ),
+                        ),
+                    ],
+                );
+        }
+    }
+
+    // A zero TWAP is no price, as Pragma's TWAP is zero only if every checkpoint in its window is: the
+    // reading is invalid though the spot prices agree, and the Ekubo leg prices with the upside frozen
+    #[test]
+    fn test_fetch_zero_twap_prices_from_ekubo() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let price: Wad = (2000 * WAD_ONE).into();
+        mock_eth_spot_and_twap(cfg, price, Zero::zero());
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
+        let mut spy = spy_events();
+
+        let result = common::fetch_one(adapter, cfg.eth).unwrap();
+        assert(result == (price, BoundDirective::UpFrozen), 'wrong result');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::InvalidTwapPriceUpdate(
+                            independent_contract::InvalidTwapPriceUpdate {
+                                pair_id: ETH_USD_PAIR_ID, aggregation_mode: AggregationMode::Median,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    // A zero spot price is a price: it never agrees with the Ekubo leg, so it is the candidate under
+    // `Standard`, for the guard to bound
+    #[test]
+    fn test_fetch_zero_spot_price_is_disputed() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let price: Wad = (2000 * WAD_ONE).into();
+        mock_eth_spot_and_twap(cfg, Zero::zero(), price);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
+
+        let result = common::fetch_one(adapter, cfg.eth).unwrap();
+        assert(result == (Zero::zero(), BoundDirective::Standard), 'wrong result');
     }
 
     #[test]
