@@ -155,6 +155,39 @@ mod test_native_adapter {
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
     }
 
+    // Config-time pricing probe: every update prices the asset and its agreement leg in one call, so the
+    // pin is rejected when the extension prices the asset at zero in either window, as it does here
+    // with the TWAP window empty
+    #[test]
+    #[should_panic(expected: 'NAT: Pricing leg unavailable')]
+    fn test_set_reference_pool_unpriced_asset_fail() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+
+        let pool: PoolKey = native_utils::eth_ref_pool(cfg);
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into(), SPOT_TWAP_DURATION,
+        );
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, native_utils::REF_PRICE.into(),
+        );
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+    }
+
+    // The same probe rejects an agreement leg priced at zero, which would diverge at every update
+    #[test]
+    #[should_panic(expected: 'NAT: Agreement leg unavailable')]
+    fn test_set_reference_pool_unpriced_agreement_leg_fail() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+
+        let pool: PoolKey = native_utils::eth_ref_pool(cfg);
+        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
+        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+    }
+
     // The decimals cached at configuration price the asset and scale both legs of the agreement
     // check, in either pool orientation: ETH (18 decimals) against a 6-decimal counterpart at a raw
     // 1:1 pool ratio is 10^12 counterpart units per ETH, and the extension leg set at 1 wad reads
@@ -229,14 +262,20 @@ mod test_native_adapter {
         // reference spot 1 wad; the extension leg agrees at 1 wad
         native_utils::setup_eth(cfg);
 
-        // an asset with a reference pool but no pricing data, and a priced asset with no reference pool
+        // an asset whose market stopped quoting after its reference pool was pinned, and a priced asset with no
+        // reference pool
         let unpriced: ContractAddress = common::deploy_token(
             'Unpriced', 'UNP', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
         let unpriced_pool = PoolKey { token0: unpriced, ..native_utils::eth_ref_pool(cfg) };
         cfg.mock_core.set_pool_liquidity(unpriced_pool, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(unpriced_pool, ekubo_utils::TWO_POW_128);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, unpriced, cfg.quote_tokens, price);
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ekubo, unpriced, cfg.ref_quote, SPOT_TWAP_DURATION, WAD_ONE.into(),
+        );
         native_utils::set_reference_pool(cfg, unpriced, unpriced_pool, native_utils::REF_POOL_LIQUIDITY);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, unpriced, cfg.quote_tokens, Zero::zero());
         let unknown: ContractAddress = common::deploy_token(
             'Unknown', 'UNK', 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -249,11 +288,11 @@ mod test_native_adapter {
         let pool = PoolKey { token0: diverging, ..native_utils::eth_ref_pool(cfg) };
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
-        native_utils::set_reference_pool(cfg, diverging, pool, native_utils::REF_POOL_LIQUIDITY);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, diverging, cfg.quote_tokens, price);
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, diverging, cfg.ref_quote, SPOT_TWAP_DURATION, (2 * WAD_ONE).into(),
         );
+        native_utils::set_reference_pool(cfg, diverging, pool, native_utils::REF_POOL_LIQUIDITY);
 
         let mut spy = spy_events();
         let results = adapter.fetch(array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span());
@@ -526,12 +565,12 @@ mod test_native_adapter {
         };
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
-        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
         // the agreement leg quotes the asset in the pool's other token (token0)
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, WAD_ONE.into(),
         );
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'wrong directive #1');
@@ -563,13 +602,13 @@ mod test_native_adapter {
         let pool = PoolKey { fee, ..native_utils::eth_ref_pool(cfg) };
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
-        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, native_utils::ETH_PRICE.into());
 
         // 6% off a 1-wad reference: beyond EPSILON alone, within EPSILON plus the fee
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 6 * WAD_ONE / 100).into(),
         );
+        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
         assert(directive == BoundDirective::DownAccelerated, 'fee should widen tolerance');
 
@@ -667,11 +706,9 @@ mod test_native_adapter {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
-        // configured live reference pool, but no extension quotes at all
-        let pool: PoolKey = native_utils::eth_ref_pool(cfg);
-        cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY);
-        cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
-        native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
+        // a live reference pool, pinned while the market quoted, then no extension quotes at all
+        native_utils::setup_eth(cfg);
+        set_eth_prices(cfg, Zero::zero(), Zero::zero());
 
         let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');

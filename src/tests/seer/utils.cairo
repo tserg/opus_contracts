@@ -308,7 +308,8 @@ pub mod seer_utils {
         mock_core.set_pool_liquidity(lords_ref_pool(cfg), REF_POOL_LIQUIDITY);
 
         // Native per-asset config: LORDS/DAI reference pool (DAI is the first quote token),
-        // configured after market init — set_reference_pool probes pool liquidity and price
+        // configured after market init — set_reference_pool probes the pool on Ekubo Core and
+        // LORDS's pricing and agreement legs on the extension
         let native_adapter = INativeAdapterDispatcher { contract_address: native };
         cheat_caller_address(native, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         native_adapter.set_reference_pool(lords, lords_ref_pool(cfg), REF_POOL_LIQUIDITY);

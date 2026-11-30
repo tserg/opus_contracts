@@ -509,16 +509,16 @@ pub mod native_utils {
 
     // Configures ETH end-to-end: reference pool (live, spot exactly 1 wad via sqrt_ratio =
     // 2^128 at equal decimals), pessimistic pricing legs vs the stables, and an agreeing
-    // extension spot leg vs the reference counterpart token
+    // extension spot leg vs the reference counterpart token, priced before the pin probes them
     pub fn setup_eth(cfg: NativeTestConfig) -> PoolKey {
         let pool: PoolKey = eth_ref_pool(cfg);
         cfg.mock_core.set_pool_liquidity(pool, REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool, ekubo_utils::TWO_POW_128);
-        set_reference_pool(cfg, cfg.eth, pool, REF_POOL_LIQUIDITY);
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ETH_PRICE.into());
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, REF_PRICE.into(),
         );
+        set_reference_pool(cfg, cfg.eth, pool, REF_POOL_LIQUIDITY);
         pool
     }
 

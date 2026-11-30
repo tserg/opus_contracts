@@ -230,6 +230,23 @@ pub mod native_adapter {
             let reference_pool: ReferencePool = ReferencePool {
                 pool_key, minimum_liquidity, token0_decimals, token1_decimals,
             };
+
+            // Every update prices the asset and its agreement leg in one call with the other Native assets, and
+            // the call reverts for a price the extension cannot read, aborting the update for every yang. A price
+            // read as zero leaves the asset unpriced, or its agreement leg divergent at every update. Both fail
+            // here instead
+            let pair: TokenPair = agreement_pair(asset, reference_pool);
+            let (raw_prices, pair_prices): (Span<RawPrices>, Span<Wad>) = self
+                .ekubo_oracle
+                .read()
+                .fetch_raw_prices_and_pair_prices(
+                    array![AssetInfo { address: asset, decimals: pair.asset_decimals }].span(),
+                    array![pair].span(),
+                    SPOT_TWAP_DURATION,
+                );
+            assert(pessimistic_price(*raw_prices.at(0)).is_ok(), 'NAT: Pricing leg unavailable');
+            assert((*pair_prices.at(0)).is_non_zero(), 'NAT: Agreement leg unavailable');
+
             self.reference_pool.write(asset, reference_pool);
 
             // A swapped-in venue starts with no liveness attested: zeroing the counters blocks a
