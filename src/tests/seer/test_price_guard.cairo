@@ -19,6 +19,10 @@ mod test_price_guard {
 
     const START_PRICE: u128 = 100 * WAD_ONE; // 100 (wad)
 
+    // Long enough to fill the native window (192 intervals), so a native yang's rises are bounded by
+    // its trailing average rather than held for want of one
+    const NATIVE_HISTORY: u64 = 200;
+
     //
     // Setup helpers
     //
@@ -296,7 +300,7 @@ mod test_price_guard {
     #[test]
     fn test_degraded_freezes_up() {
         let (shrine, guard, host, yang) = setup();
-        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
 
         common::advance_intervals(1);
         let mut spy = spy_events();
@@ -328,7 +332,7 @@ mod test_price_guard {
     }
 
     //
-    // Case 6: bookmark fallback — young history and exhausted tail walks never panic
+    // Case 6: bookmark fallback — young history and exhausted tail walks never panic, and hold rises
     //
 
     #[test]
@@ -336,15 +340,13 @@ mod test_price_guard {
         let (_shrine, guard, host, yang) = setup();
         // only the seed price from add_yang exists
 
-        // add_yang seeds the start price at the previous interval, so the guard already
-        // runs one interval after the only stored price (n = 1)
+        // add_yang seeds the start price at the previous interval, so the guard already runs one
+        // interval after the only stored price (n = 1). The lookback finds no history to average,
+        // so the rise is held at the last stored price, which also stands in for the average
         let mut spy = spy_events();
         let candidate: Wad = (300 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
-        // memory falls back to the bookmark (the last stored price); the 1.38x depth band
-        // ceiling over it binds under the 50% rate-of-change step
-        let expected: Wad = (138 * WAD_ONE).into();
-        assert(bounded == expected, 'wrong bookmark clamp');
+        assert(bounded == START_PRICE.into(), 'rise not held without history');
         spy
             .assert_emitted(
                 @array![
@@ -352,17 +354,22 @@ mod test_price_guard {
                         guard,
                         yang,
                         candidate,
-                        expected,
                         START_PRICE.into(),
-                        Bound::DepthBandEdge,
+                        START_PRICE.into(),
+                        Bound::LastPrice,
                         ConsecutiveClamps::Up(1),
                     ),
                 ],
             );
 
-        // after minimum memory + tail walk's worth of empty intervals, the guard still
-        // prices off the bookmark: the speed band goes vacuous (n capped), the depth band binds
-        common::advance_intervals(192 + 48 + 1);
+        // a fall still walks from the last stored price
+        let bounded: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::Standard, YangAdapterClass::Native);
+        assert(bounded == (75 * WAD_ONE).into(), 'fall not walked without history');
+
+        // once a whole native window passes with no stored price, the window averages to the last
+        // stored price, which the Shrine fills it with: the speed band goes vacuous (n capped), and
+        // the depth band's ceiling over that average binds
+        common::advance_intervals(192);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
         assert(bounded == (138 * WAD_ONE).into(), 'wrong stale-history clamp');
     }
@@ -405,21 +412,75 @@ mod test_price_guard {
             );
     }
 
+    // A gap longer than the lookback leaves no history in reach while the window's start lies in it:
+    // rises are held at the last stored price instead of compounding under a ceiling re-centred on
+    // every stored price, falls still walk, and the bands return once the start leaves the gap
+    #[test]
+    fn test_gap_past_lookback_holds_rises() {
+        let (shrine, guard, host, yang) = setup();
+        // the shortest window and lookback keep the history short: W = 48, a lookback of 1
+        let params = GuardParams {
+            minimum_depth_band_intervals: price_guard_component::MINIMUM_DEPTH_BAND_INTERVALS_LOWER_BOUND,
+            max_lookback_intervals: 1,
+            ..seer_utils::std_native_guard(),
+        };
+        guard.set_guard_params(YangAdapterClass::Native, params);
+
+        // flat history, a 4-interval gap, then 44 stored intervals: the next update's window starts
+        // just behind the gap, and the three after it start inside it with the interval below empty
+        seed_flat(shrine, yang, START_PRICE.into(), 60);
+        common::advance_intervals(4);
+        seed_flat(shrine, yang, START_PRICE.into(), 44);
+
+        let candidate: Wad = (5000 * WAD_ONE).into();
+        let ceiling: Wad = (138 * WAD_ONE).into();
+        common::advance_intervals(1);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert(bounded == ceiling, 'wrong ceiling before window');
+        store(shrine, yang, bounded);
+
+        let mut spy = spy_events();
+        let mut held_updates: u32 = 0;
+        while held_updates != 3 {
+            common::advance_intervals(1);
+            let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+            assert(bounded == ceiling, 'rise not held without history');
+
+            // a fall still walks from the last stored price: 25% off 138e18
+            let fallen: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::Standard, YangAdapterClass::Native);
+            assert(fallen == 103500000000000000000_u128.into(), 'fall not walked without history');
+
+            store(shrine, yang, bounded);
+            held_updates += 1;
+        }
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard, yang, candidate, ceiling, ceiling, Bound::LastPrice, ConsecutiveClamps::Up(2),
+                    ),
+                ],
+            );
+
+        common::advance_intervals(1);
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert(bounded > ceiling, 'bands did not return');
+    }
+
     //
-    // Case 8: elapsed-interval multiplier is capped — the depth band is the binding layer
+    // Case 8: the up speed band's elapsed-interval multiplier is capped — the depth band is the binding layer
     //
 
     #[test]
     fn test_rate_of_change_cap_interval_cap() {
         let (shrine, guard, host, yang) = setup();
-        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
         // 60 intervals without updates: n caps at 48
         common::advance_intervals(60);
 
         let mut spy = spy_events();
-        // up: rate-of-change cap allows x25 (2500e18); the history is shorter than the
-        // native memory window, so memory falls back to the bookmark and the 1.38x
-        // depth band ceiling binds
+        // the rate-of-change cap allows x25 (2500e18); the 1.38x depth band ceiling over the flat
+        // memory binds
         let bounded: Wad = host
             .bound(yang, (5000 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
         assert(bounded == (138 * WAD_ONE).into(), 'wrong capped up');
@@ -437,25 +498,45 @@ mod test_price_guard {
                     ),
                 ],
             );
+    }
 
-        // down: the speed band fully opens (25% x 48 capped at 100%); depth band floor 20e18 binds
-        let bounded: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::Standard, YangAdapterClass::Native);
-        assert(bounded == (20 * WAD_ONE).into(), 'wrong capped down');
-        // dissent floor clamp: consecutive_clamps stays zeroed (counts confirmed clamps only)
-        spy
-            .assert_emitted(
-                @array![
-                    candidate_bounded_event(
-                        guard,
-                        yang,
-                        WAD_ONE.into(),
-                        (20 * WAD_ONE).into(),
-                        START_PRICE.into(),
-                        Bound::DepthBandEdge,
-                        ConsecutiveClamps::Down(1),
-                    ),
-                ],
-            );
+    //
+    // Case 8b: the down speed band is per stored price — a quiet stretch does not widen a fall
+    //
+
+    // Four intervals with no stored price would have opened a per-interval band to the depth band's
+    // floor (4 x 25%); a disputed fall still takes one walking-pace step
+    #[test]
+    fn test_quiet_intervals_do_not_widen_disputed_fall() {
+        let (shrine, _guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
+        common::advance_intervals(4);
+
+        // no store in between, so both directives bound from the same last price
+        let candidate: Wad = WAD_ONE.into();
+        let step: Wad = (75 * WAD_ONE).into();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
+        assert(bounded == step, 'standard fall widened');
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
+        assert(bounded == step, 'up-frozen fall widened');
+    }
+
+    // The fast lane doubles per stored price: a confirmed collapse priced by an update every fourth
+    // interval takes the same three steps as one priced every interval (`test_down_accelerated_collapse`)
+    #[test]
+    fn test_confirmed_collapse_pace_independent_of_cadence() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
+        let candidate: Wad = WAD_ONE.into();
+
+        let steps: Span<Wad> = array![(75 * WAD_ONE).into(), 37500000000000000000_u128.into(), candidate].span();
+        for step in steps {
+            common::advance_intervals(4);
+            let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+            assert(bounded == *step, 'fast lane widened');
+            store(shrine, yang, bounded);
+        }
+        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'collapse not accepted');
     }
 
     //
@@ -515,7 +596,7 @@ mod test_price_guard {
     #[test]
     fn test_up_frozen_bound_replaced_once() {
         let (shrine, _guard, host, yang) = setup();
-        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
         common::advance_intervals(1);
         let candidate: Wad = (150 * WAD_ONE).into();
 
@@ -540,7 +621,7 @@ mod test_price_guard {
     #[test]
     fn test_up_frozen_bound_lapses_with_its_interval() {
         let (shrine, _guard, host, yang) = setup();
-        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
         common::advance_intervals(1);
 
         let frozen: Wad = host.bound(yang, (150 * WAD_ONE).into(), BoundDirective::UpFrozen, YangAdapterClass::Native);
@@ -743,7 +824,7 @@ mod test_price_guard {
     #[test]
     fn test_consecutive_clamps_reset() {
         let (shrine, guard, host, yang) = setup();
-        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
 
         common::advance_intervals(1);
         host.bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
@@ -768,7 +849,7 @@ mod test_price_guard {
     #[test]
     fn test_class_separation() {
         let (shrine, guard, host, yang) = setup();
-        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
         common::advance_intervals(1);
 
         let candidate: Wad = (300 * WAD_ONE).into();
@@ -919,7 +1000,7 @@ mod test_price_guard {
     #[test]
     fn test_catch_up_convergence_native_single_step() {
         let (shrine, guard, host, yang) = setup();
-        seed_flat(shrine, yang, START_PRICE.into(), 100);
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
         common::advance_intervals(1);
 
         // a +30% persistent move sits below both the Native 50% rate-of-change cap and

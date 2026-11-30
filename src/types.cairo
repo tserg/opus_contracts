@@ -604,14 +604,16 @@ impl UpFrozenBoundStorePacking of StorePacking<UpFrozenBound, felt252> {
 // The reason for bounding a candidate
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub enum Bound {
-    // the per-interval rate-of-change cap around the last stored price
+    // the rate-of-change cap around the last stored price: per elapsed interval on an Up bound,
+    // per stored price on a Down bound
     SpeedBandEdge,
     // the ceiling on an Up bound, the floor on a Down bound, around the trailing-average
     // memory — a candidate inside the depth band is simply accepted
     DepthBandEdge,
-    // in `UpFrozen` directive, which freezes upward moves, or when the depth band's edge
-    // already lies beyond it since the bounds always contain the last stored price and so
-    // hold a move rather than reversing it. An edge exactly at the last stored price reports the edge.
+    // in `UpFrozen` directive, which freezes upward moves; on an Up bound when the lookback finds
+    // no history to average, which holds rises; or when the depth band's edge already lies beyond
+    // it, since the bounds always contain the last stored price and so hold a move rather than
+    // reversing it. An edge exactly at the last stored price reports the edge.
     LastPrice,
 }
 
@@ -623,8 +625,8 @@ pub enum Bound {
 // special case is address-matched, not flagged.
 #[derive(Copy, Drop, Debug, PartialEq, Serde)]
 pub struct GuardParams {
-    pub up_speed_limit: Ray, // speed band: per-interval % increase
-    pub down_speed_limit: Ray, // speed band: per-interval % decrease
+    pub up_speed_limit: Ray, // speed band: per elapsed interval % increase
+    pub down_speed_limit: Ray, // speed band: per stored price % decrease
     pub depth_band_ceiling: Ray, // depth band: % above the trailing-average memory
     pub depth_band_floor: Ray, // depth band: % below the memory
     pub minimum_depth_band_intervals: u64, // depth band: minimum intervals the trailing-average covers

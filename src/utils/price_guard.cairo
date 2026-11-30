@@ -11,7 +11,8 @@ pub trait IPriceGuard<TContractState> {
 }
 
 // Price guard: bounds every non-exempt oracle candidate price by two bands at once —
-// (1) a speed band, a symmetrical limit on the % change per-interval around the last stored Shrine price, and
+// (1) a speed band, a limit on the % change around the last stored Shrine price, per elapsed
+//     interval upward and per stored price downward, and
 // (2) a depth band, comprising a ceiling and a floor around a trailing-average price — with
 //     two-speed downside: a walking pace by default, and an accelerated pace.
 // The guard can slow or stop a move but never reverse it.
@@ -37,16 +38,17 @@ pub mod price_guard_component {
     // Speed band constants
     //
 
-    // Lower bound for % change per-interval from the last stored price.
-    // Below 5% per 30-min interval, a cap would clamp routine honest volatility of the loosest
-    // listed assets
+    // Lower bound for the speed band's % change from the last stored price — per elapsed
+    // interval upward, per stored price downward. Below 5% per 30-min interval, a cap would
+    // clamp routine honest volatility of the loosest listed assets
     pub const SPEED_LIMIT_LOWER_BOUND: u128 = 5 * RAY_PERCENT;
 
-    // Upper bound for % change per-interval from the last stored price.
+    // Upper bound for the speed band's % change from the last stored price — per elapsed
+    // interval upward, per stored price downward
     pub const SPEED_LIMIT_UPPER_BOUND: u128 = 100 * RAY_PERCENT;
 
-    // Maximum interval time gap from the last price update, as a multiplier
-    // applied to the speed limit
+    // Maximum interval time gap from the last price update, as a multiplier applied to the up
+    // speed limit
     pub const MAX_SPEED_BAND_INTERVALS: u64 = 48;
 
     // Cap on the doublings the `DownAccelerated` fast lane applies to the down step
@@ -86,8 +88,8 @@ pub mod price_guard_component {
     pub const MINIMUM_DEPTH_BAND_INTERVALS_UPPER_BOUND: u64 = 14 * 48; // 14 days
 
     // Maximum number of intervals to scan backwards for price history.
-    // Bounds worst-case gas after keeper outages; when the scan exhausts this value,
-    // fall back to the last stored price instead of reverting.
+    // Bounds worst-case gas after keeper outages; when the scan exhausts this value, the last
+    // stored price stands in for the trailing average and rises are held instead of reverting.
     pub const MAX_LOOKBACK_INTERVALS: u64 = 96;
 
     //
@@ -334,41 +336,45 @@ pub mod price_guard_component {
             }
 
             let params: GuardParams = self.get_params(class);
-            let n: u64 = min(interval_now - interval_last, MAX_SPEED_BAND_INTERVALS);
 
             // Trailing average of Shrine's cumulative price, with a linear lookback from
             // `now - minimum_depth_band_intervals` of at most `max_lookback_intervals` for a populated
-            // history slot, falling back to the bookmark (the last stored price).
-            // `interval_now >= minimum_depth_band_intervals + max_lookback_intervals` is assumed.
-            let mut trailing_average: Wad = last_price;
+            // history slot. `interval_now >= minimum_depth_band_intervals + max_lookback_intervals` is assumed.
+            // A window holding no stored price averages to the last one, which the Shrine fills it with. A
+            // lookback that finds no slot leaves no average: the last stored price stands in for it, and
+            // rises are held, since a ceiling re-centred on every stored price would let them compound
             let target: u64 = interval_now - params.minimum_depth_band_intervals;
-            if interval_last > target {
+            let (trailing_average, has_trailing_average): (Wad, bool) = if interval_last > target {
                 let stop: u64 = target - params.max_lookback_intervals;
                 let mut i: u64 = target;
                 loop {
                     let (tail_price, cumulative_tail): (Wad, Wad) = shrine.get_yang_price(yang, i);
                     if tail_price.is_non_zero() {
                         let num_intervals: u128 = (interval_last - i).into();
-                        trailing_average = ((cumulative_last - cumulative_tail).into() / num_intervals).into();
-                        break;
+                        break (((cumulative_last - cumulative_tail).into() / num_intervals).into(), true);
                     }
                     if i == stop {
-                        break;
+                        break (last_price, false);
                     }
                     i -= 1;
                 }
-            }
+            } else {
+                (last_price, true)
+            };
 
             // A rising candidate can meet only the upper bound and a falling one only the lower,
             // since the band always contains the last stored price.
             if candidate > last_price {
-                // Upper bound: the speed band's edge, the depth band's ceiling, or the last price
+                // Upper bound: the speed band's edge, the depth band's ceiling, or the last price. A rise
+                // may make up the intervals elapsed since the last stored price
+                let n: u64 = min(interval_now - interval_last, MAX_SPEED_BAND_INTERVALS);
                 let max_pct_increase: Ray = params.up_speed_limit * (n.into() * RAY_ONE).into();
                 let upper_speed_band: Wad = last_price + wadray::rmul_rw(max_pct_increase, last_price);
                 let upper_depth_band: Wad = wadray::rmul_rw(
                     RAY_ONE.into() + params.depth_band_ceiling, trailing_average,
                 );
-                let upper: Wad = if directive == BoundDirective::UpFrozen {
+                let upper: Wad = if directive == BoundDirective::UpFrozen || !has_trailing_average {
+                    // Degraded venues, and a guard with no trailing average, cannot push the price up
                     last_price
                 } else {
                     // A ceiling below the last stored price holds the price rather than pulling it down
@@ -382,7 +388,9 @@ pub mod price_guard_component {
                     };
                     self.consecutive_clamps.write(yang, consecutive_clamps);
 
-                    let bound: Bound = if directive == BoundDirective::UpFrozen || upper_depth_band < last_price {
+                    let bound: Bound = if directive == BoundDirective::UpFrozen
+                        || !has_trailing_average
+                        || upper_depth_band < last_price {
                         Bound::LastPrice
                     } else if upper_depth_band <= upper_speed_band {
                         Bound::DepthBandEdge
@@ -425,10 +433,10 @@ pub mod price_guard_component {
                     4 => 16,
                     _ => core::panic_with_felt252('PG: Doublings out of range'),
                 };
-                // The multiplier and `n` are whole numbers, so lifting their product scales the
-                // speed limit by both exactly, in one Ray product instead of two
+                // The down step is per stored price rather than per elapsed interval: a quiet stretch
+                // cannot hand one update the depth band's floor, and every step of a fall is a stored price
                 let max_pct_decrease: Ray = min(
-                    params.down_speed_limit * ((acceleration_multiplier * n.into()) * RAY_ONE).into(), RAY_ONE.into(),
+                    params.down_speed_limit * (acceleration_multiplier * RAY_ONE).into(), RAY_ONE.into(),
                 );
                 let depth_band_floor: Ray = if directive == BoundDirective::DownAccelerated {
                     min(params.depth_band_floor * (acceleration_multiplier * RAY_ONE).into(), RAY_ONE.into())

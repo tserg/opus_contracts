@@ -205,8 +205,8 @@ fn main() {
 
     // Set up the Independent adapter's per-asset pair settings (the global epsilon is
     // constructor-set; the Ekubo legs stay at the initial prices, so a Pragma price more
-    // than epsilon away from them takes the guarded dissent path, which accepts any move
-    // within the per-interval caps)
+    // than epsilon away from them takes the guarded dissent path: a fall moves one down
+    // step per stored price, and a rise is held while the yang's window holds no memory)
     println!("Setting up oracles");
     utils::set_pair_settings_for_oracle(independent, eth, constants::PRAGMA_ETH_PAIR_SETTINGS);
     utils::set_pair_settings_for_oracle(independent, wbtc, constants::PRAGMA_WBTC_PAIR_SETTINGS);

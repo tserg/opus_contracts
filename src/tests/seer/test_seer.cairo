@@ -57,13 +57,34 @@ mod test_seer {
     }
 
     // Stores `price` for `yang` in each of the next `intervals` intervals, so the guard's
-    // memory is a true trailing average rather than the bookmark
+    // memory is a true trailing average rather than the last price standing in for it
     fn seed_flat_history(cfg: SeerTestConfig, yang: ContractAddress, price: Wad, intervals: u64) {
         start_cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN);
         let mut seeded: u64 = 0;
         while seeded != intervals {
             common::advance_intervals(1);
             cfg.shrine.advance(yang, price);
+            seeded += 1;
+        }
+        stop_cheat_caller_address(cfg.shrine.contract_address);
+    }
+
+    // Stores each of `yangs` at its current price in each of the next `intervals` intervals, so the
+    // guard's memory is a true trailing average for all of them
+    fn seed_flat_histories(cfg: SeerTestConfig, yangs: Span<ContractAddress>, intervals: u64) {
+        let mut prices: Array<Wad> = Default::default();
+        for yang in yangs {
+            prices.append(current_price(cfg, *yang));
+        }
+
+        start_cheat_caller_address(cfg.shrine.contract_address, common::SHRINE_ADMIN);
+        let mut seeded: u64 = 0;
+        while seeded != intervals {
+            common::advance_intervals(1);
+            let mut yang_prices: Span<Wad> = prices.span();
+            for yang in yangs {
+                cfg.shrine.advance(*yang, *yang_prices.pop_front().unwrap());
+            }
             seeded += 1;
         }
         stop_cheat_caller_address(cfg.shrine.contract_address);
@@ -248,6 +269,10 @@ mod test_seer {
     #[test]
     fn test_class_routing_and_native_never_exempt() {
         let cfg = setup_synced();
+        // a full native window of history for both yangs, so each class clamps against its own
+        // trailing average
+        let native_window: u64 = seer_utils::std_native_guard().minimum_depth_band_intervals;
+        seed_flat_histories(cfg, array![cfg.eth, cfg.lords].span(), native_window);
         let eth_last: Wad = current_price(cfg, cfg.eth);
         let lords_last: Wad = current_price(cfg, cfg.lords);
 
@@ -267,9 +292,7 @@ mod test_seer {
         update_prices(cfg);
 
         let expected_eth: Wad = eth_last + wadray::rmul_rw((25 * RAY_PERCENT).into(), eth_last);
-        // the native history is shorter than the native memory window, so the memory is
-        // the bookmark (the last stored price) and the 1.38x depth band ceiling binds under
-        // the 50% rate-of-change step
+        // the 1.38x depth band ceiling over the flat native memory binds under the 50% rate-of-change step
         let expected_lords: Wad = lords_last + wadray::rmul_rw((38 * RAY_PERCENT).into(), lords_last);
         assert(current_price(cfg, cfg.eth) == expected_eth, 'wrong independent clamp');
         assert(current_price(cfg, cfg.lords) == expected_lords, 'wrong native clamp');
@@ -680,8 +703,8 @@ mod test_seer {
         let market: Wad = seer_utils::ETH_INIT_PRICE.into();
         let doubled: Wad = market * (2 * WAD_ONE).into();
 
-        // a full memory window of flat history, so the depth band (not the bookmark) anchors
-        // the bound — the property that must survive the redeploy
+        // a full memory window of flat history, so a true trailing average anchors the bound —
+        // the property that must survive the redeploy
         seed_flat_history(cfg, cfg.eth, market, 96);
 
         // two clamps on the original deployment: streak (2, 0), stored at 1.25x then the
@@ -721,11 +744,12 @@ mod test_seer {
         // fresh clamp counters on the redeployment...
         assert(cfg2.guard.get_consecutive_clamps(cfg.eth) == ConsecutiveClamps::Up(1), 'clamps not reset by redeploy');
         // ...but the bound still anchors to the pre-redeploy Shrine memory: the ceiling
-        // keeps the stored price at the depth band edge — a lost memory (bookmark fallback)
-        // would instead admit the full 25% rate-of-change step above `last`
+        // keeps the stored price above `last`, at the depth band edge — a lost memory
+        // would hold the rise at `last` instead
         let stored: Wad = current_price(cfg, cfg.eth);
         let tolerance: Wad = wadray::rmul_rw((2 * RAY_PERCENT).into(), last);
         common::assert_equalish(stored, last, tolerance, 'memory not anchored to Shrine');
+        assert(stored > last, 'memory lost: rise held');
     }
 
     #[test]
@@ -764,12 +788,11 @@ mod test_seer {
 
         // the second consecutive up-clamp is depth-band-bound: the ceiling over the true
         // Shrine memory (~entry price, lagging the first clamp's 1.25x step) sits below
-        // the 1.25x rate step. A swap that lost the memory would fall back to the
-        // bookmark (= last) and admit the full rate step — a strictly higher price
+        // the 1.25x rate step. A swap that lost the memory would hold the rise at `last`
         let rate_step: Wad = last + wadray::rmul_rw((25 * RAY_PERCENT).into(), last);
         let stored: Wad = current_price(cfg, cfg.eth);
         assert(stored > last, 'no repricing after swap');
-        assert(stored < rate_step, 'memory lost: bookmark fallback');
+        assert(stored < rate_step, 'clamp not depth-band-bound');
     }
 
     // The Seer caches the Ekubo oracle address the Native adapter resolves, so a Native
