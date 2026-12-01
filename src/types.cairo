@@ -32,7 +32,7 @@ pub impl DislayUsingDebug<T, impl TDebug: Debug<T>> of Display<T> {
     }
 }
 
-#[derive(Copy, Drop, PartialEq, Serde)]
+#[derive(Copy, Debug, Drop, PartialEq, Serde)]
 pub enum YangSuspensionStatus {
     None,
     Temporary,
@@ -243,7 +243,7 @@ pub mod pragma {
     use wadray::Wad;
     use super::{TWO_POW_64_U128, TWO_POW_8_U16};
 
-    #[derive(Copy, Drop, Hash, PartialEq, Serde)]
+    #[derive(Copy, Debug, Drop, Hash, PartialEq, Serde)]
     pub enum AggregationMode {
         Median,
         Mean,
@@ -277,7 +277,7 @@ pub mod pragma {
         pub num_sources_aggregated: u32,
     }
 
-    #[derive(Copy, Drop, PartialEq, Serde)]
+    #[derive(Copy, Debug, Drop, PartialEq, Serde)]
     pub struct PriceValidityThresholds {
         // the maximum number of seconds between block timestamp and
         // the last update timestamp (as reported by Pragma) for which
@@ -302,7 +302,7 @@ pub mod pragma {
         }
     }
 
-    #[derive(Copy, Drop, PartialEq, Serde)]
+    #[derive(Copy, Debug, Drop, PartialEq, Serde)]
     pub struct PairSettings {
         pub pair_id: felt252,
         pub aggregation_mode: AggregationMode,
@@ -310,7 +310,7 @@ pub mod pragma {
 
     // An Independent asset's Pragma pair settings, and its decimals, read from the token once at
     // configuration so that pricing makes no token calls
-    #[derive(Copy, Drop, PartialEq)]
+    #[derive(Copy, Debug, Drop, PartialEq)]
     pub struct IndependentAssetConfig {
         pub pair_settings: PairSettings,
         pub decimals: u8,
@@ -354,7 +354,7 @@ pub mod pragma {
     // A pair's TWAP depends only on the checkpoints at the two ends of its window, so a reading stands
     // until Pragma adds a checkpoint (`latest_checkpoint_index` moves) or the window's start reaches the
     // next checkpoint (at `valid_until`)
-    #[derive(Copy, Drop, PartialEq)]
+    #[derive(Copy, Debug, Drop, PartialEq)]
     pub struct TwapReading {
         pub twap: Wad,
         pub latest_checkpoint_index: u64,

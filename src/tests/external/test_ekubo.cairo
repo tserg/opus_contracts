@@ -27,12 +27,12 @@ mod test_ekubo {
         let ekubo_ac = IAccessControlDispatcher { contract_address: ekubo };
         let admin: ContractAddress = common::EKUBO_ADMIN;
 
-        assert(ekubo_ac.get_admin() == admin, 'wrong admin');
-        assert(ekubo_ac.get_roles(admin) == ekubo_roles::ADMIN, 'wrong admin role');
+        assert_eq!(ekubo_ac.get_admin(), admin, "wrong admin");
+        assert_eq!(ekubo_ac.get_roles(admin), ekubo_roles::ADMIN, "wrong admin role");
 
         let adapter = IEkuboOracleAdapterDispatcher { contract_address: ekubo };
-        assert(adapter.get_oracle_extension() == mock_ekubo.contract_address, 'wrong oracle extension');
-        assert(adapter.get_twap_duration() == ekubo_utils::EKUBO_TWAP_DURATION, 'wrong twap duration');
+        assert_eq!(adapter.get_oracle_extension(), mock_ekubo.contract_address, "wrong oracle extension");
+        assert_eq!(adapter.get_twap_duration(), ekubo_utils::EKUBO_TWAP_DURATION, "wrong twap duration");
     }
 
     #[test]

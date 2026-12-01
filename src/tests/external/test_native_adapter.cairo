@@ -31,10 +31,10 @@ mod test_native_adapter {
         let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
 
         let native_ac = IAccessControlDispatcher { contract_address: cfg.native };
-        assert(native_ac.get_admin() == native_utils::NAT_ADMIN, 'wrong admin');
-        assert(native_ac.get_roles(native_utils::NAT_ADMIN) == native_adapter_roles::ADMIN, 'wrong admin role');
+        assert_eq!(native_ac.get_admin(), native_utils::NAT_ADMIN, "wrong admin");
+        assert_eq!(native_ac.get_roles(native_utils::NAT_ADMIN), native_adapter_roles::ADMIN, "wrong admin role");
 
-        assert(adapter.get_name() == 'Native', 'wrong name');
+        assert_eq!(adapter.get_name(), 'Native', "wrong name");
 
         let mut spy = spy_events();
         let pool: PoolKey = native_utils::setup_eth(cfg);
@@ -45,7 +45,7 @@ mod test_native_adapter {
             token0_decimals: 18,
             token1_decimals: 18,
         };
-        assert(native.get_reference_pool(cfg.eth) == reference_pool, 'wrong reference pool');
+        assert_eq!(native.get_reference_pool(cfg.eth), reference_pool, "wrong reference pool");
         spy
             .assert_emitted(
                 @array![
@@ -249,7 +249,7 @@ mod test_native_adapter {
 
         let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
-        assert(result.unwrap_err() == 'NAT: Unknown asset', 'wrong err');
+        assert_eq!(result.unwrap_err(), 'NAT: Unknown asset', "wrong err");
     }
 
     // One call prices a batch: each asset settles on its own branch (a pricing error, the oracle
@@ -298,15 +298,16 @@ mod test_native_adapter {
         let results = adapter.fetch(array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span());
 
         assert_eq!(results.len(), 5, "wrong result count");
-        assert((*results.at(0)).unwrap_err() == 'NAT: No usable price', 'unpriced should fail');
+        assert_eq!((*results.at(0)).unwrap_err(), 'NAT: No usable price', "unpriced should fail");
         // fresh listings are not yet sustained, so both reference pool checks degrade
-        assert((*results.at(1)).unwrap() == (price, BoundDirective::UpFrozen), 'wrong diverging result');
-        assert(
-            (*results.at(2)).unwrap() == (native_utils::ORACLE_TOKEN_PRICE.into(), BoundDirective::DownAccelerated),
-            'wrong oracle token result',
+        assert_eq!((*results.at(1)).unwrap(), (price, BoundDirective::UpFrozen), "wrong diverging result");
+        assert_eq!(
+            (*results.at(2)).unwrap(),
+            (native_utils::ORACLE_TOKEN_PRICE.into(), BoundDirective::DownAccelerated),
+            "wrong oracle token result",
         );
-        assert((*results.at(3)).unwrap_err() == 'NAT: Unknown asset', 'unknown should fail');
-        assert((*results.at(4)).unwrap() == (price, BoundDirective::UpFrozen), 'wrong eth result');
+        assert_eq!((*results.at(3)).unwrap_err(), 'NAT: Unknown asset', "unknown should fail");
+        assert_eq!((*results.at(4)).unwrap(), (price, BoundDirective::UpFrozen), "wrong eth result");
 
         // each reference pool check met its own extension price: only the diverging asset diverges
         let divergence = native_contract::ReferencePriceDiverged {
@@ -343,11 +344,11 @@ mod test_native_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
-        assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
+        assert_eq!(directive, BoundDirective::UpFrozen, "wrong directive #1");
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
-        assert(state.consecutive_live_obs == 1, 'wrong live count #1');
-        assert(state.last_obs_ts == start_ts, 'wrong obs ts #1');
+        assert_eq!(state.consecutive_live_obs, 1, "wrong live count #1");
+        assert_eq!(state.last_obs_ts, start_ts, "wrong obs ts #1");
 
         // liquidity vanishes; the next periodic observation catches it
         cfg.mock_core.set_pool_liquidity(pool, 0);
@@ -356,11 +357,11 @@ mod test_native_adapter {
         let mut spy = spy_events();
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'wrong directive #2');
+        assert_eq!(directive, BoundDirective::UpFrozen, "wrong directive #2");
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
-        assert(state.consecutive_live_obs == 0, 'wrong live count #2');
-        assert(state.last_obs_ts == start_ts + OBS_PERIOD, 'wrong obs ts #2');
+        assert_eq!(state.consecutive_live_obs, 0, "wrong live count #2");
+        assert_eq!(state.last_obs_ts, start_ts + OBS_PERIOD, "wrong obs ts #2");
 
         spy
             .assert_emitted(
@@ -392,7 +393,7 @@ mod test_native_adapter {
         let mut spy = spy_events();
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'wrong directive #1');
+        assert_eq!(directive, BoundDirective::UpFrozen, "wrong directive #1");
         spy
             .assert_emitted(
                 @array![
@@ -410,7 +411,7 @@ mod test_native_adapter {
         while i != REQUIRED_LIVE_OBS - 1 {
             start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
             let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-            assert(directive == BoundDirective::UpFrozen, 'wrong mid directive');
+            assert_eq!(directive, BoundDirective::UpFrozen, "wrong mid directive");
             i += 1;
         }
 
@@ -418,7 +419,7 @@ mod test_native_adapter {
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
-        assert(directive == BoundDirective::DownAccelerated, 'wrong directive #8');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "wrong directive #8");
         spy
             .assert_emitted(
                 @array![
@@ -448,8 +449,8 @@ mod test_native_adapter {
         common::fetch_one(adapter, cfg.eth).unwrap();
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
-        assert(state.consecutive_live_obs == 1, 'second obs within period');
-        assert(state.last_obs_ts == start_ts, 'obs ts should not move');
+        assert_eq!(state.consecutive_live_obs, 1, "second obs within period");
+        assert_eq!(state.last_obs_ts, start_ts, "obs ts should not move");
     }
 
     //
@@ -466,7 +467,7 @@ mod test_native_adapter {
         native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'setup not confirmed');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "setup not confirmed");
 
         // extension spot leg moves 8.3% off the reference pool spot (1 wad), beyond EPSILON (5%)
         ekubo_utils::set_pair_wad_price_for_period(
@@ -476,7 +477,7 @@ mod test_native_adapter {
         let mut spy = spy_events();
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'should degrade on divergence');
+        assert_eq!(directive, BoundDirective::UpFrozen, "should degrade on divergence");
 
         spy
             .assert_emitted(
@@ -508,7 +509,7 @@ mod test_native_adapter {
         let mut spy = spy_events();
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'should recover');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "should recover");
 
         spy
             .assert_emitted(
@@ -531,7 +532,7 @@ mod test_native_adapter {
         let mut spy = spy_events();
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'zero leg should degrade');
+        assert_eq!(directive, BoundDirective::UpFrozen, "zero leg should degrade");
 
         spy
             .assert_emitted(
@@ -573,21 +574,21 @@ mod test_native_adapter {
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'wrong directive #1');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "wrong directive #1");
 
         // exactly at the 5% tolerance of a 1-wad reference: not exceeded
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 5 * WAD_ONE / 100).into(),
         );
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'boundary should agree');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "boundary should agree");
 
         // 6% off: exceeded
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, (WAD_ONE + 3 * WAD_ONE / 50).into(),
         );
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'should degrade');
+        assert_eq!(directive, BoundDirective::UpFrozen, "should degrade");
     }
 
     // The agreement tolerance is EPSILON on top of the reference pool's fee: a 3.125% fee (2^128 / 32,
@@ -610,7 +611,7 @@ mod test_native_adapter {
         );
         native_utils::set_reference_pool(cfg, cfg.eth, pool, native_utils::REF_POOL_LIQUIDITY);
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'fee should widen tolerance');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "fee should widen tolerance");
 
         // exactly at 8.125%: not exceeded; one wei above: exceeded
         let at_tolerance: Wad = (WAD_ONE + 8125 * WAD_ONE / 100000).into();
@@ -618,13 +619,13 @@ mod test_native_adapter {
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, at_tolerance,
         );
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'boundary should agree');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "boundary should agree");
 
         ekubo_utils::set_pair_wad_price_for_period(
             cfg.mock_ekubo, cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION, at_tolerance + 1_u128.into(),
         );
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'should degrade');
+        assert_eq!(directive, BoundDirective::UpFrozen, "should degrade");
     }
 
     //
@@ -641,12 +642,12 @@ mod test_native_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.oracle_token).unwrap();
         assert_eq!(price, native_utils::ORACLE_TOKEN_PRICE.into(), "wrong price");
-        assert(directive == BoundDirective::DownAccelerated, 'wrong directive');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "wrong directive");
 
         // no liveness observations are recorded for the oracle token
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.oracle_token);
-        assert(state.consecutive_live_obs == 0, 'wrong live count');
-        assert(state.last_obs_ts == 0, 'wrong obs ts');
+        assert_eq!(state.consecutive_live_obs, 0, "wrong live count");
+        assert_eq!(state.last_obs_ts, 0, "wrong obs ts");
     }
 
     // A reference pool drained (or uninitialized) after pinning: a zero sqrt_ratio read
@@ -658,13 +659,13 @@ mod test_native_adapter {
         let pool: PoolKey = native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'setup not sustained');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "setup not sustained");
 
         cfg.mock_core.set_pool_price(pool, Zero::zero());
 
         let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
-        assert(result.unwrap_err() == 'NAT: Invalid reference price', 'wrong err');
+        assert_eq!(result.unwrap_err(), 'NAT: Invalid reference price', "wrong err");
     }
 
     //
@@ -712,7 +713,7 @@ mod test_native_adapter {
 
         let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
-        assert(result.unwrap_err() == 'NAT: No usable price', 'wrong err');
+        assert_eq!(result.unwrap_err(), 'NAT: No usable price', "wrong err");
     }
 
     //
@@ -752,7 +753,7 @@ mod test_native_adapter {
         let pool: PoolKey = native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'setup not sustained');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "setup not sustained");
 
         cfg.mock_core.set_pool_liquidity(pool, native_utils::REF_POOL_LIQUIDITY - 1);
         start_cheat_block_timestamp_global(get_block_timestamp() + OBS_PERIOD);
@@ -760,10 +761,10 @@ mod test_native_adapter {
         let mut spy = spy_events();
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'dust liquidity should degrade');
+        assert_eq!(directive, BoundDirective::UpFrozen, "dust liquidity should degrade");
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
-        assert(state.consecutive_live_obs == 0, 'dust counted as live');
+        assert_eq!(state.consecutive_live_obs, 0, "dust counted as live");
 
         spy
             .assert_emitted(
@@ -800,24 +801,24 @@ mod test_native_adapter {
         let pool_a: PoolKey = native_utils::setup_eth(cfg);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'setup not sustained');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "setup not sustained");
 
         // same pair, different tick spacing: a distinct pool on the full-key mock core
         let pool_b: PoolKey = PoolKey { tick_spacing: native_utils::TICK_SPACING + 1, ..pool_a };
         cfg.mock_core.set_pool_liquidity(pool_b, native_utils::REF_POOL_LIQUIDITY);
         cfg.mock_core.set_pool_price(pool_b, ekubo_utils::TWO_POW_128);
         native_utils::set_reference_pool(cfg, cfg.eth, pool_b, native_utils::REF_POOL_LIQUIDITY);
-        assert(native.get_reference_pool(cfg.eth).pool_key == pool_b, 'pool not swapped');
-        assert(native.get_reference_pool(cfg.eth).minimum_liquidity == native_utils::REF_POOL_LIQUIDITY, 'wrong min');
+        assert_eq!(native.get_reference_pool(cfg.eth).pool_key, pool_b, "pool not swapped");
+        assert_eq!(native.get_reference_pool(cfg.eth).minimum_liquidity, native_utils::REF_POOL_LIQUIDITY, "wrong min");
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'swap inherited sustained');
+        assert_eq!(directive, BoundDirective::UpFrozen, "swap inherited sustained");
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
-        assert(state.consecutive_live_obs == 1, 'streak not reset');
+        assert_eq!(state.consecutive_live_obs, 1, "streak not reset");
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'no re-arm after bootstrap');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "no re-arm after bootstrap");
     }
 
     // Re-pinning an asset that is already degraded zeroes its liveness counters but keeps its
@@ -832,7 +833,7 @@ mod test_native_adapter {
 
         // a fresh listing degrades on its first fetch
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'setup should degrade');
+        assert_eq!(directive, BoundDirective::UpFrozen, "setup should degrade");
 
         let pool_b: PoolKey = PoolKey { tick_spacing: native_utils::TICK_SPACING + 1, ..pool_a };
         cfg.mock_core.set_pool_liquidity(pool_b, native_utils::REF_POOL_LIQUIDITY);
@@ -841,7 +842,7 @@ mod test_native_adapter {
 
         let state: ReferencePoolState = native.get_reference_pool_state(cfg.eth);
         let expected_state = ReferencePoolState { consecutive_live_obs: 0, last_obs_ts: 0, was_degraded: true };
-        assert(state == expected_state, 'wrong re-pinned state');
+        assert_eq!(state, expected_state, "wrong re-pinned state");
 
         let entered = (
             cfg.native,
@@ -850,11 +851,11 @@ mod test_native_adapter {
         let mut spy = spy_events();
 
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'should stay degraded');
+        assert_eq!(directive, BoundDirective::UpFrozen, "should stay degraded");
         spy.assert_not_emitted(@array![entered]);
 
         let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
-        assert(directive == BoundDirective::DownAccelerated, 'no exit after bootstrap');
+        assert_eq!(directive, BoundDirective::DownAccelerated, "no exit after bootstrap");
         spy
             .assert_emitted(
                 @array![

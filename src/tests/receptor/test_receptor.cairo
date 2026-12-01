@@ -28,8 +28,8 @@ mod test_receptor {
 
         let receptor_ac = IAccessControlDispatcher { contract_address: receptor.contract_address };
         let admin = common::SHRINE_ADMIN;
-        assert(receptor_ac.get_admin() == admin, 'wrong admin');
-        assert(receptor_ac.get_roles(admin) == receptor_roles::ADMIN, 'wrong role');
+        assert_eq!(receptor_ac.get_admin(), admin, "wrong admin");
+        assert_eq!(receptor_ac.get_roles(admin), receptor_roles::ADMIN, "wrong role");
 
         let ekubo_oracle_adapter = IEkuboOracleAdapterDispatcher { contract_address: receptor.contract_address };
         assert_eq!(

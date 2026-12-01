@@ -204,7 +204,7 @@ pub mod ekubo_utils {
         mut prices: Span<u256>,
         period: u64,
     ) {
-        assert(quote_tokens.len() == prices.len(), 'unequal len');
+        assert_eq!(quote_tokens.len(), prices.len(), "unequal len");
 
         let oracle_token: ContractAddress = oracle_token(mock_ekubo);
         if asset != oracle_token {
@@ -225,7 +225,7 @@ pub mod ekubo_utils {
         quote_tokens: Span<ContractAddress>,
         mut prices: Span<u256>,
     ) {
-        assert(quote_tokens.len() == prices.len(), 'unequal len');
+        assert_eq!(quote_tokens.len(), prices.len(), "unequal len");
 
         let oracle_token: ContractAddress = oracle_token(mock_ekubo);
         if asset != oracle_token {
@@ -245,7 +245,7 @@ pub mod ekubo_utils {
         mut prices: Span<Wad>,
         period: u64,
     ) {
-        assert(quote_tokens.len() == prices.len(), 'unequal len');
+        assert_eq!(quote_tokens.len(), prices.len(), "unequal len");
 
         let base_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
         let mut x128_prices: Array<u256> = Default::default();

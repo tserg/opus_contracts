@@ -136,7 +136,7 @@ pub mod seer_utils {
         mock_ekubo_class: Option<ContractClass>,
         token_class: Option<ContractClass>,
     ) -> (ContractAddress, IMockPragmaDispatcher, IMockEkuboOracleExtensionDispatcher, Span<ContractAddress>) {
-        assert(yangs.len() == init_prices.len(), 'unequal len');
+        assert_eq!(yangs.len(), init_prices.len(), "unequal len");
 
         let mock_pragma: IMockPragmaDispatcher = pragma_utils::mock_pragma_deploy(mock_pragma_class);
         let quote_tokens: Span<ContractAddress> = common::quote_tokens(token_class);

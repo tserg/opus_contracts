@@ -38,23 +38,24 @@ mod test_independent_adapter {
         let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let independent_ac = IAccessControlDispatcher { contract_address: cfg.independent };
-        assert(independent_ac.get_admin() == independent_utils::IND_ADMIN, 'wrong admin');
-        assert(
-            independent_ac.get_roles(independent_utils::IND_ADMIN) == independent_adapter_roles::ADMIN,
-            'wrong admin role',
+        assert_eq!(independent_ac.get_admin(), independent_utils::IND_ADMIN, "wrong admin");
+        assert_eq!(
+            independent_ac.get_roles(independent_utils::IND_ADMIN),
+            independent_adapter_roles::ADMIN,
+            "wrong admin role",
         );
 
-        assert(adapter.get_name() == 'Independent', 'wrong name');
-        assert(independent.get_ekubo_oracle() == cfg.ekubo, 'wrong ekubo oracle');
+        assert_eq!(adapter.get_name(), 'Independent', "wrong name");
+        assert_eq!(independent.get_ekubo_oracle(), cfg.ekubo, "wrong ekubo oracle");
 
         let thresholds = independent.get_price_validity_thresholds();
-        assert(thresholds.freshness == independent_utils::FRESHNESS, 'wrong freshness');
-        assert(thresholds.sources == pragma_utils::SOURCES_THRESHOLD, 'wrong sources');
+        assert_eq!(thresholds.freshness, independent_utils::FRESHNESS, "wrong freshness");
+        assert_eq!(thresholds.sources, pragma_utils::SOURCES_THRESHOLD, "wrong sources");
 
         let pair_settings = independent.get_pair_settings(cfg.eth);
-        assert(pair_settings.pair_id == ETH_USD_PAIR_ID, 'wrong pair id');
+        assert_eq!(pair_settings.pair_id, ETH_USD_PAIR_ID, "wrong pair id");
 
-        assert(independent.get_epsilon() == independent_utils::EPSILON.into(), 'wrong epsilon');
+        assert_eq!(independent.get_epsilon(), independent_utils::EPSILON.into(), "wrong epsilon");
     }
 
     #[test]
@@ -115,7 +116,7 @@ mod test_independent_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
-        assert(directive == BoundDirective::Exempt, 'wrong directive');
+        assert_eq!(directive, BoundDirective::Exempt, "wrong directive");
     }
 
     // Valid Pragma + Ekubo beyond epsilon: the candidate is ALWAYS Pragma's pessimistic
@@ -141,7 +142,7 @@ mod test_independent_adapter {
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         // min(spot, twap) proves both the min and that the source is Pragma, not Ekubo
         assert_eq!(price, twap_price, "candidate should be pragma min");
-        assert(directive == BoundDirective::Standard, 'wrong directive');
+        assert_eq!(directive, BoundDirective::Standard, "wrong directive");
 
         spy
             .assert_emitted(
@@ -172,7 +173,7 @@ mod test_independent_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_twap, "candidate should be pragma min");
-        assert(directive == BoundDirective::Exempt, 'spot prices should agree');
+        assert_eq!(directive, BoundDirective::Exempt, "spot prices should agree");
     }
 
     // Pessimistic prices within epsilon grant nothing when the spot prices are not: Ekubo's spot 10%
@@ -191,7 +192,7 @@ mod test_independent_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_twap, "candidate should be pragma min");
-        assert(directive == BoundDirective::Standard, 'spot prices should disagree');
+        assert_eq!(directive, BoundDirective::Standard, "spot prices should disagree");
 
         spy
             .assert_emitted(
@@ -264,7 +265,7 @@ mod test_independent_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
-        assert(directive == BoundDirective::UpFrozen, 'wrong directive');
+        assert_eq!(directive, BoundDirective::UpFrozen, "wrong directive");
 
         spy
             .assert_emitted(
@@ -298,11 +299,11 @@ mod test_independent_adapter {
 
         set_ekubo_eth_prices(cfg, higher, lower);
         let result = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(result == (lower, BoundDirective::UpFrozen), 'wrong result below spot');
+        assert_eq!(result, (lower, BoundDirective::UpFrozen), "wrong result below spot");
 
         set_ekubo_eth_prices(cfg, lower, higher);
         let result = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(result == (lower, BoundDirective::UpFrozen), 'wrong result below TWAP');
+        assert_eq!(result, (lower, BoundDirective::UpFrozen), "wrong result below TWAP");
     }
 
     // Freshness is inclusive: a reading exactly `freshness` old is still valid (agreement
@@ -319,11 +320,11 @@ mod test_independent_adapter {
 
         start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS);
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::Exempt, 'edge reading should be valid');
+        assert_eq!(directive, BoundDirective::Exempt, "edge reading should be valid");
 
         start_cheat_block_timestamp_global(update_ts + independent_utils::FRESHNESS + 1);
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'stale reading should freeze');
+        assert_eq!(directive, BoundDirective::UpFrozen, "stale reading should freeze");
     }
 
     // The sources threshold is inclusive: a reading aggregating exactly `sources` publishers is
@@ -342,12 +343,12 @@ mod test_independent_adapter {
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_price_validity_thresholds(independent_utils::FRESHNESS, pragma_utils::DEFAULT_NUM_SOURCES);
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::Exempt, 'edge reading should be valid');
+        assert_eq!(directive, BoundDirective::Exempt, "edge reading should be valid");
 
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_price_validity_thresholds(independent_utils::FRESHNESS, pragma_utils::DEFAULT_NUM_SOURCES + 1);
         let (_, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(directive == BoundDirective::UpFrozen, 'sub-floor reading should freeze');
+        assert_eq!(directive, BoundDirective::UpFrozen, "sub-floor reading should freeze");
     }
 
     // Invalid Pragma + all Ekubo legs zero: no usable price at all
@@ -362,7 +363,7 @@ mod test_independent_adapter {
         let mut spy = spy_events();
         let result = common::fetch_one(adapter, cfg.eth);
         assert(result.is_err(), 'fetch should fail');
-        assert(result.unwrap_err() == 'IND: No usable price', 'wrong err');
+        assert_eq!(result.unwrap_err(), 'IND: No usable price', "wrong err");
 
         spy
             .assert_emitted(
@@ -397,7 +398,7 @@ mod test_independent_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
-        assert(directive == BoundDirective::Standard, 'wrong directive');
+        assert_eq!(directive, BoundDirective::Standard, "wrong directive");
 
         spy
             .assert_emitted(
@@ -431,7 +432,7 @@ mod test_independent_adapter {
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
         assert(directive != BoundDirective::Exempt, 'must never be exempt');
-        assert(directive == BoundDirective::UpFrozen, 'wrong directive');
+        assert_eq!(directive, BoundDirective::UpFrozen, "wrong directive");
     }
 
     // An invalid reading is set aside before its conversion to a Wad, so one whose price overflows the
@@ -458,7 +459,7 @@ mod test_independent_adapter {
             let mut spy = spy_events();
 
             let result = common::fetch_one(adapter, cfg.eth).unwrap();
-            assert(result == (ekubo_price, BoundDirective::UpFrozen), 'wrong result');
+            assert_eq!(result, (ekubo_price, BoundDirective::UpFrozen), "wrong result");
 
             spy
                 .assert_emitted(
@@ -493,7 +494,7 @@ mod test_independent_adapter {
         let mut spy = spy_events();
 
         let result = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(result == (price, BoundDirective::UpFrozen), 'wrong result');
+        assert_eq!(result, (price, BoundDirective::UpFrozen), "wrong result");
 
         spy
             .assert_emitted(
@@ -521,7 +522,7 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
 
         let result = common::fetch_one(adapter, cfg.eth).unwrap();
-        assert(result == (Zero::zero(), BoundDirective::Standard), 'wrong result');
+        assert_eq!(result, (Zero::zero(), BoundDirective::Standard), "wrong result");
     }
 
     #[test]
@@ -533,7 +534,7 @@ mod test_independent_adapter {
 
         let result = common::fetch_one(adapter, unknown);
         assert(result.is_err(), 'fetch should fail');
-        assert(result.unwrap_err() == 'IND: Unknown asset', 'wrong err');
+        assert_eq!(result.unwrap_err(), 'IND: Unknown asset', "wrong err");
     }
 
     // One call prices a batch: an unknown asset needs no Ekubo leg, and each known asset is judged
@@ -567,9 +568,9 @@ mod test_independent_adapter {
         let results = adapter.fetch(array![unknown, wbtc, cfg.eth].span());
 
         assert_eq!(results.len(), 3, "wrong result count");
-        assert((*results.at(0)).unwrap_err() == 'IND: Unknown asset', 'unknown should fail');
-        assert((*results.at(1)).unwrap() == (wbtc_pragma, BoundDirective::Standard), 'wrong wbtc result');
-        assert((*results.at(2)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong eth result');
+        assert_eq!((*results.at(0)).unwrap_err(), 'IND: Unknown asset', "unknown should fail");
+        assert_eq!((*results.at(1)).unwrap(), (wbtc_pragma, BoundDirective::Standard), "wrong wbtc result");
+        assert_eq!((*results.at(2)).unwrap(), (eth_price, BoundDirective::Exempt), "wrong eth result");
         spy
             .assert_emitted(
                 @array![
@@ -645,19 +646,19 @@ mod test_independent_adapter {
         // own, and one TWAP reading each
         let trace: CallTrace = get_call_trace();
         let fetch_call: @CallTrace = trace.nested_calls.at(trace.nested_calls.len() - 1);
-        assert(*fetch_call.entry_point.entry_point_selector == selector!("fetch"), 'not the fetch call');
+        assert_eq!(*fetch_call.entry_point.entry_point_selector, selector!("fetch"), "not the fetch call");
         let mock_pragma: ContractAddress = cfg.mock_pragma.contract_address;
         assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data_median_multi")), 1, "wrong median reads");
         assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data")), 1, "wrong other spot reads");
         assert_eq!(count_calls(fetch_call, mock_pragma, selector!("calculate_twap")), 3, "wrong TWAP reads");
 
         assert_eq!(results.len(), 6, "wrong result count");
-        assert((*results.at(0)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong eth result');
-        assert((*results.at(1)).unwrap_err() == 'IND: Unknown asset', 'unknown should fail');
-        assert((*results.at(2)).unwrap() == (eth_price, BoundDirective::Standard), 'wrong weth result');
-        assert((*results.at(3)).unwrap() == (wbtc_price, BoundDirective::Exempt), 'wrong wbtc result');
-        assert((*results.at(4)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong repeated eth result');
-        assert((*results.at(5)).unwrap() == (eth_price, BoundDirective::Exempt), 'wrong meth result');
+        assert_eq!((*results.at(0)).unwrap(), (eth_price, BoundDirective::Exempt), "wrong eth result");
+        assert_eq!((*results.at(1)).unwrap_err(), 'IND: Unknown asset', "unknown should fail");
+        assert_eq!((*results.at(2)).unwrap(), (eth_price, BoundDirective::Standard), "wrong weth result");
+        assert_eq!((*results.at(3)).unwrap(), (wbtc_price, BoundDirective::Exempt), "wrong wbtc result");
+        assert_eq!((*results.at(4)).unwrap(), (eth_price, BoundDirective::Exempt), "wrong repeated eth result");
+        assert_eq!((*results.at(5)).unwrap(), (eth_price, BoundDirective::Exempt), "wrong meth result");
     }
 
     // A shared pair's invalid reading is reported once, and each asset on it prices from its own
@@ -680,8 +681,8 @@ mod test_independent_adapter {
         let mut spy = spy_events();
         let results = adapter.fetch(array![cfg.eth, weth].span());
 
-        assert((*results.at(0)).unwrap() == (eth_ekubo, BoundDirective::UpFrozen), 'wrong eth result');
-        assert((*results.at(1)).unwrap() == (weth_ekubo, BoundDirective::UpFrozen), 'wrong weth result');
+        assert_eq!((*results.at(0)).unwrap(), (eth_ekubo, BoundDirective::UpFrozen), "wrong eth result");
+        assert_eq!((*results.at(1)).unwrap(), (weth_ekubo, BoundDirective::UpFrozen), "wrong weth result");
 
         let events = spy.get_events().emitted_by(cfg.independent).events;
         let mut reports: u32 = 0;
@@ -806,7 +807,7 @@ mod test_independent_adapter {
         );
         set_pair_settings(cfg, asset, settings);
 
-        assert(independent.get_pair_settings(asset) == settings, 'settings not stored');
+        assert_eq!(independent.get_pair_settings(asset), settings, "settings not stored");
         spy
             .assert_emitted(
                 @array![
@@ -898,7 +899,7 @@ mod test_independent_adapter {
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_ekubo_oracle(common::NON_ZERO_ADDR);
 
-        assert(independent.get_ekubo_oracle() == common::NON_ZERO_ADDR, 'ekubo oracle not set');
+        assert_eq!(independent.get_ekubo_oracle(), common::NON_ZERO_ADDR, "ekubo oracle not set");
         spy
             .assert_emitted(
                 @array![
@@ -930,12 +931,12 @@ mod test_independent_adapter {
         let lower: wadray::Ray = independent_contract::EPSILON_LOWER_BOUND.into();
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_epsilon(lower);
-        assert(independent.get_epsilon() == lower, 'wrong lower boundary');
+        assert_eq!(independent.get_epsilon(), lower, "wrong lower boundary");
 
         let upper: wadray::Ray = independent_contract::EPSILON_UPPER_BOUND.into();
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_epsilon(upper);
-        assert(independent.get_epsilon() == upper, 'wrong upper boundary');
+        assert_eq!(independent.get_epsilon(), upper, "wrong upper boundary");
 
         spy
             .assert_emitted(
@@ -999,7 +1000,7 @@ mod test_independent_adapter {
         let new_thresholds = PriceValidityThresholds { freshness: 5 * 60, sources: 8 };
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_price_validity_thresholds(new_thresholds.freshness, new_thresholds.sources);
-        assert(independent.get_price_validity_thresholds() == new_thresholds, 'wrong thresholds');
+        assert_eq!(independent.get_price_validity_thresholds(), new_thresholds, "wrong thresholds");
 
         spy
             .assert_emitted(
@@ -1030,14 +1031,14 @@ mod test_independent_adapter {
         };
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_price_validity_thresholds(lower.freshness, lower.sources);
-        assert(independent.get_price_validity_thresholds() == lower, 'wrong lower boundary');
+        assert_eq!(independent.get_price_validity_thresholds(), lower, "wrong lower boundary");
 
         let upper = PriceValidityThresholds {
             freshness: independent_contract::FRESHNESS_UPPER_BOUND, sources: independent_contract::SOURCES_UPPER_BOUND,
         };
         cheat_caller_address(cfg.independent, independent_utils::IND_ADMIN, CheatSpan::TargetCalls(1));
         independent.set_price_validity_thresholds(upper.freshness, upper.sources);
-        assert(independent.get_price_validity_thresholds() == upper, 'wrong upper boundary');
+        assert_eq!(independent.get_price_validity_thresholds(), upper, "wrong upper boundary");
     }
 
     #[test]
@@ -1097,6 +1098,6 @@ mod test_independent_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, pragma_price, "wrong price");
-        assert(directive == BoundDirective::Exempt, 'wrong directive');
+        assert_eq!(directive, BoundDirective::Exempt, "wrong directive");
     }
 }

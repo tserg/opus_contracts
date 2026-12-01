@@ -684,7 +684,7 @@ pub mod purger_utils {
     // Helper function to deserialize the `Purged` event specifically for the purger
     // tests
     pub fn deserialize_purged_event(evt: Event) -> purger_contract::Purged {
-        assert(*evt.keys.at(0) == selector!("Purged"), 'wrong event');
+        assert_eq!(*evt.keys.at(0), selector!("Purged"), "wrong event");
         let purge_amt: u128 = (*evt.data.at(0)).try_into().unwrap();
         let pct_freed: u128 = (*evt.data.at(1)).try_into().unwrap();
         purger_contract::Purged {

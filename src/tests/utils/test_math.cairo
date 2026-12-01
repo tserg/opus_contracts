@@ -193,7 +193,7 @@ mod test_math {
 
         let below: bool = deviation_exceeds((reference - distance).into(), reference.into(), tolerance);
         let above: bool = deviation_exceeds((reference + distance).into(), reference.into(), tolerance);
-        assert(below == above, 'band not symmetric');
+        assert_eq!(below, above, "band not symmetric");
         if above {
             assert(deviation_exceeds((reference + distance + 1).into(), reference.into(), tolerance), 'not monotone');
         }

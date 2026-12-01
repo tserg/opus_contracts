@@ -121,8 +121,8 @@ mod test_price_guard {
 
         // the speed band's x1.25 edge binds under the depth band's ceiling (1.36 x 100e18)
         let expected_first: Wad = (125 * WAD_ONE).into();
-        assert(bounded == expected_first, 'wrong first clamp');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(1), 'wrong clamp counts #1');
+        assert_eq!(bounded, expected_first, "wrong first clamp");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::Up(1), "wrong clamp counts #1");
 
         // next interval: the rate-of-change cap allows x1.25 again (156.25e18), but the
         // the depth band's ceiling anchored to the trailing average now binds
@@ -133,8 +133,8 @@ mod test_price_guard {
         // memory = (cum_now - cum_tail) / span = 9525e18 / 95 = 100263157894736842105
         // (floor); depth band ceiling = 1.36 x memory
         let expected_second: Wad = 136357894736842105262_u128.into();
-        assert(bounded == expected_second, 'wrong second clamp');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(2), 'wrong clamp counts #2');
+        assert_eq!(bounded, expected_second, "wrong second clamp");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::Up(2), "wrong clamp counts #2");
 
         spy
             .assert_emitted(
@@ -176,9 +176,9 @@ mod test_price_guard {
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
 
         // down_speed_limit 25% binds (75e18); the depth band's floor (20e18) does not
-        assert(bounded == (75 * WAD_ONE).into(), 'wrong dissent walk');
+        assert_eq!(bounded, (75 * WAD_ONE).into(), "wrong dissent walk");
         // `Standard` never escalates the acceleration
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Down(1), 'wrong clamp counts');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::Down(1), "wrong clamp counts");
         spy
             .assert_emitted(
                 @array![
@@ -208,23 +208,23 @@ mod test_price_guard {
         // k = 0: base step 25%
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == (75 * WAD_ONE).into(), 'wrong accelerated step 1');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'wrong clamp counts #1');
+        assert_eq!(bounded, (75 * WAD_ONE).into(), "wrong accelerated step 1");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(1), "wrong clamp counts #1");
         store(shrine, yang, bounded);
 
         // k = 1: step doubles to 50%; the floor fully opens (80% x 2 capped at 100%)
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == 37500000000000000000_u128.into(), 'wrong accelerated step 2');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(2), 'wrong clamp counts #2');
+        assert_eq!(bounded, 37500000000000000000_u128.into(), "wrong accelerated step 2");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(2), "wrong clamp counts #2");
         store(shrine, yang, bounded);
 
         // k = 2: step 100% -> lower bound 0; the candidate is accepted and counters reset —
         // an accelerated -99% collapse fully priced in 3 updates (~90 min)
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == candidate, 'wrong accelerated step 3');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'wrong clamp counts #3');
+        assert_eq!(bounded, candidate, "wrong accelerated step 3");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "wrong clamp counts #3");
     }
 
     //
@@ -239,25 +239,25 @@ mod test_price_guard {
 
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == (75 * WAD_ONE).into(), 'wrong step 1');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'wrong clamp counts #1');
+        assert_eq!(bounded, (75 * WAD_ONE).into(), "wrong step 1");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(1), "wrong clamp counts #1");
         store(shrine, yang, bounded);
 
         // dissent down-clamp: base 25% step off 75e18, and the streak pauses with its accelerated count
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
-        assert(bounded == 56250000000000000000_u128.into(), 'wrong step 2');
+        assert_eq!(bounded, 56250000000000000000_u128.into(), "wrong step 2");
         let paused = ConsecutiveClamps::DownAcceleratedPaused(
             DownAcceleratedPause { accelerated_clamps: 1, disputed_clamps: 1 },
         );
-        assert(guard.get_consecutive_clamps(yang) == paused, 'wrong clamp counts #2');
+        assert_eq!(guard.get_consecutive_clamps(yang), paused, "wrong clamp counts #2");
         store(shrine, yang, bounded);
 
         // confirmed again: the count continues, one doubling to a 50% step off 56.25e18
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == 28125000000000000000_u128.into(), 'wrong step 3');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(2), 'wrong clamp counts #3');
+        assert_eq!(bounded, 28125000000000000000_u128.into(), "wrong step 3");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(2), "wrong clamp counts #3");
     }
 
     // The third disputed clamp in a row ends the paused streak, so the next confirmed clamp takes
@@ -283,14 +283,14 @@ mod test_price_guard {
             bounded = host.bound(yang, candidate, *directive, YangAdapterClass::Native);
             store(shrine, yang, bounded);
         }
-        assert(bounded == 31640625000000000000_u128.into(), 'wrong walking pace');
+        assert_eq!(bounded, 31640625000000000000_u128.into(), "wrong walking pace");
         let ended = ConsecutiveClamps::Down(price_guard_component::DISPUTED_CLAMPS_ENDING_ACCELERATION);
-        assert(guard.get_consecutive_clamps(yang) == ended, 'streak not ended');
+        assert_eq!(guard.get_consecutive_clamps(yang), ended, "streak not ended");
 
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == 23730468750000000000_u128.into(), 'wrong base step');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'wrong clamp counts');
+        assert_eq!(bounded, 23730468750000000000_u128.into(), "wrong base step");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(1), "wrong clamp counts");
     }
 
     //
@@ -307,7 +307,7 @@ mod test_price_guard {
         let candidate: Wad = (300 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
         // stores the last price exactly
-        assert(bounded == START_PRICE.into(), 'wrong degraded freeze');
+        assert_eq!(bounded, START_PRICE.into(), "wrong degraded freeze");
         spy
             .assert_emitted(
                 @array![
@@ -325,10 +325,10 @@ mod test_price_guard {
         // downward drift is allowed, at walking pace (no store in between: the same
         // 100e18 baseline serves all three directive outcomes)
         let bounded: Wad = host.bound(yang, (70 * WAD_ONE).into(), BoundDirective::UpFrozen, YangAdapterClass::Native);
-        assert(bounded == (75 * WAD_ONE).into(), 'wrong degraded walk');
+        assert_eq!(bounded, (75 * WAD_ONE).into(), "wrong degraded walk");
 
         let bounded: Wad = host.bound(yang, (80 * WAD_ONE).into(), BoundDirective::UpFrozen, YangAdapterClass::Native);
-        assert(bounded == (80 * WAD_ONE).into(), 'wrong degraded accept');
+        assert_eq!(bounded, (80 * WAD_ONE).into(), "wrong degraded accept");
     }
 
     //
@@ -346,7 +346,7 @@ mod test_price_guard {
         let mut spy = spy_events();
         let candidate: Wad = (300 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
-        assert(bounded == START_PRICE.into(), 'rise not held without history');
+        assert_eq!(bounded, START_PRICE.into(), "rise not held without history");
         spy
             .assert_emitted(
                 @array![
@@ -364,14 +364,14 @@ mod test_price_guard {
 
         // a fall still walks from the last stored price
         let bounded: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::Standard, YangAdapterClass::Native);
-        assert(bounded == (75 * WAD_ONE).into(), 'fall not walked without history');
+        assert_eq!(bounded, (75 * WAD_ONE).into(), "fall not walked without history");
 
         // once a whole native window passes with no stored price, the window averages to the last
         // stored price, which the Shrine fills it with: the speed band goes vacuous (n capped), and
         // the depth band's ceiling over that average binds
         common::advance_intervals(192);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
-        assert(bounded == (138 * WAD_ONE).into(), 'wrong stale-history clamp');
+        assert_eq!(bounded, (138 * WAD_ONE).into(), "wrong stale-history clamp");
     }
 
     //
@@ -395,7 +395,7 @@ mod test_price_guard {
 
         let expected_memory: Wad = (110 * WAD_ONE).into();
         let expected: Wad = (125 * WAD_ONE).into(); // speed band binds under the depth band's 149.6e18
-        assert(bounded == expected, 'wrong gap clamp');
+        assert_eq!(bounded, expected, "wrong gap clamp");
         spy
             .assert_emitted(
                 @array![
@@ -436,7 +436,7 @@ mod test_price_guard {
         let ceiling: Wad = (138 * WAD_ONE).into();
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == ceiling, 'wrong ceiling before window');
+        assert_eq!(bounded, ceiling, "wrong ceiling before window");
         store(shrine, yang, bounded);
 
         let mut spy = spy_events();
@@ -444,11 +444,11 @@ mod test_price_guard {
         while held_updates != 3 {
             common::advance_intervals(1);
             let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-            assert(bounded == ceiling, 'rise not held without history');
+            assert_eq!(bounded, ceiling, "rise not held without history");
 
             // a fall still walks from the last stored price: 25% off 138e18
             let fallen: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::Standard, YangAdapterClass::Native);
-            assert(fallen == 103500000000000000000_u128.into(), 'fall not walked without history');
+            assert_eq!(fallen, 103500000000000000000_u128.into(), "fall not walked without history");
 
             store(shrine, yang, bounded);
             held_updates += 1;
@@ -483,7 +483,7 @@ mod test_price_guard {
         // memory binds
         let bounded: Wad = host
             .bound(yang, (5000 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == (138 * WAD_ONE).into(), 'wrong capped up');
+        assert_eq!(bounded, (138 * WAD_ONE).into(), "wrong capped up");
         spy
             .assert_emitted(
                 @array![
@@ -516,9 +516,9 @@ mod test_price_guard {
         let candidate: Wad = WAD_ONE.into();
         let step: Wad = (75 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
-        assert(bounded == step, 'standard fall widened');
+        assert_eq!(bounded, step, "standard fall widened");
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
-        assert(bounded == step, 'up-frozen fall widened');
+        assert_eq!(bounded, step, "up-frozen fall widened");
     }
 
     // The fast lane doubles per stored price: a confirmed collapse priced by an update every fourth
@@ -533,10 +533,10 @@ mod test_price_guard {
         for step in steps {
             common::advance_intervals(4);
             let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-            assert(bounded == *step, 'fast lane widened');
+            assert_eq!(bounded, *step, "fast lane widened");
             store(shrine, yang, bounded);
         }
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'collapse not accepted');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "collapse not accepted");
     }
 
     //
@@ -551,10 +551,10 @@ mod test_price_guard {
         // now returns it unchanged, counting no clamps in either direction
         let bounded: Wad = host
             .bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == START_PRICE.into(), 'repeat should hold up');
+        assert_eq!(bounded, START_PRICE.into(), "repeat should hold up");
         let bounded: Wad = host.bound(yang, WAD_ONE.into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == START_PRICE.into(), 'repeat should hold down');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'repeat should not clamp');
+        assert_eq!(bounded, START_PRICE.into(), "repeat should hold down");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "repeat should not clamp");
     }
 
     //
@@ -585,8 +585,8 @@ mod test_price_guard {
             let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
             store(shrine, yang, bounded);
 
-            assert(bounded == *confirmed_prices.at(step), 'not priced as confirmed');
-            assert(guard.get_consecutive_clamps(yang) == *confirmed_streaks.at(step), 'wrong clamp counts');
+            assert_eq!(bounded, *confirmed_prices.at(step), "not priced as confirmed");
+            assert_eq!(guard.get_consecutive_clamps(yang), *confirmed_streaks.at(step), "wrong clamp counts");
             step += 1;
         }
     }
@@ -601,19 +601,19 @@ mod test_price_guard {
         let candidate: Wad = (150 * WAD_ONE).into();
 
         let frozen: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
-        assert(frozen == START_PRICE.into(), 'upside not frozen');
+        assert_eq!(frozen, START_PRICE.into(), "upside not frozen");
         store(shrine, yang, frozen);
 
         // the native depth band's ceiling (+38% of the flat memory) binds under the +50% speed band
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == (138 * WAD_ONE).into(), 'upside not released');
+        assert_eq!(bounded, (138 * WAD_ONE).into(), "upside not released");
         store(shrine, yang, bounded);
 
         let repeat: Wad = host
             .bound(yang, (200 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(repeat == bounded, 'replacement not held #1');
+        assert_eq!(repeat, bounded, "replacement not held #1");
         let repeat: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
-        assert(repeat == bounded, 'replacement not held #2');
+        assert_eq!(repeat, bounded, "replacement not held #2");
     }
 
     // A frozen price's state lapses with its interval: a confirmed price stored in a later interval
@@ -630,12 +630,12 @@ mod test_price_guard {
         common::advance_intervals(1);
         let accepted: Wad = (110 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, accepted, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == accepted, 'wrong confirmed price');
+        assert_eq!(bounded, accepted, "wrong confirmed price");
         store(shrine, yang, bounded);
 
         let repeat: Wad = host
             .bound(yang, (200 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(repeat == accepted, 'lapsed bound replaced');
+        assert_eq!(repeat, accepted, "lapsed bound replaced");
     }
 
     // A third disputed clamp in a row ends a paused streak only if it stands: a confirmed update
@@ -662,13 +662,13 @@ mod test_price_guard {
         common::advance_intervals(1);
         let frozen: Wad = host.bound(yang, candidate, BoundDirective::UpFrozen, YangAdapterClass::Native);
         let ended = ConsecutiveClamps::Down(price_guard_component::DISPUTED_CLAMPS_ENDING_ACCELERATION);
-        assert(guard.get_consecutive_clamps(yang) == ended, 'streak not ended');
+        assert_eq!(guard.get_consecutive_clamps(yang), ended, "streak not ended");
         store(shrine, yang, frozen);
 
         // one doubling: a 50% step off 42.1875e18
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == 21093750000000000000_u128.into(), 'streak not resumed');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(2), 'wrong clamp counts');
+        assert_eq!(bounded, 21093750000000000000_u128.into(), "streak not resumed");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(2), "wrong clamp counts");
     }
 
     // The Shrine accepts a zero price from its other callers, and a frozen price cannot be replaced
@@ -695,7 +695,7 @@ mod test_price_guard {
         let restored: Wad = START_PRICE.into();
         store(shrine, yang, restored);
         let held: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(held == restored, 'restored price not held');
+        assert_eq!(held, restored, "restored price not held");
     }
 
     //
@@ -828,18 +828,18 @@ mod test_price_guard {
 
         common::advance_intervals(1);
         host.bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(1), 'wrong clamp counts #1');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::Up(1), "wrong clamp counts #1");
 
         // inside accept resets
         host.bound(yang, (110 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'wrong clamp counts #2');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "wrong clamp counts #2");
 
         host.bound(yang, (300 * WAD_ONE).into(), BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::Up(1), 'wrong clamp counts #3');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::Up(1), "wrong clamp counts #3");
 
         // explicit reset (the host's Exempt path)
         host.reset_consecutive_clamps(yang);
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'wrong clamp counts #4');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "wrong clamp counts #4");
     }
 
     //
@@ -855,19 +855,20 @@ mod test_price_guard {
         let candidate: Wad = (300 * WAD_ONE).into();
         let independent_bounded: Wad = host
             .bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(independent_bounded == (125 * WAD_ONE).into(), 'wrong independent clamp');
+        assert_eq!(independent_bounded, (125 * WAD_ONE).into(), "wrong independent clamp");
 
         // native: the 50% rate-of-change cap allows 150e18, but the 1.38x depth band
         // ceiling over the flat memory binds first
         let native_bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
-        assert(native_bounded == (138 * WAD_ONE).into(), 'wrong native clamp');
+        assert_eq!(native_bounded, (138 * WAD_ONE).into(), "wrong native clamp");
 
-        assert(
-            guard.get_guard_params(YangAdapterClass::Independent) == seer_utils::std_independent_guard(),
-            'wrong ind params',
+        assert_eq!(
+            guard.get_guard_params(YangAdapterClass::Independent),
+            seer_utils::std_independent_guard(),
+            "wrong ind params",
         );
-        assert(
-            guard.get_guard_params(YangAdapterClass::Native) == seer_utils::std_native_guard(), 'wrong native params',
+        assert_eq!(
+            guard.get_guard_params(YangAdapterClass::Native), seer_utils::std_native_guard(), "wrong native params",
         );
     }
 
@@ -897,8 +898,8 @@ mod test_price_guard {
         guard.set_guard_params(YangAdapterClass::Independent, lower);
         guard.set_guard_params(YangAdapterClass::Native, upper);
 
-        assert(guard.get_guard_params(YangAdapterClass::Independent) == lower, 'lower bounds not stored');
-        assert(guard.get_guard_params(YangAdapterClass::Native) == upper, 'upper bounds not stored');
+        assert_eq!(guard.get_guard_params(YangAdapterClass::Independent), lower, "lower bounds not stored");
+        assert_eq!(guard.get_guard_params(YangAdapterClass::Native), upper, "upper bounds not stored");
         spy
             .assert_emitted(
                 @array![
@@ -930,7 +931,7 @@ mod test_price_guard {
         let bounded: Wad = host
             .bound(yang, (1000 * WAD_ONE).into(), BoundDirective::Standard, YangAdapterClass::Independent);
         // 30e18 x (1 + 5% x 48) = 102e18; an uncapped n = 60 would give 120e18
-        assert(bounded == (102 * WAD_ONE).into(), 'n not capped at 48');
+        assert_eq!(bounded, (102 * WAD_ONE).into(), "n not capped at 48");
     }
 
     // The acceleration multiplier saturates at 2^MAX_ACCELERATION_DOUBLINGS: with a 5% down
@@ -960,10 +961,10 @@ mod test_price_guard {
         for expected in expected_steps {
             common::advance_intervals(1);
             let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-            assert(bounded == (*expected).into(), 'wrong accelerated step');
+            assert_eq!(bounded, (*expected).into(), "wrong accelerated step");
             store(shrine, yang, bounded);
         }
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(6), 'wrong clamp counts');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(6), "wrong clamp counts");
     }
 
     //
@@ -982,7 +983,7 @@ mod test_price_guard {
         // 25 intervals — clamped throughout, then accepted with the streak reset
         let candidate: Wad = (150 * WAD_ONE).into();
         let mut bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == (125 * WAD_ONE).into(), 'wrong first step');
+        assert_eq!(bounded, (125 * WAD_ONE).into(), "wrong first step");
 
         let mut i: u64 = 1;
         while bounded != candidate {
@@ -993,8 +994,8 @@ mod test_price_guard {
             assert(i < 40, 'catch-up did not converge');
         }
 
-        assert(i == 25, 'wrong convergence count');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'clamps not reset on accept');
+        assert_eq!(i, 25, "wrong convergence count");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "clamps not reset on accept");
     }
 
     #[test]
@@ -1007,8 +1008,8 @@ mod test_price_guard {
         // the +38% depth band ceiling: admitted outright, zero clamps
         let candidate: Wad = (130 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Native);
-        assert(bounded == candidate, 'native move should be admitted');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'clamps not reset');
+        assert_eq!(bounded, candidate, "native move should be admitted");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "clamps not reset");
     }
 
     //
@@ -1071,14 +1072,14 @@ mod test_price_guard {
 
         // a flat market: the ~19.8e18 floor over the stale memory raises it on neither path
         let bounded: Wad = host.bound(yang, crashed, BoundDirective::UpFrozen, YangAdapterClass::Independent);
-        assert(bounded == crashed, 'up-frozen price raised');
+        assert_eq!(bounded, crashed, "up-frozen price raised");
         let bounded: Wad = host.bound(yang, crashed, BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == crashed, 'standard price raised');
+        assert_eq!(bounded, crashed, "standard price raised");
 
         let mut spy = spy_events();
         let candidate: Wad = (9 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == crashed, 'fall past floor not held');
+        assert_eq!(bounded, crashed, "fall past floor not held");
         // memory = (94 x 100e18 + 10e18) / 95, floored
         let memory: Wad = (9410 * WAD_ONE / 95).into();
         spy
@@ -1105,7 +1106,7 @@ mod test_price_guard {
         let mut spy = spy_events();
         let candidate: Wad = (310 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == pumped, 'rise past ceiling not held');
+        assert_eq!(bounded, pumped, "rise past ceiling not held");
         // memory = (94 x 100e18 + 300e18) / 95, floored
         let memory: Wad = (9700 * WAD_ONE / 95).into();
         spy
@@ -1119,11 +1120,11 @@ mod test_price_guard {
 
         let bounded: Wad = host
             .bound(yang, (250 * WAD_ONE).into(), BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == (250 * WAD_ONE).into(), 'return move not followed');
+        assert_eq!(bounded, (250 * WAD_ONE).into(), "return move not followed");
         // a deeper fall is capped by the 25% step, not snapped to the ~138.9e18 ceiling
         let bounded: Wad = host
             .bound(yang, (100 * WAD_ONE).into(), BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == (225 * WAD_ONE).into(), 'return move not rate capped');
+        assert_eq!(bounded, (225 * WAD_ONE).into(), "return move not rate capped");
     }
 
     // A confirmed collapse opens the floor, so it is stored far below the static floor; once it
@@ -1143,20 +1144,20 @@ mod test_price_guard {
             bounded = host.bound(yang, collapsed, BoundDirective::DownAccelerated, YangAdapterClass::Native);
             store(shrine, yang, bounded);
         }
-        assert(bounded == collapsed, 'collapse not priced');
+        assert_eq!(bounded, collapsed, "collapse not priced");
 
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, collapsed, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == collapsed, 'collapse re-inflated');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'flat market clamped');
+        assert_eq!(bounded, collapsed, "collapse re-inflated");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "flat market clamped");
         store(shrine, yang, bounded);
 
         common::advance_intervals(1);
         let mut spy = spy_events();
         let falling: Wad = (9 * WAD_ONE / 10).into();
         let bounded: Wad = host.bound(yang, falling, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == collapsed, 'further fall not held');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::DownAccelerated(1), 'hold not counted');
+        assert_eq!(bounded, collapsed, "further fall not held");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(1), "hold not counted");
         // memory = (187 x 100e18 + 75e18 + 37.5e18 + 1e18 + 1e18) / 191, floored
         let memory: Wad = (188145 * WAD_ONE / 10 / 191).into();
         spy
@@ -1177,8 +1178,8 @@ mod test_price_guard {
 
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, falling, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded == falling, 'fall not followed after hold');
-        assert(guard.get_consecutive_clamps(yang) == ConsecutiveClamps::None, 'clamps not reset');
+        assert_eq!(bounded, falling, "fall not followed after hold");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "clamps not reset");
     }
 
     // An edge exactly at the last stored price is the edge, not a hold: the floor
@@ -1195,7 +1196,7 @@ mod test_price_guard {
         let mut spy = spy_events();
         let candidate: Wad = (40 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == last, 'wrong floor clamp');
+        assert_eq!(bounded, last, "wrong floor clamp");
         spy
             .assert_emitted(
                 @array![
@@ -1226,7 +1227,7 @@ mod test_price_guard {
         let mut spy = spy_events();
         let candidate: Wad = (3300 * WAD_ONE).into();
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::Standard, YangAdapterClass::Independent);
-        assert(bounded == last, 'wrong ceiling clamp');
+        assert_eq!(bounded, last, "wrong ceiling clamp");
         spy
             .assert_emitted(
                 @array![

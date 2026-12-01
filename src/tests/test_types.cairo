@@ -265,7 +265,7 @@ fn test_independent_asset_config_packing() {
         pair_settings: PairSettings { pair_id: 0, aggregation_mode: AggregationMode::Median }, decimals: 0,
     };
     let unpacked: IndependentAssetConfig = StorePacking::unpack((0, 0_u16));
-    assert(unpacked == unconfigured, 'zero slots not unconfigured');
+    assert_eq!(unpacked, unconfigured, "zero slots not unconfigured");
 
     let modes: Array<AggregationMode> = array![
         AggregationMode::Median, AggregationMode::Mean, AggregationMode::ConversionRate, AggregationMode::Error,
@@ -275,7 +275,7 @@ fn test_independent_asset_config_packing() {
             pair_settings: PairSettings { pair_id: -1, aggregation_mode }, decimals: Bounded::<u8>::MAX,
         };
         let unpacked: IndependentAssetConfig = StorePacking::unpack(StorePacking::pack(settings));
-        assert(unpacked == settings, 'asset settings packing failed');
+        assert_eq!(unpacked, settings, "asset settings packing failed");
     }
 }
 
@@ -290,7 +290,7 @@ fn test_independent_asset_config_packing_round_trip(pair_id: felt252, mode: u8, 
     };
     let settings = IndependentAssetConfig { pair_settings: PairSettings { pair_id, aggregation_mode }, decimals };
     let unpacked: IndependentAssetConfig = StorePacking::unpack(StorePacking::pack(settings));
-    assert(unpacked == settings, 'asset settings round trip');
+    assert_eq!(unpacked, settings, "asset settings round trip");
 }
 
 // A slot pair never written reads as a reading that has already expired
@@ -298,7 +298,7 @@ fn test_independent_asset_config_packing_round_trip(pair_id: felt252, mode: u8, 
 fn test_twap_reading_packing() {
     let unread = TwapReading { twap: Zero::zero(), latest_checkpoint_index: 0, valid_until: 0 };
     let unpacked: TwapReading = StorePacking::unpack(0_u256);
-    assert(unpacked == unread, 'zero slots not unread');
+    assert_eq!(unpacked, unread, "zero slots not unread");
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn test_twap_reading_packing() {
 fn test_twap_reading_packing_round_trip(twap: u128, latest_checkpoint_index: u64, valid_until: u64) {
     let reading = TwapReading { twap: twap.into(), latest_checkpoint_index, valid_until };
     let unpacked: TwapReading = StorePacking::unpack(StorePacking::pack(reading));
-    assert(unpacked == reading, 'TWAP reading round trip');
+    assert_eq!(unpacked, reading, "TWAP reading round trip");
 }
 
 // Both fields keep their full packed width
@@ -314,7 +314,7 @@ fn test_twap_reading_packing_round_trip(twap: u128, latest_checkpoint_index: u64
 fn test_price_validity_thresholds_packing() {
     let widest = PriceValidityThresholds { freshness: Bounded::<u64>::MAX, sources: Bounded::<u32>::MAX };
     let unpacked: PriceValidityThresholds = StorePacking::unpack(StorePacking::pack(widest));
-    assert(unpacked == widest, 'thresholds packing failed');
+    assert_eq!(unpacked, widest, "thresholds packing failed");
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn test_price_validity_thresholds_packing() {
 fn test_price_validity_thresholds_packing_round_trip(freshness: u64, sources: u32) {
     let thresholds = PriceValidityThresholds { freshness, sources };
     let unpacked: PriceValidityThresholds = StorePacking::unpack(StorePacking::pack(thresholds));
-    assert(unpacked == thresholds, 'thresholds round trip');
+    assert_eq!(unpacked, thresholds, "thresholds round trip");
 }
 
 // A slot never written reads as no streak, and every kind keeps its count at the full width
@@ -460,7 +460,7 @@ fn test_median_oracle_token_price_packing() {
     let unpacked: MedianOracleTokenPrice = StorePacking::unpack((0_u128, 0));
     assert_eq!(unpacked, empty, "zero slots are not the empty cache");
     let packed: (u128, felt252) = StorePacking::pack(empty);
-    assert(packed == (0, 0), 'empty cache is not zero slots');
+    assert_eq!(packed, (0, 0), "empty cache is not zero slots");
 
     let widest: MedianOracleTokenPrice = MedianOracleTokenPrice {
         timestamp: Bounded::<u64>::MAX, price: Bounded::<u256>::MAX, quote_decimals: Bounded::<u8>::MAX,

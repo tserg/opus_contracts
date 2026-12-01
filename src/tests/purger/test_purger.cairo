@@ -40,7 +40,7 @@ mod test_purger {
         let PurgerTestConfig { purger, .. } = purger_utils::purger_deploy(Option::None);
 
         let purger_ac = IAccessControlDispatcher { contract_address: purger.contract_address };
-        assert(purger_ac.get_roles(common::PURGER_ADMIN) == purger_roles::ADMIN, 'wrong role for admin');
+        assert_eq!(purger_ac.get_roles(common::PURGER_ADMIN), purger_roles::ADMIN, "wrong role for admin");
 
         let expected_events = array![
             (
@@ -92,7 +92,7 @@ mod test_purger {
         let penalty_scalar: Ray = RAY_ONE.into();
         purger.set_penalty_scalar(penalty_scalar);
 
-        assert(purger.get_penalty_scalar() == penalty_scalar, 'wrong penalty scalar #1');
+        assert_eq!(purger.get_penalty_scalar(), penalty_scalar, "wrong penalty scalar #1");
 
         let (penalty, _, _) = purger.preview_absorb(target_trove).expect('Should be absorbable');
         let expected_penalty: Ray = 41000000000000000000000000_u128.into(); // 4.1%
@@ -114,7 +114,7 @@ mod test_purger {
         let penalty_scalar: Ray = purger_contract::MIN_PENALTY_SCALAR.into();
         purger.set_penalty_scalar(penalty_scalar);
 
-        assert(purger.get_penalty_scalar() == penalty_scalar, 'wrong penalty scalar #2');
+        assert_eq!(purger.get_penalty_scalar(), penalty_scalar, "wrong penalty scalar #2");
 
         let (penalty, _, _) = purger.preview_absorb(target_trove).expect('Should be absorbable');
         let expected_penalty: Ray = 10700000000000000000000000_u128.into(); // 1.07%
@@ -135,7 +135,7 @@ mod test_purger {
         let penalty_scalar: Ray = purger_contract::MAX_PENALTY_SCALAR.into();
         purger.set_penalty_scalar(penalty_scalar);
 
-        assert(purger.get_penalty_scalar() == penalty_scalar, 'wrong penalty scalar #3');
+        assert_eq!(purger.get_penalty_scalar(), penalty_scalar, "wrong penalty scalar #3");
 
         let (penalty, _, _) = purger.preview_absorb(target_trove).expect('Should be absorbable');
         let expected_penalty: Ray = 54300000000000000000000000_u128.into(); // 5.43%
@@ -182,7 +182,7 @@ mod test_purger {
 
         let target_trove_health: Health = shrine.get_trove_health(target_trove);
         // sanity check that threshold is correct
-        assert(target_trove_health.threshold == threshold, 'threshold sanity check');
+        assert_eq!(target_trove_health.threshold, threshold, "threshold sanity check");
 
         // sanity check that LTV is at the target liquidation LTV
         let error_margin: Ray = 100000000_u128.into();
@@ -347,13 +347,14 @@ mod test_purger {
         // Assert that total debt includes accrued interest on liquidated trove
         let shrine_health: Health = shrine.get_shrine_health();
         let after_total_debt: Wad = shrine_health.debt;
-        assert(after_total_debt == before_total_debt + accrued_interest - max_close_amt, 'wrong total debt');
+        assert_eq!(after_total_debt, before_total_debt + accrued_interest - max_close_amt, "wrong total debt");
 
         // Check that LTV is close to safety margin
         let target_trove_after_health: Health = shrine.get_trove_health(target_trove);
-        assert(
-            target_trove_after_health.debt == target_trove_updated_start_health.debt - max_close_amt,
-            'wrong debt after liquidation',
+        assert_eq!(
+            target_trove_after_health.debt,
+            target_trove_updated_start_health.debt - max_close_amt,
+            "wrong debt after liquidation",
         );
 
         purger_utils::assert_ltv_at_safety_margin(
@@ -361,7 +362,7 @@ mod test_purger {
         );
 
         // Check searcher yin balance
-        assert(shrine.get_yin(searcher) == searcher_start_yin - max_close_amt, 'wrong searcher yin balance');
+        assert_eq!(shrine.get_yin(searcher), searcher_start_yin - max_close_amt, "wrong searcher yin balance");
 
         let (expected_freed_pct, expected_freed_amts) = purger_utils::get_expected_liquidation_assets(
             purger_utils::TARGET_TROVE_YANG_ASSET_AMTS.span(),
@@ -453,9 +454,10 @@ mod test_purger {
 
         // Check that LTV is close to safety margin
         let target_trove_after_health: Health = shrine.get_trove_health(target_trove);
-        assert(
-            target_trove_after_health.debt == target_trove_updated_start_health.debt - max_close_amt,
-            'wrong debt after liquidation',
+        assert_eq!(
+            target_trove_after_health.debt,
+            target_trove_updated_start_health.debt - max_close_amt,
+            "wrong debt after liquidation",
         );
 
         purger_utils::assert_ltv_at_safety_margin(
@@ -586,9 +588,10 @@ mod test_purger {
                     target_trove_updated_start_health.threshold, target_trove_after_health.ltv, Option::None,
                 );
 
-                assert(
-                    target_trove_after_health.debt == target_trove_updated_start_health.debt - max_close_amt,
-                    'wrong debt after liquidation',
+                assert_eq!(
+                    target_trove_after_health.debt,
+                    target_trove_updated_start_health.debt - max_close_amt,
+                    "wrong debt after liquidation",
                 );
             } else {
                 assert(target_trove_after_health.debt.is_zero(), 'should be 0 debt');
@@ -859,16 +862,17 @@ mod test_purger {
         // Assert that total debt includes accrued interest on liquidated trove
         let shrine_health: Health = shrine.get_shrine_health();
         let after_total_debt: Wad = shrine_health.debt;
-        assert(after_total_debt == before_total_debt + accrued_interest - max_close_amt, 'wrong total debt');
+        assert_eq!(after_total_debt, before_total_debt + accrued_interest - max_close_amt, "wrong total debt");
 
         // Check absorption occured
-        assert(absorber.get_absorptions_count() == 1, 'wrong absorptions count');
+        assert_eq!(absorber.get_absorptions_count(), 1, "wrong absorptions count");
 
         // Check trove debt and LTV
         let target_trove_after_health: Health = shrine.get_trove_health(target_trove);
-        assert(
-            target_trove_after_health.debt == target_trove_start_health.debt - max_close_amt,
-            'wrong debt after liquidation',
+        assert_eq!(
+            target_trove_after_health.debt,
+            target_trove_start_health.debt - max_close_amt,
+            "wrong debt after liquidation",
         );
 
         assert(target_trove_after_health.debt.is_zero(), 'not fully absorbed');
@@ -895,9 +899,8 @@ mod test_purger {
         );
 
         // Check absorber yin balance
-        assert(
-            shrine.get_yin(absorber.contract_address) == absorber_start_yin - max_close_amt,
-            'wrong absorber yin balance',
+        assert_eq!(
+            shrine.get_yin(absorber.contract_address), absorber_start_yin - max_close_amt, "wrong absorber yin balance",
         );
 
         // Check that absorber has received collateral
@@ -928,11 +931,11 @@ mod test_purger {
         common::assert_asset_balances_equalish(
             purged_event.freed_assets, expected_freed_assets, 10_u128, 'wrong freed assets for event',
         );
-        assert(purged_event.trove_id == target_trove, 'wrong Purged trove ID');
-        assert(purged_event.purge_amt == max_close_amt, 'wrong Purged amt');
-        assert(purged_event.percentage_freed == RAY_ONE.into(), 'wrong Purged freed pct');
-        assert(purged_event.funder == absorber.contract_address, 'wrong Purged funder');
-        assert(purged_event.recipient == absorber.contract_address, 'wrong Purged recipient');
+        assert_eq!(purged_event.trove_id, target_trove, "wrong Purged trove ID");
+        assert_eq!(purged_event.purge_amt, max_close_amt, "wrong Purged amt");
+        assert_eq!(purged_event.percentage_freed, RAY_ONE.into(), "wrong Purged freed pct");
+        assert_eq!(purged_event.funder, absorber.contract_address, "wrong Purged funder");
+        assert_eq!(purged_event.recipient, absorber.contract_address, "wrong Purged recipient");
 
         let expected_events = array![
             (
@@ -1074,10 +1077,10 @@ mod test_purger {
 
             let shrine_health: Health = shrine.get_shrine_health();
             let after_total_debt: Wad = shrine_health.debt;
-            assert(after_total_debt == before_total_debt - close_amt, 'wrong total debt');
+            assert_eq!(after_total_debt, before_total_debt - close_amt, "wrong total debt");
 
             // Check absorption occured
-            assert(absorber.get_absorptions_count() == 1, 'wrong absorptions count');
+            assert_eq!(absorber.get_absorptions_count(), 1, "wrong absorptions count");
 
             // Check trove debt, value and LTV
             let target_trove_after_health: Health = shrine.get_trove_health(target_trove);
@@ -1131,7 +1134,7 @@ mod test_purger {
             );
 
             // Check redistribution occured
-            assert(shrine.get_redistributions_count() == 1, 'wrong redistributions count');
+            assert_eq!(shrine.get_redistributions_count(), 1, "wrong redistributions count");
 
             let redistributed_amt: Wad = max_close_amt - close_amt;
 
@@ -1184,10 +1187,10 @@ mod test_purger {
             common::assert_equalish(
                 purged_event.percentage_freed, expected_freed_pct, 1000000_u128.into(), 'wrong Purged freed pct',
             );
-            assert(purged_event.trove_id == target_trove, 'wrong Purged trove ID');
-            assert(purged_event.purge_amt == close_amt, 'wrong Purged amt');
-            assert(purged_event.funder == absorber.contract_address, 'wrong Purged funder');
-            assert(purged_event.recipient == absorber.contract_address, 'wrong Purged recipient');
+            assert_eq!(purged_event.trove_id, target_trove, "wrong Purged trove ID");
+            assert_eq!(purged_event.purge_amt, close_amt, "wrong Purged amt");
+            assert_eq!(purged_event.funder, absorber.contract_address, "wrong Purged funder");
+            assert_eq!(purged_event.recipient, absorber.contract_address, "wrong Purged recipient");
 
             let expected_events = array![
                 (
@@ -1504,7 +1507,7 @@ mod test_purger {
             }
 
             assert(shrine.get_yin(absorber.contract_address) < max_close_amt, 'not less than close amount');
-            assert(shrine.get_yin(absorber.contract_address) == close_amt, 'absorber has close amount');
+            assert_eq!(shrine.get_yin(absorber.contract_address), close_amt, "absorber has close amount");
 
             if kill_absorber {
                 absorber_utils::kill_absorber(absorber);
@@ -1517,10 +1520,10 @@ mod test_purger {
             // Assert that total debt includes accrued interest on liquidated trove
             let shrine_health: Health = shrine.get_shrine_health();
             let after_total_debt: Wad = shrine_health.debt;
-            assert(after_total_debt == before_total_debt + accrued_interest - close_amt, 'wrong total debt');
+            assert_eq!(after_total_debt, before_total_debt + accrued_interest - close_amt, "wrong total debt");
 
             // Check absorption occured
-            assert(absorber.get_absorptions_count() == 1, 'wrong absorptions count');
+            assert_eq!(absorber.get_absorptions_count(), 1, "wrong absorptions count");
 
             // Check trove debt, value and LTV
             let target_trove_after_health: Health = shrine.get_trove_health(target_trove);
@@ -1532,7 +1535,7 @@ mod test_purger {
             assert(target_trove_after_health.debt.is_non_zero(), 'debt should not be 0');
 
             let expected_after_debt: Wad = target_trove_updated_start_health.debt - max_close_amt;
-            assert(target_trove_after_health.debt == expected_after_debt, 'wrong debt after liquidation');
+            assert_eq!(target_trove_after_health.debt, expected_after_debt, "wrong debt after liquidation");
 
             assert(target_trove_after_health.value.is_non_zero(), 'value should not be 0');
 
@@ -1593,7 +1596,7 @@ mod test_purger {
             );
 
             // Check redistribution occured
-            assert(shrine.get_redistributions_count() == 1, 'wrong redistributions count');
+            assert_eq!(shrine.get_redistributions_count(), 1, "wrong redistributions count");
 
             // Check recipient trove's debt
             let after_recipient_trove_health = shrine.get_trove_health(recipient_trove);
@@ -1619,9 +1622,10 @@ mod test_purger {
                 // Check recipient trove's value and debt
                 if absorber_yin_idx == 2 {
                     // Loss of precision because redistributed debt is too small
-                    assert(
-                        after_recipient_trove_health.debt == before_recipient_trove_health.debt,
-                        'wrong recipient trove debt',
+                    assert_eq!(
+                        after_recipient_trove_health.debt,
+                        before_recipient_trove_health.debt,
+                        "wrong recipient trove debt",
                     );
                 } else {
                     // Relax the assertion because exceptional redistribution may
@@ -1668,13 +1672,13 @@ mod test_purger {
             common::assert_asset_balances_equalish(
                 purged_event.freed_assets, expected_freed_assets, 1000_u128, 'wrong freed assets for event',
             );
-            assert(purged_event.trove_id == target_trove, 'wrong Purged trove ID');
-            assert(purged_event.purge_amt == close_amt, 'wrong Purged amt');
+            assert_eq!(purged_event.trove_id, target_trove, "wrong Purged trove ID");
+            assert_eq!(purged_event.purge_amt, close_amt, "wrong Purged amt");
             common::assert_equalish(
                 purged_event.percentage_freed, expected_freed_pct, 1000000_u128.into(), 'wrong Purged freed pct',
             );
-            assert(purged_event.funder == absorber.contract_address, 'wrong Purged funder');
-            assert(purged_event.recipient == absorber.contract_address, 'wrong Purged recipient');
+            assert_eq!(purged_event.funder, absorber.contract_address, "wrong Purged funder");
+            assert_eq!(purged_event.recipient, absorber.contract_address, "wrong Purged recipient");
 
             let expected_events = array![
                 (
@@ -1823,7 +1827,7 @@ mod test_purger {
                 // Assert that total debt includes accrued interest on liquidated
                 // trove
                 let after_total_debt: Wad = shrine.get_shrine_health().debt;
-                assert(after_total_debt == before_total_debt + accrued_interest, 'wrong total debt');
+                assert_eq!(after_total_debt, before_total_debt + accrued_interest, "wrong total debt");
 
                 // Check that caller has received compensation
                 let expected_compensation_amts: Span<u128> = purger_utils::get_expected_compensation_assets(
@@ -1852,10 +1856,10 @@ mod test_purger {
                 assert(target_trove_after_health.debt.is_zero(), 'debt should be 0');
 
                 // Check no absorption occured
-                assert(absorber.get_absorptions_count() == 0, 'wrong absorptions count');
+                assert_eq!(absorber.get_absorptions_count(), 0, "wrong absorptions count");
 
                 // Check redistribution occured
-                assert(shrine.get_redistributions_count() == 1, 'wrong redistributions count');
+                assert_eq!(shrine.get_redistributions_count(), 1, "wrong redistributions count");
 
                 let expected_redistribution_id = 1;
 
@@ -2015,9 +2019,10 @@ mod test_purger {
 
             // Check that LTV is close to safety margin
             let target_trove_after_health: Health = shrine.get_trove_health(target_trove);
-            assert(
-                target_trove_after_health.debt == target_trove_updated_start_health.debt - max_close_amt,
-                'wrong debt after liquidation',
+            assert_eq!(
+                target_trove_after_health.debt,
+                target_trove_updated_start_health.debt - max_close_amt,
+                "wrong debt after liquidation",
             );
 
             // Perform this check only if close amount is less than
@@ -2046,13 +2051,13 @@ mod test_purger {
             common::assert_asset_balances_equalish(
                 purged_event.freed_assets, expected_freed_assets, 1000_u128, 'wrong freed assets for event',
             );
-            assert(purged_event.trove_id == target_trove, 'wrong Purged trove ID');
-            assert(purged_event.purge_amt == max_close_amt, 'wrong Purged amt');
+            assert_eq!(purged_event.trove_id, target_trove, "wrong Purged trove ID");
+            assert_eq!(purged_event.purge_amt, max_close_amt, "wrong Purged amt");
             common::assert_equalish(
                 purged_event.percentage_freed, expected_freed_pct, 1000000_u128.into(), 'wrong Purged freed pct',
             );
-            assert(purged_event.funder == absorber.contract_address, 'wrong Purged funder');
-            assert(purged_event.recipient == absorber.contract_address, 'wrong Purged recipient');
+            assert_eq!(purged_event.funder, absorber.contract_address, "wrong Purged funder");
+            assert_eq!(purged_event.recipient, absorber.contract_address, "wrong Purged recipient");
 
             let expected_events = array![
                 (
@@ -2158,7 +2163,7 @@ mod test_purger {
             let (penalty, max_close_amt, expected_compensation_value) = purger
                 .preview_absorb(target_trove)
                 .expect('Should be absorbable');
-            assert(max_close_amt == target_trove_updated_start_health.debt, 'close amount != debt');
+            assert_eq!(max_close_amt, target_trove_updated_start_health.debt, "close amount != debt");
             if *target_ltv >= ninety_nine_pct {
                 assert(penalty.is_zero(), 'wrong penalty');
             } else {
@@ -2201,11 +2206,11 @@ mod test_purger {
             let (_, raw_purged_event) = purger_events.pop_front().unwrap();
             let purged_event = purger_utils::deserialize_purged_event(raw_purged_event);
 
-            assert(purged_event.trove_id == target_trove, 'wrong Purged trove ID');
-            assert(purged_event.purge_amt == max_close_amt, 'wrong Purged amt');
-            assert(purged_event.percentage_freed == RAY_ONE.into(), 'wrong Purged freed pct');
-            assert(purged_event.funder == absorber.contract_address, 'wrong Purged funder');
-            assert(purged_event.recipient == absorber.contract_address, 'wrong Purged recipient');
+            assert_eq!(purged_event.trove_id, target_trove, "wrong Purged trove ID");
+            assert_eq!(purged_event.purge_amt, max_close_amt, "wrong Purged amt");
+            assert_eq!(purged_event.percentage_freed, RAY_ONE.into(), "wrong Purged freed pct");
+            assert_eq!(purged_event.funder, absorber.contract_address, "wrong Purged funder");
+            assert_eq!(purged_event.recipient, absorber.contract_address, "wrong Purged recipient");
             common::assert_asset_balances_equalish(
                 purged_event.freed_assets, expected_freed_assets, 100000_u128, 'wrong freed assets for event',
             );
