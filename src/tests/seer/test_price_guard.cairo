@@ -464,7 +464,12 @@ mod test_price_guard {
 
         common::advance_intervals(1);
         let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
-        assert(bounded > ceiling, 'bands did not return');
+        // the window now reaches past the gap onto the held 138s, so the ceiling
+        // re-centres on the average of the flats and the held prices (~103.24, x1.38 over
+        // it): 142.463 measured, pinned at the whole 142 within half a wad unit
+        let expected: Wad = (142 * WAD_ONE).into();
+        let error_margin: Wad = (WAD_ONE / 2).into();
+        common::assert_equalish(bounded, expected, error_margin, 'wrong ceiling after window');
     }
 
     //
@@ -1036,13 +1041,25 @@ mod test_price_guard {
             assert(published > previous, 'drift stalled');
             assert(published < candidate, 'fast path admitted');
 
-            // day-scale checkpoints: the drift rides the ceiling over the trailing memory
-            // (x1.2/day while the departing history is still flat, rising to x1.38/day once
-            // the window holds the ramp; never faster than x1.45 on any day)
+            // day-scale checkpoints, each pinned at its measured drift rounded to a whole
+            // percent: the first day steps down from the 1.25x per-interval speed cap as the
+            // flat history departs the window (x1.497 measured), the second is held back
+            // while the first day's ramp fills the two-day average (x1.135), and the third
+            // rides the fully-ramped memory toward the x1.38/day pace the depth-band
+            // ceiling sustains (x1.403). Each margin covers its day's rounding error with
+            // slack; the second day's 0.499% is the widest, so it takes a full percent
             store(shrine, yang, published);
             i += 1;
             if i == 24 || i == 48 || i == 96 {
-                assert(published < checkpoint + checkpoint / 2_u128.into(), 'daily drift bound');
+                let daily_drift: wadray::Ray = wadray::rdiv_ww(published, checkpoint);
+                let (expected, error_margin): (wadray::Ray, wadray::Ray) = if i == 24 {
+                    ((150 * RAY_PERCENT).into(), (RAY_PERCENT / 2).into())
+                } else if i == 48 {
+                    ((113 * RAY_PERCENT).into(), RAY_PERCENT.into())
+                } else {
+                    ((140 * RAY_PERCENT).into(), (RAY_PERCENT / 2).into())
+                };
+                common::assert_equalish(daily_drift, expected, error_margin, 'daily drift bound');
                 assert(published > checkpoint, 'checkpoint not monotone');
                 checkpoint = published;
             }

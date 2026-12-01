@@ -274,6 +274,22 @@ pub mod independent_adapter {
             assert(decimals.is_non_zero(), 'IND: TWAP unknown pair ID');
             assert(decimals <= 18, 'IND: TWAP too many decimals');
 
+            // The expiry walk of `read_twap_price` reads the checkpoint after the window's
+            // start; a Pragma contract that reverts for a missing one fails here, at
+            // configuration, instead of aborting every later update
+            let (_, window_start_index): (Checkpoint, u64) = self
+                .spot_oracle
+                .read()
+                .get_last_checkpoint_before(
+                    DataType::SpotEntry(pair_settings.pair_id), start_time, pair_settings.aggregation_mode,
+                );
+            self
+                .spot_oracle
+                .read()
+                .get_checkpoint(
+                    DataType::SpotEntry(pair_settings.pair_id), window_start_index + 1, pair_settings.aggregation_mode,
+                );
+
             // A token's decimals are fixed at its deployment, so they are read once here; at
             // most 18, as for every token the oracle stack prices in wad
             let asset_decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();

@@ -764,7 +764,6 @@ mod test_seer {
         let doubled: Wad = market * (2 * WAD_ONE).into();
         drive_standard_clamp(cfg, cfg.eth, doubled);
         assert_eq!(cfg.guard.get_consecutive_clamps(cfg.eth), ConsecutiveClamps::Up(1), "setup clamp");
-        let last: Wad = current_price(cfg, cfg.eth);
 
         // a second Independent stack with fresh mocks, swapped in as the class adapter
         let (independent2, mock_pragma2, mock_ext2, quote_tokens2) = seer_utils::deploy_independent_stack(
@@ -792,11 +791,13 @@ mod test_seer {
 
         // the second consecutive up-clamp is depth-band-bound: the ceiling over the true
         // Shrine memory (~entry price, lagging the first clamp's 1.25x step) sits below
-        // the 1.25x rate step. A swap that lost the memory would hold the rise at `last`
-        let rate_step: Wad = last + wadray::rmul_rw((25 * RAY_PERCENT).into(), last);
+        // the 1.25x rate step — x1.36 over ~2002.5, 2723.407 measured, pinned at the
+        // whole 2723 within half a wad unit. A swap that lost the memory would hold the
+        // rise at `last` (2500) instead
+        let expected: Wad = (2723 * WAD_ONE).into();
+        let error_margin: Wad = (WAD_ONE / 2).into();
         let stored: Wad = current_price(cfg, cfg.eth);
-        assert(stored > last, 'no repricing after swap');
-        assert(stored < rate_step, 'clamp not depth-band-bound');
+        common::assert_equalish(stored, expected, error_margin, 'wrong depth-band-bound clamp');
     }
 
     // The Seer caches the Ekubo oracle address the Native adapter resolves, so a Native
@@ -1237,7 +1238,7 @@ mod test_seer {
         cfg.shrine.deposit(cfg.wbtc, common::TROVE_1, 123456789012345_u128.into());
         stop_cheat_caller_address(cfg.shrine.contract_address);
         let ratio: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.wbtc);
-        assert(ratio != WAD_ONE.into(), 'ratio unchanged');
+        assert_ne!(ratio, WAD_ONE.into(), "ratio unchanged");
 
         common::advance_intervals(1);
         let market: Wad = seer_utils::WBTC_INIT_PRICE.into();

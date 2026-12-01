@@ -390,7 +390,7 @@ pub fn assert_event_not_emitted_by_name(emitted_events: Span<(ContractAddress, E
     while current_idx != end_idx {
         let (_, raw_event) = emitted_events.at(current_idx);
 
-        assert(*raw_event.keys.at(0) != event_selector, 'event name emitted');
+        assert_ne!(*raw_event.keys.at(0), event_selector, "event name emitted");
 
         current_idx += 1;
     };

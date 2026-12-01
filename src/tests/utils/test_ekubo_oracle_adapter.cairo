@@ -487,11 +487,7 @@ mod test_ekubo_oracle_adapter {
         let quotes: Span<Wad> = state.ekubo_oracle_adapter.get_quotes(eth);
         let median_of_quotes: Wad = median_of_three((*quotes.at(0), *quotes.at(1), *quotes.at(2)));
 
-        let difference: Wad = if median_quote > median_of_quotes {
-            median_quote - median_of_quotes
-        } else {
-            median_of_quotes - median_quote
-        };
-        assert(difference <= 1_u128.into(), 'median off by more than 1 wei');
+        let error_margin: Wad = 1_u128.into();
+        common::assert_equalish(median_quote, median_of_quotes, error_margin, 'median off by more than 1 wei');
     }
 }

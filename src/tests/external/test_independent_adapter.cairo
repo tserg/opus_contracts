@@ -431,7 +431,6 @@ mod test_independent_adapter {
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, ekubo_price, "wrong price");
-        assert(directive != BoundDirective::Exempt, 'must never be exempt');
         assert_eq!(directive, BoundDirective::UpFrozen, "wrong directive");
     }
 
