@@ -4,6 +4,7 @@ use starknet::ContractAddress;
 #[starknet::interface]
 pub trait IEkuboOracleAdapter<TContractState> {
     // getters
+    fn get_ekubo_core(self: @TContractState) -> ContractAddress;
     fn get_oracle_extension(self: @TContractState) -> ContractAddress;
     fn get_quote_tokens(self: @TContractState) -> Span<QuoteTokenInfo>;
     fn get_twap_duration(self: @TContractState) -> u64;
@@ -17,8 +18,12 @@ pub trait IEkuboOracleAdapter<TContractState> {
 pub mod ekubo_oracle_adapter_component {
     use core::integer::u512;
     use core::num::traits::{Bounded, WideMul, Zero};
-    use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
+    use opus::external::interfaces::{
+        IEkuboCoreDispatcher, IEkuboCoreDispatcherTrait, IEkuboOracleExtensionDispatcher,
+        IEkuboOracleExtensionDispatcherTrait,
+    };
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
+    use opus::types::ekubo::PoolKey;
     use opus::types::{AssetInfo, MedianOracleTokenPrice, QuoteTokenInfo};
     use opus::utils::math::{checked_convert_ekubo_oracle_price_to_wad, median_of_three};
     use starknet::storage::{
@@ -42,6 +47,10 @@ pub mod ekubo_oracle_adapter_component {
     // Stands in for an oracle token price that no Wad may hold, above every convertible one
     const UNCONVERTIBLE_WAD_PRICE: u128 = Bounded::<u128>::MAX;
 
+    // The tick spacing of every oracle extension pool: Ekubo's maximum, which the extension requires along with a
+    // zero fee
+    const ORACLE_POOL_TICK_SPACING: u128 = 354892;
+
     //
     // Storage
     //
@@ -53,6 +62,8 @@ pub mod ekubo_oracle_adapter_component {
         // The extension's oracle token, which every extension pool pairs with; each quote is
         // composed from two prices against it
         oracle_token: ContractAddress,
+        // Ekubo Core, which holds each oracle pool's liquidity
+        ekubo_core: IEkuboCoreDispatcher,
         // Collection of quote tokens, in no particular order
         // Starts from 1
         // (idx) -> (token to be quoted per yang)
@@ -113,6 +124,10 @@ pub mod ekubo_oracle_adapter_component {
     pub impl EkuboOracleAdapterHelpers<
         TContractState, +HasComponent<TContractState>,
     > of EkuboOracleAdapterHelpersTrait<TContractState> {
+        fn get_ekubo_core(self: @ComponentState<TContractState>) -> IEkuboCoreDispatcher {
+            self.ekubo_core.read()
+        }
+
         fn get_oracle_extension(self: @ComponentState<TContractState>) -> IEkuboOracleExtensionDispatcher {
             self.oracle_extension.read()
         }
@@ -225,6 +240,12 @@ pub mod ekubo_oracle_adapter_component {
             }
         }
 
+        fn set_ekubo_core(ref self: ComponentState<TContractState>, ekubo_core: ContractAddress) {
+            assert(ekubo_core.is_non_zero(), 'EOC: Zero address for core');
+
+            self.ekubo_core.write(IEkuboCoreDispatcher { contract_address: ekubo_core });
+        }
+
         fn set_oracle_extension(ref self: ComponentState<TContractState>, oracle_extension: ContractAddress) {
             assert(oracle_extension.is_non_zero(), 'EOC: Zero address for extension');
 
@@ -238,8 +259,20 @@ pub mod ekubo_oracle_adapter_component {
             self.oracle_token.write(oracle_token);
         }
 
+        // Every update reads the oracle token's price in each quote token. A quote pool without liquidity keeps a
+        // tick that anyone can move for free, a TWAP window longer than the pool's history makes the read revert, and
+        // a repeated token turns the median of three into the vote of one pool, so each fails here instead
         fn set_quote_tokens(ref self: ComponentState<TContractState>, quote_tokens: Span<ContractAddress>) {
             assert(quote_tokens.len() == NUM_QUOTE_TOKENS, 'EOC: Not 3 quote tokens');
+            let (first, second, third): (ContractAddress, ContractAddress, ContractAddress) = (
+                *quote_tokens[0], *quote_tokens[1], *quote_tokens[2],
+            );
+            assert(first != second && first != third && second != third, 'EOC: Repeated quote token');
+
+            let ekubo_core: IEkuboCoreDispatcher = self.ekubo_core.read();
+            let oracle_extension: IEkuboOracleExtensionDispatcher = self.oracle_extension.read();
+            let oracle_token: ContractAddress = self.oracle_token.read();
+            let twap_duration: u64 = self.twap_duration.read();
 
             let mut index = LOOP_START;
             let mut quote_tokens_info: Array<QuoteTokenInfo> = Default::default();
@@ -247,6 +280,18 @@ pub mod ekubo_oracle_adapter_component {
                 let token = IERC20Dispatcher { contract_address: *quote_token };
                 let decimals: u8 = token.decimals();
                 assert(decimals <= WAD_DECIMALS, 'EOC: Too many decimals');
+
+                // The oracle token prices at exactly one in itself, without a pool
+                if *quote_token != oracle_token {
+                    let pool_key: PoolKey = oracle_pool_key(
+                        oracle_extension.contract_address, oracle_token, *quote_token,
+                    );
+                    assert(ekubo_core.get_pool_liquidity(pool_key).is_non_zero(), 'EOC: Empty quote pool');
+
+                    let price: u256 = oracle_extension
+                        .get_price_x128_over_last(oracle_token, *quote_token, twap_duration);
+                    assert(price.is_non_zero(), 'EOC: Quote leg unavailable');
+                }
 
                 let quote_token_info = QuoteTokenInfo { address: *quote_token, decimals };
                 self.quote_tokens.write(index, quote_token_info);
@@ -321,6 +366,20 @@ pub mod ekubo_oracle_adapter_component {
                 (price, quote_decimals)
             }
         }
+    }
+
+    // The oracle extension's pool of `token` against the oracle token: the pair sorted by address, in the one shape the
+    // extension accepts
+    pub fn oracle_pool_key(
+        oracle_extension: ContractAddress, oracle_token: ContractAddress, token: ContractAddress,
+    ) -> PoolKey {
+        let (token0, token1): (ContractAddress, ContractAddress) = if token < oracle_token {
+            (token, oracle_token)
+        } else {
+            (oracle_token, token)
+        };
+
+        PoolKey { token0, token1, fee: 0, tick_spacing: ORACLE_POOL_TICK_SPACING, extension: oracle_extension }
     }
 
     // The oracle token's price in each of `quote_tokens` over the last `duration` seconds

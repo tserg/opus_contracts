@@ -55,7 +55,7 @@ pub mod independent_adapter {
     // Pragma's TWAP reads each checkpoint in its window with a call of its own, and
     // anyone may add a checkpoint every two seconds, so a flooded window could take more gas than a
     // transaction may use. A window with more checkpoints after its first is not read.
-    pub const MAX_TWAP_WINDOW_CHECKPOINTS: u64 = 100;
+    pub const MAX_TWAP_WINDOW_CHECKPOINTS: u64 = 200;
 
     // there are sanity bounds for settable values, i.e. they can never
     // be set outside of this hardcoded range

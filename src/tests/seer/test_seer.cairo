@@ -38,8 +38,11 @@ mod test_seer {
     // Helpers
     //
 
+    // The Purger's entry point, called with the role the Purger holds
     fn update_prices(cfg: SeerTestConfig) {
-        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        let purger: ContractAddress = 'purger'.try_into().unwrap();
+        common::grant_role_for_address(cfg.seer.contract_address, seer_roles::PURGER, purger);
+        cheat_caller_address(cfg.seer.contract_address, purger, CheatSpan::TargetCalls(1));
         cfg.seer.update_prices();
     }
 
@@ -632,6 +635,15 @@ mod test_seer {
     fn test_update_prices_unauthorized() {
         let cfg = seer_utils::deploy_full();
         cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        cfg.seer.update_prices();
+    }
+
+    // An update through `update_prices` is taken as the update after a redistribution, which only the Purger makes
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_update_prices_admin_unauthorized() {
+        let cfg = seer_utils::deploy_full();
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         cfg.seer.update_prices();
     }
 

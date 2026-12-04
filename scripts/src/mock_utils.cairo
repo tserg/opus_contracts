@@ -1,11 +1,14 @@
 use core::num::traits::Pow;
 use opus::constants::PRAGMA_DECIMALS;
+use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::oracle_pool_key;
 use scripts::constants::{MAX_FEE, PRAGMA_SOURCES_THRESHOLD};
 use sncast_std::{DisplayContractAddress, FeeSettings, FeeSettingsTrait, call, invoke};
 use starknet::ContractAddress;
 use wadray::WAD_ONE;
 
 const TWO_POW_128: u256 = 0x100000000000000000000000000000000;
+// Any non-zero liquidity: the Ekubo oracle only checks that a quote token's oracle pool is not empty
+const ORACLE_POOL_LIQUIDITY: u128 = WAD_ONE;
 
 pub fn set_mock_pragma_prices(mock_pragma: ContractAddress, pair_ids: Span<felt252>, mut prices: Span<(u128, u128)>) {
     let fee_settings = FeeSettingsTrait::max_fee(MAX_FEE);
@@ -36,23 +39,41 @@ pub fn set_mock_pragma_prices(mock_pragma: ContractAddress, pair_ids: Span<felt2
     println!("Prices set for mock Pragma");
 }
 
-// Prices each of `assets` at its wad price in USD on the mock Ekubo oracle extension, at every
-// duration: the oracle token is worth one of each quote token, and each asset's price in the oracle
-// token carries its price
-pub fn set_mock_ekubo_prices(
+// Gives each of `quote_tokens`' oracle pools against `oracle_token` liquidity on the mock Ekubo Core, and prices
+// the oracle token at one of each quote token at every duration on the mock extension: the Ekubo oracle probes
+// both when its quote tokens are set
+pub fn set_mock_ekubo_quote_pools(
+    mock_ekubo_core: ContractAddress,
     mock_ekubo: ContractAddress,
     oracle_token: ContractAddress,
     quote_tokens: Span<ContractAddress>,
-    assets: Span<ContractAddress>,
-    mut prices: Span<u128>,
 ) {
     let fee_settings = FeeSettingsTrait::max_fee(MAX_FEE);
     let oracle_token_decimals: u8 = token_decimals(oracle_token);
 
     for quote_token in quote_tokens {
+        let mut calldata: Array<felt252> = Default::default();
+        oracle_pool_key(mock_ekubo, oracle_token, *quote_token).serialize(ref calldata);
+        ORACLE_POOL_LIQUIDITY.serialize(ref calldata);
+        let _set_liquidity = invoke(
+            mock_ekubo_core, selector!("set_pool_liquidity"), calldata, fee_settings, Option::None,
+        )
+            .expect('set pool liquidity failed');
+
         let unit_price: u256 = wad_to_x128(WAD_ONE, oracle_token_decimals, token_decimals(*quote_token));
         set_mock_ekubo_price(mock_ekubo, oracle_token, *quote_token, unit_price, fee_settings);
     }
+    println!("Quote pools set for mock Ekubo Core and oracle extension");
+}
+
+// Prices each of `assets` at its wad price in USD on the mock Ekubo oracle extension, at every
+// duration: each asset's price in the oracle token carries its price, as the oracle token is worth
+// one of each quote token
+pub fn set_mock_ekubo_prices(
+    mock_ekubo: ContractAddress, oracle_token: ContractAddress, assets: Span<ContractAddress>, mut prices: Span<u128>,
+) {
+    let fee_settings = FeeSettingsTrait::max_fee(MAX_FEE);
+    let oracle_token_decimals: u8 = token_decimals(oracle_token);
 
     for asset in assets {
         let price: u256 = wad_to_x128(*prices.pop_front().unwrap(), token_decimals(*asset), oracle_token_decimals);

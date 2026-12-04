@@ -327,7 +327,7 @@ pub mod mainnet {
         0x03dc297a3788751d6d02acfea1b5dcc21a0eee1d34317a91aea2fbd49113ea58
         .try_into()
         .unwrap();
-    pub const XSTRK_GATE: ContractAddress = 0x028d709c875c0ceac3dce7065bec5328186dc89fe254527084d1689910954b0a
+    pub const XSTRK_GATE: ContractAddress = 0x04a3e7dffd8e74a706be9abe6474e07fbbcf41e1be71387514c4977d54dbc428
         .try_into()
         .unwrap();
     pub const EKUBO_GATE: ContractAddress = 0x06d44c6172f6b68fda893348d33be58b69f0add83ed480d1192d19bc4188c8f6

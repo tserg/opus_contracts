@@ -36,6 +36,7 @@ build-external-contracts = [
     "opus::external::independent_adapter::independent_adapter",
     "opus::external::native_adapter::native_adapter",
     "opus::mock::erc20_mintable::erc20_mintable",
+    "opus::mock::mock_ekubo_core::mock_ekubo_core",
     "opus::mock::mock_ekubo_oracle_extension::mock_ekubo_oracle_extension",
     "opus::mock::mock_pragma::mock_pragma",
     "opus::periphery::frontend_data_provider::frontend_data_provider",

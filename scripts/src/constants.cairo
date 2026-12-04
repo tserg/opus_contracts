@@ -98,15 +98,6 @@ pub const PRAGMA_XLBTC_PAIR_SETTINGS: PairSettings = PairSettings {
 pub const PRAGMA_XSBTC_PAIR_SETTINGS: PairSettings = PairSettings {
     pair_id: constants::XSBTC_PAIR_ID, aggregation_mode: AggregationMode::ConversionRate,
 };
-pub const PRAGMA_EKUBO_PAIR_SETTINGS: PairSettings = PairSettings {
-    pair_id: constants::EKUBO_PAIR_ID, aggregation_mode: AggregationMode::Median,
-};
-pub const PRAGMA_LORDS_PAIR_SETTINGS: PairSettings = PairSettings {
-    pair_id: constants::LORDS_PAIR_ID, aggregation_mode: AggregationMode::Median,
-};
-pub const PRAGMA_SURVIVOR_PAIR_SETTINGS: PairSettings = PairSettings {
-    pair_id: constants::SURVIVOR_PAIR_ID, aggregation_mode: AggregationMode::Median,
-};
 
 // Chain constants
 pub const ERC20_CLASS_HASH: ClassHash = 0x11374319A6E07B4F2738FA3BFA8CF2181BFB0DBB4D800215BAA87B83A57877E

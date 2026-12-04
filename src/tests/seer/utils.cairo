@@ -143,9 +143,13 @@ pub mod seer_utils {
         let mock_ext: IMockEkuboOracleExtensionDispatcher = ekubo_utils::mock_extension_deploy(
             mock_ekubo_class, token_class, quote_tokens,
         );
+        let mock_core: IMockEkuboCoreDispatcher = ekubo_utils::mock_core_deploy(mock_ext, quote_tokens);
 
         let mut ekubo_calldata: Array<felt252> = array![
-            common::EKUBO_ADMIN.into(), mock_ext.contract_address.into(), EKUBO_TWAP_DURATION.into(),
+            common::EKUBO_ADMIN.into(),
+            mock_ext.contract_address.into(),
+            mock_core.contract_address.into(),
+            EKUBO_TWAP_DURATION.into(),
         ];
         quote_tokens.serialize(ref ekubo_calldata);
         let ekubo_class = ekubo_class.unwrap_or(*declare("ekubo").unwrap().contract_class());
@@ -187,15 +191,14 @@ pub mod seer_utils {
         }
     }
 
-    // Deploys the Native adapter stack against `ekubo`: a mock Ekubo Core, and the oracle token
-    // of the extension behind `ekubo`; reference-pool config and classification are the
-    // caller's concern
+    // Deploys the Native adapter stack against `ekubo`, on the mock Ekubo Core and the oracle token behind it;
+    // reference-pool config and classification are the caller's concern
     pub fn deploy_native_stack(ekubo: ContractAddress) -> (ContractAddress, IMockEkuboCoreDispatcher) {
-        let mock_core_class = *declare("mock_ekubo_core").unwrap().contract_class();
-        let (mock_core_addr, _) = mock_core_class.deploy(@array![]).expect('mock core deploy failed');
+        let ekubo_oracle_adapter = IEkuboOracleAdapterDispatcher { contract_address: ekubo };
+        let mock_core_addr: ContractAddress = ekubo_oracle_adapter.get_ekubo_core();
 
         let mock_ext = IMockEkuboOracleExtensionDispatcher {
-            contract_address: IEkuboOracleAdapterDispatcher { contract_address: ekubo }.get_oracle_extension(),
+            contract_address: ekubo_oracle_adapter.get_oracle_extension(),
         };
         let ekubo_token: ContractAddress = ekubo_utils::oracle_token(mock_ext);
         let native_class = *declare("native_adapter").unwrap().contract_class();

@@ -79,10 +79,12 @@ pub mod ekubo_utils {
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
+    use opus::mock::mock_ekubo_core::{IMockEkuboCoreDispatcher, IMockEkuboCoreDispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::{
         IMockEkuboOracleExtensionDispatcher, IMockEkuboOracleExtensionDispatcherTrait,
     };
     use opus::tests::common;
+    use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::oracle_pool_key;
     use snforge_std::{
         ContractClass, ContractClassTrait, DeclareResultTrait, declare, start_cheat_block_timestamp_global,
     };
@@ -107,6 +109,8 @@ pub mod ekubo_utils {
     // exactly one quote token is an exact x128 integer, and the quotes composed through it convert
     // exactly
     pub const ORACLE_TOKEN_DECIMALS: u8 = 6;
+    // Any non-zero liquidity: the Ekubo oracle only checks that a quote token's oracle pool is not empty
+    pub const ORACLE_POOL_LIQUIDITY: u128 = WAD_ONE;
 
     //
     // Test setup helpers
@@ -123,8 +127,12 @@ pub mod ekubo_utils {
         let mock_ekubo: IMockEkuboOracleExtensionDispatcher = mock_extension_deploy(
             mock_ekubo_oracle_extension_class, token_class, quote_tokens,
         );
+        let mock_core: IMockEkuboCoreDispatcher = mock_core_deploy(mock_ekubo, quote_tokens);
         let mut calldata: Array<felt252> = array![
-            common::EKUBO_ADMIN.into(), mock_ekubo.contract_address.into(), EKUBO_TWAP_DURATION.into(),
+            common::EKUBO_ADMIN.into(),
+            mock_ekubo.contract_address.into(),
+            mock_core.contract_address.into(),
+            EKUBO_TWAP_DURATION.into(),
         ];
         quote_tokens.serialize(ref calldata);
 
@@ -151,6 +159,24 @@ pub mod ekubo_utils {
             mock_ekubo.next_get_price_x128_over_last(oracle_token, *quote_token, unit_price);
         }
         mock_ekubo
+    }
+
+    // Deploys a mock Ekubo Core in which the oracle pool of each of `quote_tokens` against `mock_ekubo`'s oracle token
+    // holds liquidity, as configuring them as quote tokens requires
+    pub fn mock_core_deploy(
+        mock_ekubo: IMockEkuboOracleExtensionDispatcher, quote_tokens: Span<ContractAddress>,
+    ) -> IMockEkuboCoreDispatcher {
+        let mock_core_class = *declare("mock_ekubo_core").unwrap().contract_class();
+        let (mock_core_addr, _) = mock_core_class.deploy(@array![]).expect('mock core deploy failed');
+        let mock_core = IMockEkuboCoreDispatcher { contract_address: mock_core_addr };
+
+        let oracle_token: ContractAddress = oracle_token(mock_ekubo);
+        for quote_token in quote_tokens {
+            let pool_key = oracle_pool_key(mock_ekubo.contract_address, oracle_token, *quote_token);
+            mock_core.set_pool_liquidity(pool_key, ORACLE_POOL_LIQUIDITY);
+        }
+
+        mock_core
     }
 
     //

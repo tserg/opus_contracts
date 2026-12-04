@@ -47,11 +47,15 @@ fn main() {
         erc20_mintable_class_hash, 'Ekubo', 'EKUBO', 18, constants::EKUBO_INITIAL_SUPPLY, admin,
     );
     let mock_ekubo_oracle_extension: ContractAddress = mock_deployment::deploy_mock_ekubo_oracle_extension(ekubo_token);
+    // The Ekubo oracle probes each quote token's oracle pool on Ekubo Core, and the oracle token's price in
+    // it, when it is deployed
+    let quote_tokens: Span<ContractAddress> = array![dai, usdc, usdt].span();
+    mock_utils::set_mock_ekubo_quote_pools(mock_ekubo_core, mock_ekubo_oracle_extension, ekubo_token, quote_tokens);
 
     // Oracles (before the Seer: its constructor wires both class adapters)
     println!("Deploying oracles");
     let ekubo: ContractAddress = core_deployment::deploy_ekubo(
-        admin, mock_ekubo_oracle_extension, array![dai, usdc, usdt].span(),
+        admin, mock_ekubo_oracle_extension, mock_ekubo_core, quote_tokens,
     );
     let independent: ContractAddress = core_deployment::deploy_independent_adapter(
         admin,
@@ -198,7 +202,6 @@ fn main() {
     mock_utils::set_mock_ekubo_prices(
         mock_ekubo_oracle_extension,
         ekubo_token,
-        array![dai, usdc, usdt].span(),
         array![eth, wbtc, strk].span(),
         array![constants::INITIAL_ETH_PRICE, constants::INITIAL_WBTC_PRICE, constants::INITIAL_STRK_PRICE].span(),
     );

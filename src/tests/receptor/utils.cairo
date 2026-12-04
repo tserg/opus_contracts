@@ -48,11 +48,13 @@ pub mod receptor_utils {
         let mock_ekubo_oracle_extension: IMockEkuboOracleExtensionDispatcher = ekubo_utils::mock_extension_deploy(
             Option::None, token_class, quote_tokens,
         );
+        let mock_core = ekubo_utils::mock_core_deploy(mock_ekubo_oracle_extension, quote_tokens);
 
         let mut calldata: Array<felt252> = array![
             common::SHRINE_ADMIN.into(),
             shrine.contract_address.into(),
             mock_ekubo_oracle_extension.contract_address.into(),
+            mock_core.contract_address.into(),
             INITIAL_UPDATE_FREQUENCY.into(),
             INITIAL_TWAP_DURATION.into(),
         ];

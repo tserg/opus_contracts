@@ -296,6 +296,7 @@ pub fn deploy_receptor(admin: ContractAddress, shrine: ContractAddress) -> Contr
         admin.into(),
         shrine.into(),
         addresses::mainnet::EKUBO_ORACLE_EXTENSION.into(),
+        addresses::mainnet::EKUBO_CORE.into(),
         RECEPTOR_UPDATE_FREQUENCY.into(),
         RECEPTOR_TWAP_DURATION.into(),
         num_quote_tokens,
@@ -344,12 +345,17 @@ pub fn deploy_gate(
 // Note that this works only for mainnet because Sepolia only has USDC and USDT so we are
 // unable to have 3 quote tokens in the first place.
 pub fn deploy_ekubo(
-    admin: ContractAddress, oracle_extension: ContractAddress, quote_tokens: Span<ContractAddress>,
+    admin: ContractAddress,
+    oracle_extension: ContractAddress,
+    ekubo_core: ContractAddress,
+    quote_tokens: Span<ContractAddress>,
 ) -> ContractAddress {
     let declare_ekubo = declare("ekubo", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed ekubo declare');
 
-    let mut calldata: Array<felt252> = array![admin.into(), oracle_extension.into(), EKUBO_TWAP_DURATION.into()];
+    let mut calldata: Array<felt252> = array![
+        admin.into(), oracle_extension.into(), ekubo_core.into(), EKUBO_TWAP_DURATION.into(),
+    ];
     quote_tokens.serialize(ref calldata);
 
     let deploy_ekubo = deploy(

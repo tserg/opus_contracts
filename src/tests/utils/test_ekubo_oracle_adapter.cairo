@@ -3,6 +3,7 @@ mod test_ekubo_oracle_adapter {
     use opus::constants;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
+    use opus::mock::mock_ekubo_core::{IMockEkuboCoreDispatcher, IMockEkuboCoreDispatcherTrait};
     use opus::mock::mock_ekubo_oracle_extension::{
         IMockEkuboOracleExtensionDispatcher, IMockEkuboOracleExtensionDispatcherTrait,
     };
@@ -11,7 +12,7 @@ mod test_ekubo_oracle_adapter {
     use opus::tests::utils::mock_ekubo_oracle_adapter::mock_ekubo_oracle_adapter;
     use opus::types::AssetInfo;
     use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component::{
-        EkuboOracleAdapterHelpers, MIN_TWAP_DURATION,
+        EkuboOracleAdapterHelpers, MIN_TWAP_DURATION, oracle_pool_key,
     };
     use opus::utils::math::{checked_convert_ekubo_oracle_price_to_wad, median_of_three};
     use snforge_std::{
@@ -27,6 +28,21 @@ mod test_ekubo_oracle_adapter {
 
     fn invalid_token(token_class: Option<ContractClass>) -> ContractAddress {
         common::deploy_token('Invalid', 'INV', (WAD_DECIMALS + 1).into(), WAD_ONE.into(), common::ADMIN, token_class)
+    }
+
+    // Wires `state` to a mock extension whose oracle token is worth one of each of `quote_tokens`, and to a mock Ekubo
+    // Core in which their oracle pools hold liquidity: what `set_quote_tokens` probes
+    fn wire(
+        ref state: mock_ekubo_oracle_adapter::ContractState,
+        token_class: Option<ContractClass>,
+        quote_tokens: Span<ContractAddress>,
+    ) -> (IMockEkuboOracleExtensionDispatcher, IMockEkuboCoreDispatcher) {
+        let mock_ekubo = ekubo_utils::mock_extension_deploy(Option::None, token_class, quote_tokens);
+        let mock_core = ekubo_utils::mock_core_deploy(mock_ekubo, quote_tokens);
+        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
+        state.ekubo_oracle_adapter.set_ekubo_core(mock_core.contract_address);
+
+        (mock_ekubo, mock_core)
     }
 
     #[test]
@@ -65,6 +81,7 @@ mod test_ekubo_oracle_adapter {
         let mut state = state();
 
         let quote_tokens = common::quote_tokens(Option::None);
+        wire(ref state, Option::None, quote_tokens);
 
         let mut spy = spy_events();
 
@@ -117,10 +134,70 @@ mod test_ekubo_oracle_adapter {
 
         let token_class = common::declare_token();
         let quote_tokens = common::quote_tokens(Option::Some(token_class));
+        wire(ref state, Option::Some(token_class), quote_tokens);
 
         let invalid_token: ContractAddress = invalid_token(Option::Some(token_class));
         let quote_tokens: Span<ContractAddress> = array![*quote_tokens[0], *quote_tokens[1], invalid_token].span();
         state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
+    }
+
+    #[test]
+    #[should_panic(expected: 'EOC: Repeated quote token')]
+    fn test_set_quote_tokens_repeated_token_fail() {
+        let mut state = state();
+
+        let quote_tokens = common::quote_tokens(Option::None);
+        wire(ref state, Option::None, quote_tokens);
+        let quote_tokens: Span<ContractAddress> = array![*quote_tokens[0], *quote_tokens[1], *quote_tokens[0]].span();
+        state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
+    }
+
+    // An oracle pool without liquidity keeps a tick that anyone can move for free
+    #[test]
+    #[should_panic(expected: 'EOC: Empty quote pool')]
+    fn test_set_quote_tokens_empty_pool_fail() {
+        let mut state = state();
+
+        let quote_tokens = common::quote_tokens(Option::None);
+        let (mock_ekubo, mock_core) = wire(ref state, Option::None, quote_tokens);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        mock_core.set_pool_liquidity(oracle_pool_key(mock_ekubo.contract_address, oracle_token, *quote_tokens[1]), 0);
+        state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
+    }
+
+    // Each leg is read over the configured TWAP window, which a leg without a price there fails
+    #[test]
+    #[should_panic(expected: 'EOC: Quote leg unavailable')]
+    fn test_set_quote_tokens_unavailable_leg_fail() {
+        let mut state = state();
+
+        let quote_tokens = common::quote_tokens(Option::None);
+        let (mock_ekubo, _) = wire(ref state, Option::None, quote_tokens);
+        state.ekubo_oracle_adapter.set_twap_duration(LONG_TWAP_DURATION);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        mock_ekubo.next_get_price_x128_over_last_for_period(oracle_token, *quote_tokens[2], LONG_TWAP_DURATION, 0);
+        state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
+    }
+
+    // The oracle token is worth exactly one of itself, so it needs no pool to be a quote token
+    #[test]
+    fn test_set_quote_tokens_oracle_token_needs_no_pool() {
+        let mut state = state();
+
+        let quote_tokens = common::quote_tokens(Option::None);
+        let (mock_ekubo, _) = wire(ref state, Option::None, quote_tokens);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        state.ekubo_oracle_adapter.set_quote_tokens(array![*quote_tokens[0], *quote_tokens[1], oracle_token].span());
+
+        assert_eq!((*state.ekubo_oracle_adapter.get_quote_tokens()[2]).address, oracle_token, "oracle token not set");
+    }
+
+    #[test]
+    #[should_panic(expected: 'EOC: Zero address for core')]
+    fn test_set_ekubo_core_zero_address() {
+        let mut state = state();
+
+        state.ekubo_oracle_adapter.set_ekubo_core(Zero::zero());
     }
 
     #[test]
@@ -156,8 +233,7 @@ mod test_ekubo_oracle_adapter {
 
         let token_class = common::declare_token();
         let quote_tokens = common::quote_tokens(Option::Some(token_class));
-        let mock_ekubo = ekubo_utils::mock_extension_deploy(Option::None, Option::Some(token_class), quote_tokens);
-        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
+        let (mock_ekubo, _) = wire(ref state, Option::Some(token_class), quote_tokens);
         state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
 
         let eth = common::eth_token_deploy(Option::Some(token_class));
@@ -229,8 +305,7 @@ mod test_ekubo_oracle_adapter {
     ) -> (IMockEkuboOracleExtensionDispatcher, Span<ContractAddress>, ContractAddress) {
         let token_class = common::declare_token();
         let quote_tokens = common::quote_tokens(Option::Some(token_class));
-        let mock_ekubo = ekubo_utils::mock_extension_deploy(Option::None, Option::Some(token_class), quote_tokens);
-        state.ekubo_oracle_adapter.set_oracle_extension(mock_ekubo.contract_address);
+        let (mock_ekubo, _) = wire(ref state, Option::Some(token_class), quote_tokens);
         state.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
         state.ekubo_oracle_adapter.set_twap_duration(LONG_TWAP_DURATION);
 

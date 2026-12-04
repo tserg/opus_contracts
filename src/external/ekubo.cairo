@@ -87,12 +87,14 @@ pub mod ekubo {
         ref self: ContractState,
         admin: ContractAddress,
         oracle_extension: ContractAddress,
+        ekubo_core: ContractAddress,
         twap_duration: u64,
         quote_tokens: Span<ContractAddress>,
     ) {
         self.access_control.initializer(admin, Option::Some(ekubo_roles::ADMIN));
 
         self.ekubo_oracle_adapter.set_oracle_extension(oracle_extension);
+        self.ekubo_oracle_adapter.set_ekubo_core(ekubo_core);
         self.ekubo_oracle_adapter.set_twap_duration(twap_duration);
         self.ekubo_oracle_adapter.set_quote_tokens(quote_tokens);
     }
@@ -103,6 +105,10 @@ pub mod ekubo {
 
     #[abi(embed_v0)]
     impl IEkuboOracleAdapterImpl of IEkuboOracleAdapter<ContractState> {
+        fn get_ekubo_core(self: @ContractState) -> ContractAddress {
+            self.ekubo_oracle_adapter.get_ekubo_core().contract_address
+        }
+
         fn get_oracle_extension(self: @ContractState) -> ContractAddress {
             self.ekubo_oracle_adapter.get_oracle_extension().contract_address
         }

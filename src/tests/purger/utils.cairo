@@ -371,6 +371,7 @@ pub mod purger_utils {
         // exactly (the same values the retired v1 fixture seeded)
         seer_utils::refresh_independent_feeds(seer, *yangs.at(0), seer_utils::ETH_INIT_PRICE.into());
         seer_utils::refresh_independent_feeds(seer, *yangs.at(1), seer_utils::WBTC_INIT_PRICE.into());
+        common::grant_role_for_address(seer.contract_address, seer_roles::PURGER, common::SEER_ADMIN);
         cheat_caller_address(seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         seer.update_prices();
 

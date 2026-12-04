@@ -63,7 +63,7 @@ pub mod seer_roles {
     pub const SET_YANG_ADAPTER_CLASS: u128 = 4;
     pub const UPDATE_PRICES: u128 = 8;
 
-    pub const ADMIN: u128 = SET_CLASS_ADAPTER + SET_GUARD_PARAMS + SET_YANG_ADAPTER_CLASS + UPDATE_PRICES;
+    pub const ADMIN: u128 = SET_CLASS_ADAPTER + SET_GUARD_PARAMS + SET_YANG_ADAPTER_CLASS;
     pub const PURGER: u128 = UPDATE_PRICES;
 }
 
