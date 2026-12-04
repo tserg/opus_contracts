@@ -22,11 +22,12 @@ pub trait IEkuboOracle<TContractState> {
 #[starknet::contract]
 pub mod ekubo {
     use access_control::access_control_component;
+    use core::num::traits::Zero;
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::external::roles::ekubo_roles;
     use opus::types::{AssetInfo, QuoteTokenInfo, RawPrices, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
-    use opus::utils::math::convert_ekubo_oracle_price_to_wad;
+    use opus::utils::math::checked_convert_ekubo_oracle_price_to_wad;
     use starknet::ContractAddress;
     use wadray::Wad;
     use super::IEkuboOracle;
@@ -162,7 +163,16 @@ pub mod ekubo {
             for pair in pairs {
                 let TokenPair { asset, asset_decimals, counterpart, counterpart_decimals }: TokenPair = *pair;
                 let price_x128: u256 = oracle_extension.get_price_x128_over_last(asset, counterpart, duration);
-                pair_prices.append(convert_ekubo_oracle_price_to_wad(price_x128, asset_decimals, counterpart_decimals));
+                let pair_price: Wad = checked_convert_ekubo_oracle_price_to_wad(
+                    price_x128, asset_decimals, counterpart_decimals,
+                )
+                    .unwrap_or(Zero::zero());
+
+                if pair_price.is_zero() {
+                    self.ekubo_oracle_adapter.log_unusable_quote_leg(asset, counterpart, duration, price_x128);
+                }
+
+                pair_prices.append(pair_price);
             }
 
             (raw_prices, pair_prices.span())

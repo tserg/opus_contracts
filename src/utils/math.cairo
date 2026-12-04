@@ -1,8 +1,8 @@
-use core::num::traits::{Pow, WideMul, Zero};
+use core::num::traits::{CheckedAdd, CheckedMul, Pow, WideMul, Zero};
 use wadray::{RAY_ONE, Ray, WAD_DECIMALS, Wad, rmul_rw, u128_rdiv, u128_rmul};
 
 // The Gate, the Sentinel and the Transmuters compile `fixed_point_to_wad` and `wad_to_fixed_point`
-// as deployed, so both stay unchanged; the oracle stack converts with `pragma_price_to_wad`
+// as deployed, so both stay unchanged; the oracle stack converts with `checked_pragma_price_to_wad`
 pub fn fixed_point_to_wad(n: u128, decimals: u8) -> Wad {
     assert(decimals <= WAD_DECIMALS, 'More than 18 decimals');
     let scale: u128 = 10_u128.pow((WAD_DECIMALS - decimals).into());
@@ -39,14 +39,36 @@ pub fn scale_wad_by_ratio(lhs: Wad, numerator: Wad, denominator: Wad) -> Wad {
     scaled.into()
 }
 
+// The largest price the oracle stack treats as usable, as the raw value of a Wad: 10^12 whole
+// units. The Seer scales a candidate by the gate's asset amount per yang, which exceeds one, so a
+// price near the Wad ceiling would overflow that product; a larger reading is an unusable
+// magnitude, not a price
+pub const MAX_USABLE_PRICE: u128 = 10_u128.pow(30);
+
 // See https://docs.ekubo.org/integration-guides/reference/reading-pool-price
 // for conversion of x128 values from the Ekubo Core. However, take note that
 // Ekubo oracle extension already gives the squared price.
-pub fn convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decimals: u8) -> Wad {
+//
+// `None` for a price that fits no Wad or exceeds `MAX_USABLE_PRICE`: a pool parked at an extreme
+// tick must read as an unusable price, never abort the update for every yang
+pub fn checked_convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decimals: u8) -> Option<Wad> {
     // n * 10^(18 + base - quote) / 2^128, exactly and without a 256-bit division: the high limb
     // scales directly, and the low limb contributes the high limb of its 256-bit product
     let scale: u128 = pow10(WAD_DECIMALS + base_decimals - quote_decimals);
-    (n.high * scale + n.low.wide_mul(scale).high).into()
+    let high: u256 = n.high.wide_mul(scale);
+    if high.high.is_non_zero() {
+        return Option::None;
+    }
+
+    let wad: Option<u128> = high.low.checked_add(n.low.wide_mul(scale).high);
+    match wad {
+        Option::Some(wad) => { if wad <= MAX_USABLE_PRICE {
+            Option::Some(wad.into())
+        } else {
+            Option::None
+        } },
+        Option::None => Option::None,
+    }
 }
 
 // A 0.128 fixed-point fraction, for Ekubo's values e.g. pool fee (1% is 2^128 / 100), as a Ray:
@@ -55,13 +77,25 @@ pub fn x128_to_ray(n: u128) -> Ray {
     n.wide_mul(RAY_ONE).high.into()
 }
 
-// Pragma reports a price in fixed point with `decimals` decimals
+// Pragma reports a price in fixed point with `decimals` decimals. `None` for decimals past 18 or
+// for a magnitude that fits no Wad or exceeds `MAX_USABLE_PRICE`, which only a faulty reading
+// carries: the caller reports it as it reports an invalid reading
 #[inline(always)]
-pub fn pragma_price_to_wad(price: u128, decimals: u32) -> Wad {
-    let decimals: u8 = decimals.try_into().unwrap();
-    assert(decimals <= WAD_DECIMALS, 'More than 18 decimals');
+pub fn checked_pragma_price_to_wad(price: u128, decimals: u32) -> Option<Wad> {
+    if decimals > WAD_DECIMALS.into() {
+        return Option::None;
+    }
 
-    (price * pow10(WAD_DECIMALS - decimals)).into()
+    let scale: u128 = pow10(WAD_DECIMALS - decimals.try_into().unwrap());
+    let wad: Option<u128> = price.checked_mul(scale);
+    match wad {
+        Option::Some(wad) => { if wad <= MAX_USABLE_PRICE {
+            Option::Some(wad.into())
+        } else {
+            Option::None
+        } },
+        Option::None => Option::None,
+    }
 }
 
 // Deviation test used by the oracle stack: true iff `a` differs from `reference` by more

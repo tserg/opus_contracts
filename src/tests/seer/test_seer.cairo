@@ -4,7 +4,8 @@ mod test_seer {
     use opus::core::roles::seer_roles;
     use opus::core::seer::seer as seer_contract;
     use opus::core::shrine::shrine::TIME_INTERVAL as SHRINE_INTERVAL;
-    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
+    use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait, ekubo as ekubo_contract};
     use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
     use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
@@ -13,6 +14,7 @@ mod test_seer {
     use opus::interfaces::ISentinel::ISentinelDispatcherTrait;
     use opus::interfaces::IShrine::IShrineDispatcherTrait;
     use opus::mock::mock_ekubo_core::IMockEkuboCoreDispatcherTrait;
+    use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcherTrait;
     use opus::mock::mock_pragma::IMockPragmaDispatcherTrait;
     use opus::tests::common;
     use opus::tests::external::utils::{ekubo_utils, pragma_utils};
@@ -23,6 +25,7 @@ mod test_seer {
     use opus::types::{
         AssetInfo, BoundDirective, ConsecutiveClamps, GuardParams, RawPrices, YangAdapterClass, YangSuspensionStatus,
     };
+    use opus::utils::ekubo_oracle_adapter::ekubo_oracle_adapter_component;
     use opus::utils::price_guard::{IPriceGuardDispatcher, IPriceGuardDispatcherTrait, price_guard_component};
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, EventSpyTrait, cheat_caller_address, spy_events,
@@ -919,6 +922,97 @@ mod test_seer {
                     price_update_event(
                         cfg, cfg.independent, cfg.eth, expected_stored, expected_candidate, BoundDirective::Standard,
                     ),
+                ],
+            );
+    }
+
+    fn unusable_oracle_token_price(
+        cfg: SeerTestConfig, quote_token: ContractAddress, duration: u64, price_x128: u256,
+    ) -> (ContractAddress, ekubo_contract::Event) {
+        (
+            cfg.ekubo,
+            ekubo_contract::Event::EkuboOracleAdapterEvent(
+                ekubo_oracle_adapter_component::Event::UnusableOracleTokenPrice(
+                    ekubo_oracle_adapter_component::UnusableOracleTokenPrice { quote_token, duration, price_x128 },
+                ),
+            ),
+        )
+    }
+
+    fn unusable_quote_leg(
+        cfg: SeerTestConfig, caller: ContractAddress, base: ContractAddress, price_x128: u256,
+    ) -> (ContractAddress, ekubo_contract::Event) {
+        let quote: ContractAddress = ekubo_utils::oracle_token(cfg.mock_ext);
+        (
+            cfg.ekubo,
+            ekubo_contract::Event::EkuboOracleAdapterEvent(
+                ekubo_oracle_adapter_component::Event::UnusableQuoteLeg(
+                    ekubo_oracle_adapter_component::UnusableQuoteLeg {
+                        caller, base, quote, duration: SPOT_TWAP_DURATION, price_x128,
+                    },
+                ),
+            ),
+        )
+    }
+
+    // A quote leg parked past every bound — an empty pool moved to an extreme tick — is outvoted
+    // by the median as a zero leg is, and the update completes for every yang, where the unchecked
+    // conversion aborted it. The leg is reported at each window
+    #[test]
+    fn test_update_outvotes_quote_leg_past_usable_magnitude() {
+        let cfg = setup_synced();
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(cfg.mock_ext);
+        let usdc: ContractAddress = *cfg.quote_tokens.at(1);
+
+        common::advance_intervals(1);
+        seer_utils::refresh_independent(cfg, cfg.eth, seer_utils::ETH_INIT_PRICE.into());
+        seer_utils::refresh_independent(cfg, cfg.wbtc, seer_utils::WBTC_INIT_PRICE.into());
+        let extreme: u256 = 340282367_u256 * ekubo_utils::TWO_POW_128;
+        cfg.mock_ext.next_get_price_x128_over_last_for_period(oracle_token, usdc, SPOT_TWAP_DURATION, extreme);
+        cfg
+            .mock_ext
+            .next_get_price_x128_over_last_for_period(oracle_token, usdc, seer_utils::EKUBO_TWAP_DURATION, extreme);
+
+        let mut spy = spy_events();
+        ITaskDispatcher { contract_address: cfg.seer.contract_address }.execute_task();
+
+        assert_eq!(current_price(cfg, cfg.eth), seer_utils::ETH_INIT_PRICE.into(), "eth price moved");
+        assert_eq!(current_price(cfg, cfg.wbtc), seer_utils::WBTC_INIT_PRICE.into(), "wbtc price moved");
+        assert_eq!(current_price(cfg, cfg.lords), seer_utils::LORDS_INIT_PRICE.into(), "lords price moved");
+        spy
+            .assert_emitted(
+                @array![
+                    unusable_oracle_token_price(cfg, usdc, SPOT_TWAP_DURATION, extreme),
+                    unusable_oracle_token_price(cfg, usdc, seer_utils::EKUBO_TWAP_DURATION, extreme),
+                ],
+            );
+
+        // the Purger's entry point completes too
+        update_prices(cfg);
+    }
+
+    // An asset leg is priced with the decimals of the class adapter that fetches it, so a report of
+    // an unusable asset leg in an update names that adapter as its caller
+    #[test]
+    fn test_update_reports_asset_legs_under_their_class_adapter() {
+        let cfg = setup_synced();
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(cfg.mock_ext);
+
+        common::advance_intervals(1);
+        seer_utils::refresh_independent(cfg, cfg.eth, seer_utils::ETH_INIT_PRICE.into());
+        seer_utils::refresh_independent(cfg, cfg.wbtc, seer_utils::WBTC_INIT_PRICE.into());
+        let high: u256 = 1000000000000000000000000_u256 * ekubo_utils::TWO_POW_128;
+        cfg.mock_ext.next_get_price_x128_over_last_for_period(cfg.eth, oracle_token, SPOT_TWAP_DURATION, high);
+        cfg.mock_ext.next_get_price_x128_over_last_for_period(cfg.lords, oracle_token, SPOT_TWAP_DURATION, high);
+
+        let mut spy = spy_events();
+        ITaskDispatcher { contract_address: cfg.seer.contract_address }.execute_task();
+
+        spy
+            .assert_emitted(
+                @array![
+                    unusable_quote_leg(cfg, cfg.independent, cfg.eth, high),
+                    unusable_quote_leg(cfg, cfg.native, cfg.lords, high),
                 ],
             );
     }

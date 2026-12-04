@@ -16,15 +16,15 @@ pub trait IEkuboOracleAdapter<TContractState> {
 #[starknet::component]
 pub mod ekubo_oracle_adapter_component {
     use core::integer::u512;
-    use core::num::traits::{WideMul, Zero};
+    use core::num::traits::{Bounded, WideMul, Zero};
     use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::types::{AssetInfo, MedianOracleTokenPrice, QuoteTokenInfo};
-    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, median_of_three};
+    use opus::utils::math::{checked_convert_ekubo_oracle_price_to_wad, median_of_three};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
-    use starknet::{ContractAddress, get_block_timestamp};
+    use starknet::{ContractAddress, get_block_timestamp, get_caller_address};
     use wadray::{WAD_DECIMALS, Wad};
 
     //
@@ -38,6 +38,9 @@ pub mod ekubo_oracle_adapter_component {
 
     // A price of exactly one, as an x128 ratio
     const ONE_X128: u256 = 0x100000000000000000000000000000000;
+
+    // Stands in for an oracle token price that no Wad may hold, above every convertible one
+    const UNCONVERTIBLE_WAD_PRICE: u128 = Bounded::<u128>::MAX;
 
     //
     // Storage
@@ -71,6 +74,8 @@ pub mod ekubo_oracle_adapter_component {
     pub enum Event {
         QuoteTokensUpdated: QuoteTokensUpdated,
         TwapDurationUpdated: TwapDurationUpdated,
+        UnusableOracleTokenPrice: UnusableOracleTokenPrice,
+        UnusableQuoteLeg: UnusableQuoteLeg,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -82,6 +87,22 @@ pub mod ekubo_oracle_adapter_component {
     pub struct TwapDurationUpdated {
         pub old_duration: u64,
         pub new_duration: u64,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct UnusableOracleTokenPrice {
+        pub quote_token: ContractAddress,
+        pub duration: u64,
+        pub price_x128: u256,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct UnusableQuoteLeg {
+        pub caller: ContractAddress,
+        pub base: ContractAddress,
+        pub quote: ContractAddress,
+        pub duration: u64,
+        pub price_x128: u256,
     }
 
     //
@@ -170,12 +191,30 @@ pub mod ekubo_oracle_adapter_component {
                         .pop_front()
                         .unwrap();
                     let price_in_oracle_token: u256 = price_x128(oracle_extension, address, oracle_token, *duration);
-                    let quote: u256 = mul_x128(price_in_oracle_token, oracle_token_price);
-                    median_quotes.append(convert_ekubo_oracle_price_to_wad(quote, decimals, quote_decimals));
+                    let quote: Wad = compose_quote(price_in_oracle_token, oracle_token_price, decimals, quote_decimals);
+
+                    // A missing quote is named for monitoring; the raw reading distinguishes a
+                    // pair without data from one parked past the usable bound
+                    if quote.is_zero() {
+                        self.log_unusable_quote_leg(address, oracle_token, *duration, price_in_oracle_token);
+                    }
+
+                    median_quotes.append(quote);
                 }
                 median_quotes_per_asset.append(median_quotes.span());
             }
             median_quotes_per_asset.span()
+        }
+
+        // The caller supplies the decimals the leg was priced with, so the report names the caller
+        fn log_unusable_quote_leg(
+            ref self: ComponentState<TContractState>,
+            base: ContractAddress,
+            quote: ContractAddress,
+            duration: u64,
+            price_x128: u256,
+        ) {
+            self.emit(UnusableQuoteLeg { caller: get_caller_address(), base, quote, duration, price_x128 });
         }
 
         // Zeroes the cached medians at each of `durations`, so an update that clears them once its batches are done
@@ -252,7 +291,27 @@ pub mod ekubo_oracle_adapter_component {
                 let prices: (u256, u256, u256) = read_oracle_token_prices(
                     oracle_extension, oracle_token, quote_tokens, duration,
                 );
-                let (price, quote_decimals): (u256, u8) = select_median_oracle_token_price(prices, quote_tokens);
+                let wad_prices: (Wad, Wad, Wad) = oracle_token_wad_prices(prices, quote_tokens);
+
+                // A leg whose Wad price is zero or unconvertible is no price: the median outvotes one such leg,
+                // and the reading is named for monitoring. The quote tokens and their decimals are configured,
+                // so the report holds for any caller
+                let (first, second, third): (u256, u256, u256) = prices;
+                let (first_wad_price, second_wad_price, third_wad_price): (Wad, Wad, Wad) = wad_prices;
+                let mut legs: Span<(u256, Wad)> = array![
+                    (first, first_wad_price), (second, second_wad_price), (third, third_wad_price),
+                ]
+                    .span();
+                for quote_token in quote_tokens {
+                    let (price_x128, wad_price): (u256, Wad) = *legs.pop_front().unwrap();
+                    if is_unusable_wad_price(wad_price) {
+                        self.emit(UnusableOracleTokenPrice { quote_token: *quote_token.address, duration, price_x128 });
+                    }
+                }
+
+                let (price, quote_decimals): (u256, u8) = select_median_oracle_token_price(
+                    prices, wad_prices, quote_tokens,
+                );
                 self
                     .median_oracle_token_price
                     .write(duration, MedianOracleTokenPrice { timestamp: now, price, quote_decimals });
@@ -276,26 +335,36 @@ pub mod ekubo_oracle_adapter_component {
         )
     }
 
-    // The oracle token's median price across `quote_tokens`, with the decimals of the quote token it is priced in.
-    // The prices are ranked as Wads, each restated at its quote token's decimals; the oracle token's own decimals
-    // scale all three alike, so 18, EKUBO's, stands in for them
-    fn select_median_oracle_token_price(prices: (u256, u256, u256), quote_tokens: Span<QuoteTokenInfo>) -> (u256, u8) {
+    // Each leg's price restated as a Wad at its quote token's decimals, so that legs in quote tokens of different
+    // decimals compare. The oracle token's own decimals scale all three alike, so 18, EKUBO's, stands in for them
+    fn oracle_token_wad_prices(prices: (u256, u256, u256), quote_tokens: Span<QuoteTokenInfo>) -> (Wad, Wad, Wad) {
         let (first, second, third): (u256, u256, u256) = prices;
-        let first_decimals: u8 = (*quote_tokens[0]).decimals;
-        let second_decimals: u8 = (*quote_tokens[1]).decimals;
-        let third_decimals: u8 = (*quote_tokens[2]).decimals;
+        (
+            oracle_token_wad_price(first, (*quote_tokens[0]).decimals),
+            oracle_token_wad_price(second, (*quote_tokens[1]).decimals),
+            oracle_token_wad_price(third, (*quote_tokens[2]).decimals),
+        )
+    }
 
-        let first_wad_price: Wad = convert_ekubo_oracle_price_to_wad(first, WAD_DECIMALS, first_decimals);
-        let second_wad_price: Wad = convert_ekubo_oracle_price_to_wad(second, WAD_DECIMALS, second_decimals);
-        let third_wad_price: Wad = convert_ekubo_oracle_price_to_wad(third, WAD_DECIMALS, third_decimals);
-        let median_wad_price: Wad = median_of_three((first_wad_price, second_wad_price, third_wad_price));
+    fn is_unusable_wad_price(wad_price: Wad) -> bool {
+        wad_price.is_zero() || wad_price == UNCONVERTIBLE_WAD_PRICE.into()
+    }
+
+    // The oracle token's median price across `quote_tokens` by Wad price, with the decimals of the quote token it is
+    // priced in
+    fn select_median_oracle_token_price(
+        prices: (u256, u256, u256), wad_prices: (Wad, Wad, Wad), quote_tokens: Span<QuoteTokenInfo>,
+    ) -> (u256, u8) {
+        let (first, second, third): (u256, u256, u256) = prices;
+        let (first_wad_price, second_wad_price, _): (Wad, Wad, Wad) = wad_prices;
+        let median_wad_price: Wad = median_of_three(wad_prices);
 
         if median_wad_price == first_wad_price {
-            (first, first_decimals)
+            (first, (*quote_tokens[0]).decimals)
         } else if median_wad_price == second_wad_price {
-            (second, second_decimals)
+            (second, (*quote_tokens[1]).decimals)
         } else {
-            (third, third_decimals)
+            (third, (*quote_tokens[2]).decimals)
         }
     }
 
@@ -314,15 +383,9 @@ pub mod ekubo_oracle_adapter_component {
         let (first, second, third): (u256, u256, u256) = oracle_token_prices;
 
         (
-            convert_ekubo_oracle_price_to_wad(
-                mul_x128(price_in_oracle_token, first), asset.decimals, (*quote_tokens[0]).decimals,
-            ),
-            convert_ekubo_oracle_price_to_wad(
-                mul_x128(price_in_oracle_token, second), asset.decimals, (*quote_tokens[1]).decimals,
-            ),
-            convert_ekubo_oracle_price_to_wad(
-                mul_x128(price_in_oracle_token, third), asset.decimals, (*quote_tokens[2]).decimals,
-            ),
+            compose_quote(price_in_oracle_token, first, asset.decimals, (*quote_tokens[0]).decimals),
+            compose_quote(price_in_oracle_token, second, asset.decimals, (*quote_tokens[1]).decimals),
+            compose_quote(price_in_oracle_token, third, asset.decimals, (*quote_tokens[2]).decimals),
         )
     }
 
@@ -339,12 +402,32 @@ pub mod ekubo_oracle_adapter_component {
         oracle_extension.get_price_x128_over_last(base, quote, duration)
     }
 
-    // The product of two x128 ratios. It stays below 2^256 while the composed price lies within
-    // Ekubo's tick range; beyond it, the extension's own quote of the pair reverts, and so does this
-    fn mul_x128(lhs: u256, rhs: u256) -> u256 {
+    // The product of two x128 ratios, or `None` once it exceeds 2^256: the extension's own quote of
+    // such a pair reverts, so the composed price lies past every pool's range
+    fn mul_x128(lhs: u256, rhs: u256) -> Option<u256> {
         let product: u512 = lhs.wide_mul(rhs);
-        assert(product.limb3.is_zero(), 'EOC: Quote out of range');
+        if product.limb3.is_non_zero() {
+            return Option::None;
+        }
 
-        u256 { low: product.limb1, high: product.limb2 }
+        Option::Some(u256 { low: product.limb1, high: product.limb2 })
+    }
+
+    // An asset's quote from its price in the oracle token and the oracle token's price in a quote
+    // token. A quote that cannot be composed, or whose magnitude no Wad may hold, is a missing
+    // quote: zero, as an empty pair reads
+    fn compose_quote(price_in_oracle_token: u256, oracle_token_price: u256, decimals: u8, quote_decimals: u8) -> Wad {
+        match mul_x128(price_in_oracle_token, oracle_token_price) {
+            Option::Some(quote) => checked_convert_ekubo_oracle_price_to_wad(quote, decimals, quote_decimals)
+                .unwrap_or(Zero::zero()),
+            Option::None => Zero::zero(),
+        }
+    }
+
+    // The oracle token's price in a quote token as a Wad, for comparing legs only: an unconvertible price takes the
+    // highest Wad price, so the other two legs outvote it as they do a zero one
+    fn oracle_token_wad_price(price: u256, quote_decimals: u8) -> Wad {
+        checked_convert_ekubo_oracle_price_to_wad(price, WAD_DECIMALS, quote_decimals)
+            .unwrap_or(UNCONVERTIBLE_WAD_PRICE.into())
     }
 }

@@ -157,9 +157,9 @@ pub mod ekubo_utils {
     // Helpers
     //
 
-    // Exact inverse of `convert_ekubo_oracle_price_to_wad`: the returned x128 value converts
-    // back to exactly `price` (ceiling division; the scale is always below 2^128, so the
-    // rounding error vanishes under the final floor division).
+    // Exact inverse of `checked_convert_ekubo_oracle_price_to_wad`, below its usable bound: the
+    // returned x128 value converts back to exactly `price` (ceiling division; the scale is always
+    // below 2^128, so the rounding error vanishes under the final floor division).
     pub fn wad_to_x128(price: Wad, base_decimals: u8, quote_decimals: u8) -> u256 {
         let wad_scale: u256 = WAD_SCALE.into();
         let scale: u256 = if quote_decimals <= base_decimals {

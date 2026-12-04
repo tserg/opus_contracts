@@ -481,6 +481,88 @@ mod test_independent_adapter {
         }
     }
 
+    // A reading valid by sources and freshness can still carry a magnitude no Wad may hold, or
+    // decimals past 18: reported as Pragma gave it, as an invalid one is, and the Ekubo leg prices.
+    // Before the checked conversion this aborted the update for every yang
+    #[test]
+    fn test_fetch_valid_reading_past_usable_magnitude_prices_from_ekubo() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let ekubo_price: Wad = (2000 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
+
+        let readings: Span<(u128, u32)> = array![
+            (10000000000000000000000000000000_u128, 18), // past the usable bound, though it fits a Wad
+            (Bounded::<u128>::MAX, PRAGMA_DECIMALS.into()), // past the Wad ceiling itself
+            (WAD_ONE, 19) // decimals past 18
+        ]
+            .span();
+        for reading in readings {
+            let (pragma_price, pragma_decimals): (u128, u32) = *reading;
+            let response = PragmaPricesResponse {
+                price: pragma_price,
+                decimals: pragma_decimals,
+                last_updated_timestamp: get_block_timestamp(),
+                num_sources_aggregated: pragma_utils::DEFAULT_NUM_SOURCES,
+                expiration_timestamp: Option::None,
+            };
+            cfg.mock_pragma.next_get_data(ETH_USD_PAIR_ID, response);
+            let mut spy = spy_events();
+
+            let result = common::fetch_one(adapter, cfg.eth).unwrap();
+            assert_eq!(result, (ekubo_price, BoundDirective::UpFrozen), "wrong result");
+
+            spy
+                .assert_emitted(
+                    @array![
+                        (
+                            cfg.independent,
+                            independent_contract::Event::InvalidSpotPriceUpdate(
+                                independent_contract::InvalidSpotPriceUpdate {
+                                    pair_id: ETH_USD_PAIR_ID,
+                                    aggregation_mode: AggregationMode::Median,
+                                    pragma_price,
+                                    pragma_decimals,
+                                    pragma_last_updated_ts: get_block_timestamp(),
+                                    pragma_num_sources: pragma_utils::DEFAULT_NUM_SOURCES,
+                                },
+                            ),
+                        ),
+                    ],
+                );
+        }
+    }
+
+    // A TWAP whose magnitude no Wad may hold reads as zero, which prices from the Ekubo leg as a
+    // reading without a usable TWAP does. Before the checked conversion this aborted the update
+    #[test]
+    fn test_fetch_twap_past_usable_magnitude_prices_from_ekubo() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let price: Wad = (2000 * WAD_ONE).into();
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, price, get_block_timestamp());
+        cfg.mock_pragma.next_calculate_twap(ETH_USD_PAIR_ID, (100000000000000000000000_u128, PRAGMA_DECIMALS.into()));
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, price);
+        let mut spy = spy_events();
+
+        let result = common::fetch_one(adapter, cfg.eth).unwrap();
+        assert_eq!(result, (price, BoundDirective::UpFrozen), "wrong result");
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::InvalidTwapPriceUpdate(
+                            independent_contract::InvalidTwapPriceUpdate {
+                                pair_id: ETH_USD_PAIR_ID, aggregation_mode: AggregationMode::Median,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
     // A zero TWAP is no price, as Pragma's TWAP is zero only if every checkpoint in its window is: the
     // reading is invalid though the spot prices agree, and the Ekubo leg prices with the upside frozen
     #[test]

@@ -2,7 +2,7 @@ mod test_ekubo {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::Zero;
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
-    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait};
+    use opus::external::ekubo::{IEkuboOracleDispatcher, IEkuboOracleDispatcherTrait, ekubo as ekubo_contract};
     use opus::external::roles::ekubo_roles;
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::tests::common;
@@ -12,7 +12,7 @@ mod test_ekubo {
     use opus::utils::ekubo_oracle_adapter::{
         IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait, ekubo_oracle_adapter_component,
     };
-    use snforge_std::{CheatSpan, cheat_caller_address};
+    use snforge_std::{CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events};
     use starknet::ContractAddress;
     use wadray::{WAD_ONE, Wad};
 
@@ -112,9 +112,25 @@ mod test_ekubo {
         ekubo_utils::set_wad_prices_for_period(mock_ekubo, eth, quote_tokens, legs, ekubo_utils::EKUBO_TWAP_DURATION);
 
         // both windows' medians are median(0, 1000, 1010) = 1000 = min of the non-zero legs
+        let mut spy = spy_events();
         let raw_prices: RawPrices = fetch_eth_raw_prices(oracle, eth);
         let expected = RawPrices { spot: (1000 * WAD_ONE).into(), twap: (1000 * WAD_ONE).into() };
         assert_eq!(raw_prices, expected, "wrong zero-leg medians");
+
+        // the quote pool without data is named at each window
+        let unusable = |duration: u64| {
+            (
+                ekubo,
+                ekubo_contract::Event::EkuboOracleAdapterEvent(
+                    ekubo_oracle_adapter_component::Event::UnusableOracleTokenPrice(
+                        ekubo_oracle_adapter_component::UnusableOracleTokenPrice {
+                            quote_token: *quote_tokens.at(0), duration, price_x128: Zero::zero(),
+                        },
+                    ),
+                ),
+            )
+        };
+        spy.assert_emitted(@array![unusable(SPOT_TWAP_DURATION), unusable(ekubo_utils::EKUBO_TWAP_DURATION)]);
     }
 
     // Dead pairs in different windows do not compound: a missing spot quote only dents the spot
@@ -222,6 +238,10 @@ mod test_ekubo {
             TokenPair { asset: eth, asset_decimals: 18, counterpart: *quote_tokens.at(0), counterpart_decimals: 18 },
         ]
             .span();
+        // the decimals are the caller's, so a report of an unpriced pair names the caller
+        let caller: ContractAddress = 'class adapter'.try_into().unwrap();
+        let mut spy = spy_events();
+        cheat_caller_address(ekubo, caller, CheatSpan::TargetCalls(1));
         let (_, pair_prices): (Span<RawPrices>, Span<Wad>) = ekubo_oracle
             .fetch_raw_prices_and_pair_prices(array![].span(), pairs, SPOT_TWAP_DURATION);
         assert_eq!(
@@ -229,6 +249,26 @@ mod test_ekubo {
             array![(1001 * WAD_ONE).into(), Zero::zero(), (1000 * WAD_ONE).into()].span(),
             "wrong pair prices",
         );
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        ekubo,
+                        ekubo_contract::Event::EkuboOracleAdapterEvent(
+                            ekubo_oracle_adapter_component::Event::UnusableQuoteLeg(
+                                ekubo_oracle_adapter_component::UnusableQuoteLeg {
+                                    caller,
+                                    base: eth,
+                                    quote: wbtc,
+                                    duration: SPOT_TWAP_DURATION,
+                                    price_x128: Zero::zero(),
+                                },
+                            ),
+                        ),
+                    ),
+                ],
+            );
     }
 
     fn fetch_eth_raw_prices(oracle: IEkuboOracleDispatcher, eth: ContractAddress) -> RawPrices {

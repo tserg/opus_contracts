@@ -650,10 +650,10 @@ mod test_native_adapter {
         assert_eq!(state.last_obs_ts, 0, "wrong obs ts");
     }
 
-    // A reference pool drained (or uninitialized) after pinning: a zero sqrt_ratio read
-    // makes the fetch a missed update, not a panic
+    // A reference pool drained (or uninitialized) after pinning: the zero reference price reads as
+    // a divergence, so the asset still prices from its Ekubo leg with its upside frozen
     #[test]
-    fn test_fetch_zero_reference_price_err() {
+    fn test_fetch_zero_reference_price_degrades() {
         let cfg: NativeTestConfig = native_utils::native_deploy();
         let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
         let pool: PoolKey = native_utils::setup_eth(cfg);
@@ -663,9 +663,28 @@ mod test_native_adapter {
 
         cfg.mock_core.set_pool_price(pool, Zero::zero());
 
-        let result = common::fetch_one(adapter, cfg.eth);
-        assert(result.is_err(), 'fetch should fail');
-        assert_eq!(result.unwrap_err(), 'NAT: Invalid reference price', "wrong err");
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
+        assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
+        assert_eq!(directive, BoundDirective::UpFrozen, "zero reference should degrade");
+    }
+
+    // A reference pool parked at Core's maximum price composes a reference price no Wad may hold:
+    // an unusable magnitude is a divergence too, never an abort of the update
+    #[test]
+    fn test_fetch_extreme_reference_price_degrades() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
+        let pool: PoolKey = native_utils::setup_eth(cfg);
+
+        let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
+        assert_eq!(directive, BoundDirective::DownAccelerated, "setup not sustained");
+
+        // Core's maximum sqrt ratio: its square, shifted right by 128, passes every bound
+        cfg.mock_core.set_pool_price(pool, 6277100250585753475930931601400621808602321654880405518632);
+
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
+        assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
+        assert_eq!(directive, BoundDirective::UpFrozen, "extreme reference should degrade");
     }
 
     //

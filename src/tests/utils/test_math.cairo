@@ -1,67 +1,67 @@
 mod test_math {
     use core::cmp::{max, min};
     use core::num::traits::{Bounded, Pow, Zero};
-    use opus::tests::common::assert_equalish;
     use opus::utils::math::{
-        convert_ekubo_oracle_price_to_wad, deviation_exceeds, median_of_three, pragma_price_to_wad, scale_wad_by_ratio,
-        x128_to_ray,
+        MAX_USABLE_PRICE, checked_convert_ekubo_oracle_price_to_wad, checked_pragma_price_to_wad, deviation_exceeds,
+        median_of_three, scale_wad_by_ratio, x128_to_ray,
     };
-    use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
+    use wadray::{RAY_ONE, RAY_PERCENT, Ray, WAD_ONE, Wad};
 
+    // Each expected value is Python's `int(Decimal(n) / 2**128 * 10**(18 + base - quote))` for the
+    // x128 price `n`: the exact floor, which the conversion returns to the wei
     #[test]
-    fn test_convert_ekubo_oracle_price_to_wad() {
-        let error_margin: Wad = 200_u128.into();
-
+    fn test_checked_convert_ekubo_oracle_price_to_wad() {
         // First segment: base asset decimals (18) >= quote asset decimals
 
         // 18 decimals
         let x128_val: u256 = 340351451218700252552422283729072753607;
-        let actual: Wad = convert_ekubo_oracle_price_to_wad(x128_val, 18, 18);
-        let expected: Wad = 1000203020504373800_u128.into();
-        assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #1');
+        let actual: Wad = checked_convert_ekubo_oracle_price_to_wad(x128_val, 18, 18).unwrap();
+        let expected: Wad = 1000203020504373769_u128.into();
+        assert_eq!(actual, expected, "wrong x128 -> wad #1");
 
         let x128_val: u256 = 339351451218700252552422283729072753607;
-        let actual: Wad = convert_ekubo_oracle_price_to_wad(x128_val, 18, 18);
-        let expected: Wad = 997264284627318000_u128.into();
-        assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #2');
+        let actual: Wad = checked_convert_ekubo_oracle_price_to_wad(x128_val, 18, 18).unwrap();
+        let expected: Wad = 997264284627318050_u128.into();
+        assert_eq!(actual, expected, "wrong x128 -> wad #2");
 
         // 6 decimals
         let x128_val: u256 = 340245254854570020996364378;
-        let actual: Wad = convert_ekubo_oracle_price_to_wad(x128_val, 18, 6);
-        let expected: Wad = 999890937439091300_u128.into();
-        assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #3');
+        let actual: Wad = checked_convert_ekubo_oracle_price_to_wad(x128_val, 18, 6).unwrap();
+        let expected: Wad = 999890937439091385_u128.into();
+        assert_eq!(actual, expected, "wrong x128 -> wad #3");
 
         let x128_val: u256 = 341245254854570020996364378;
-        let actual: Wad = convert_ekubo_oracle_price_to_wad(x128_val, 18, 6);
-        let expected: Wad = 1002829673316147100_u128.into();
-        assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #4');
+        let actual: Wad = checked_convert_ekubo_oracle_price_to_wad(x128_val, 18, 6).unwrap();
+        let expected: Wad = 1002829673316147103_u128.into();
+        assert_eq!(actual, expected, "wrong x128 -> wad #4");
 
         // Second segment: base asset decimals < quote asset decimals (18)
 
         // 6 decimals
         let x128_val: u256 = 88397018286004152788406389410990271944458724276;
-        let actual = convert_ekubo_oracle_price_to_wad(x128_val, 6, 18);
+        let actual = checked_convert_ekubo_oracle_price_to_wad(x128_val, 6, 18).unwrap();
         let expected: Wad = 259775489061830_u128.into(); // USDC/ETH price: 0.00025...
-        assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #5');
+        assert_eq!(actual, expected, "wrong x128 -> wad #5");
 
         // 8 decimals
         let x128_val: u256 = 91518349125612368443571711893252661971104731310540;
-        let actual = convert_ekubo_oracle_price_to_wad(x128_val, 8, 18);
+        let actual = checked_convert_ekubo_oracle_price_to_wad(x128_val, 8, 18).unwrap();
         let expected: Wad = 26894825598434793657_u128.into(); // WBTC/ETH price: 26.89...
-        assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #6');
+        assert_eq!(actual, expected, "wrong x128 -> wad #6");
 
         // 18 decimals
         let x128_val: u256 = 50675139689807561015903026885413648;
-        let actual = convert_ekubo_oracle_price_to_wad(x128_val, 18, 18);
+        let actual = checked_convert_ekubo_oracle_price_to_wad(x128_val, 18, 18).unwrap();
         let expected: Wad = 148920851081247_u128.into(); // STRK/ETH price: 0.00014...
-        assert_equalish(actual, expected, error_margin, 'wrong x128 -> wad #7');
+        assert_eq!(actual, expected, "wrong x128 -> wad #7");
     }
 
     // The table-and-limbs conversion equals the plain formula n * 10^(18 + base - quote) / 2^128
     // for every pair of decimals up to 18, at limb-extreme prices: one wei, a full low limb, the
-    // first high-limb bit, and the widest price that still converts to a wad at the 10^36 scale
+    // first high-limb bit, and the widest price that stays below the usable bound at the 10^36
+    // scale. A price whose plain value passes the bound converts to `None` at every scale
     #[test]
-    fn test_convert_ekubo_oracle_price_to_wad_every_decimals_pair() {
+    fn test_checked_convert_ekubo_oracle_price_to_wad_every_decimals_pair() {
         let two_pow_128: u256 = 0x100000000000000000000000000000000;
         let prices: Span<u256> = array![1, two_pow_128 - 1, two_pow_128, 340 * two_pow_128 - 1].span();
 
@@ -70,11 +70,26 @@ mod test_math {
             let mut quote_decimals: u8 = 0;
             while quote_decimals != 19 {
                 let scale: u256 = 10_u256.pow((18 + base_decimals - quote_decimals).into());
-                for price in prices {
-                    let expected: u128 = (*price * scale / two_pow_128).try_into().unwrap();
-                    let converted: u128 = convert_ekubo_oracle_price_to_wad(*price, base_decimals, quote_decimals)
-                        .into();
-                    assert_eq!(converted, expected, "conversion differs from the plain formula");
+                let widest_usable: u256 = MAX_USABLE_PRICE.into() * two_pow_128 / scale;
+                let mut candidates: Array<u256> = Default::default();
+                candidates.append(*prices.at(0));
+                candidates.append(*prices.at(1));
+                candidates.append(*prices.at(2));
+                candidates.append(*prices.at(3));
+                candidates.append(widest_usable);
+                for price in candidates.span() {
+                    let plain: u256 = *price * scale / two_pow_128;
+                    let converted: Option<u128> =
+                        match checked_convert_ekubo_oracle_price_to_wad(*price, base_decimals, quote_decimals) {
+                        Option::Some(wad) => Option::Some(wad.into()),
+                        Option::None => Option::None,
+                    };
+                    if plain <= MAX_USABLE_PRICE.into() {
+                        let expected: u128 = plain.try_into().unwrap();
+                        assert_eq!(converted, Option::Some(expected), "conversion differs from the plain formula");
+                    } else {
+                        assert_eq!(converted, Option::None, "a magnitude past the bound converted");
+                    }
                 }
                 quote_decimals += 1;
             }
@@ -82,26 +97,62 @@ mod test_math {
         }
     }
 
+    // The usable bound is a ceiling on the whole price: the raw value that converts to exactly
+    // `MAX_USABLE_PRICE` still converts, the step above it does not, and a magnitude past the Wad
+    // ceiling overflows the limbs rather than the bound
+    #[test]
+    fn test_checked_convert_ekubo_oracle_price_to_wad_bounds_magnitude() {
+        let two_pow_128: u256 = 0x100000000000000000000000000000000;
+
+        // at 18/18 the raw ratio converts one for one into the Wad's raw value
+        let at_bound: u256 = 10_u256.pow(12) * two_pow_128;
+        assert_eq!(
+            checked_convert_ekubo_oracle_price_to_wad(at_bound, 18, 18),
+            Option::Some(MAX_USABLE_PRICE.into()),
+            "the bound itself should convert",
+        );
+        assert(
+            checked_convert_ekubo_oracle_price_to_wad(at_bound + two_pow_128, 18, 18).is_none(), 'one above the bound',
+        );
+
+        assert(
+            checked_convert_ekubo_oracle_price_to_wad(Bounded::<u256>::MAX, 18, 18).is_none(), 'past the Wad ceiling',
+        );
+    }
+
     // A scale past 10^36 means a token past 18 decimals, which configuration rejects everywhere
     #[test]
     #[should_panic(expected: 'pow10 out of range')]
-    fn test_convert_ekubo_oracle_price_to_wad_more_than_18_decimals_fail() {
-        let _wad: Wad = convert_ekubo_oracle_price_to_wad(0x100000000000000000000000000000000, 19, 0);
+    fn test_checked_convert_ekubo_oracle_price_to_wad_more_than_18_decimals_fail() {
+        let _wad: Option<Wad> = checked_convert_ekubo_oracle_price_to_wad(0x100000000000000000000000000000000, 19, 0);
     }
 
-    // Every decimals up to 18 scales by exactly 10^(18 - decimals), with the largest price that
-    // still fits a wad at 0 decimals
+    // Every decimals up to 18 scales by exactly 10^(18 - decimals): the largest price whose
+    // scaled value stays at the bound converts to exactly the bound, and one unit of price above
+    // it does not
     #[test]
-    fn test_pragma_price_to_wad_every_decimals() {
-        let price: u128 = 340282366920938463463;
-
+    fn test_checked_pragma_price_to_wad_every_decimals() {
         let mut decimals: u32 = 0;
         while decimals != 19 {
             let scale: u128 = 10_u128.pow(18 - decimals);
-            assert_eq!(pragma_price_to_wad(price, decimals), (price * scale).into(), "price scaled wrongly");
+            let at_bound: u128 = MAX_USABLE_PRICE / scale;
+            assert_eq!(
+                checked_pragma_price_to_wad(at_bound, decimals),
+                Option::Some((at_bound * scale).into()),
+                "price scaled wrongly",
+            );
+            assert(checked_pragma_price_to_wad(at_bound + 1, decimals).is_none(), 'past usable bound');
             decimals += 1;
         }
     }
+
+    // Decimals past 18 come only from a faulty reading and read as unusable, at any magnitude
+    #[test]
+    fn test_checked_pragma_price_to_wad_more_than_18_decimals() {
+        assert(checked_pragma_price_to_wad(WAD_ONE, 19).is_none(), 'decimals past 18');
+        assert(checked_pragma_price_to_wad(1, Bounded::<u32>::MAX).is_none(), 'decimals at u32 max');
+    }
+
 
     // Every order of three values, ties included, against the closed form max(min(a, b), min(max(a, b), c))
     #[test]

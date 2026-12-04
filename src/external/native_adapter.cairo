@@ -34,7 +34,7 @@ pub mod native_adapter {
     use opus::types::ekubo::{PoolKey, PoolPrice};
     use opus::types::{AssetInfo, BoundDirective, RawPrices, ReferencePool, ReferencePoolState, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
-    use opus::utils::math::{convert_ekubo_oracle_price_to_wad, deviation_exceeds, x128_to_ray};
+    use opus::utils::math::{checked_convert_ekubo_oracle_price_to_wad, deviation_exceeds, x128_to_ray};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
@@ -362,7 +362,7 @@ pub mod native_adapter {
                         match pessimistic_price(*raw_prices.pop_front().unwrap()) {
                             Result::Ok(price) => {
                                 let pending: ReferencePoolCheck = ReferencePoolCheck { asset, price, reference_pool };
-                                self.reference_pool_check(ekubo_core, pending, extension_price, now_ts)
+                                Result::Ok(self.reference_pool_check(ekubo_core, pending, extension_price, now_ts))
                             },
                             Result::Err(error) => Result::Err(error),
                         }
@@ -402,7 +402,7 @@ pub mod native_adapter {
             pending: ReferencePoolCheck,
             extension_price: Wad,
             now_ts: u64,
-        ) -> Result<(Wad, BoundDirective), felt252> {
+        ) -> (Wad, BoundDirective) {
             let ReferencePoolCheck { asset, price, reference_pool }: ReferencePoolCheck = pending;
             let pool_key: PoolKey = reference_pool.pool_key;
 
@@ -435,15 +435,13 @@ pub mod native_adapter {
             // immediately (unlike liveness, which requires REQUIRED_LIVE_OBS consecutive
             // live observations to confirm)
             let reference_price: Wad = self.reference_pool_spot_wad(ekubo_core, reference_pool, asset);
-            if reference_price.is_zero() {
-                return Result::Err('NAT: Invalid reference price');
-            }
 
             // Arbitrage closes a gap between the venues only once it exceeds the reference pool's
             // fee, so the pool sits up to its fee away from the market with no one to correct it:
-            // the tolerance is EPSILON on top of the fee. A zero extension price (no data for the
-            // pair) deviates from any positive reference by 100% of it, beyond any tolerance, so
-            // it needs no separate zero check
+            // the tolerance is EPSILON on top of the fee. No separate zero check is needed: a zero
+            // price on either side is 100% away from the other, beyond the tolerance. The extension
+            // price is zero when the pair has no data; the reference price is zero when its pool is
+            // uninitialized or drained, or its price is too large to convert
             let tolerance: Ray = EPSILON.into() + x128_to_ray(pool_key.fee);
             let agree: bool = !deviation_exceeds(extension_price, reference_price, tolerance);
             if !agree {
@@ -466,14 +464,14 @@ pub mod native_adapter {
             } else {
                 BoundDirective::UpFrozen
             };
-            Result::Ok((price, directive))
+            (price, directive)
         }
 
         // Spot price of `asset` in the reference pool's other token, in Wad.
         // Ekubo Core's `sqrt_ratio` is sqrt(token1/token0) in raw units as a Q64.128-style
         // value (< 2^192); squaring and shifting right by 128 yields the x128 raw ratio the
         // shared converter expects, scaled by the token decimals cached at configuration.
-        // Returns 0 for an uninitialized pool or a zero intermediate.
+        // Returns 0 for an uninitialized pool, a zero intermediate, or a magnitude no Wad may hold
         fn reference_pool_spot_wad(
             self: @ContractState,
             ekubo_core: IEkuboCoreDispatcher,
@@ -494,13 +492,15 @@ pub mod native_adapter {
             let token1_decimals: u8 = reference_pool.token1_decimals;
 
             if asset == pool.token0 {
-                convert_ekubo_oracle_price_to_wad(price_x128, token0_decimals, token1_decimals)
+                checked_convert_ekubo_oracle_price_to_wad(price_x128, token0_decimals, token1_decimals)
+                    .unwrap_or(Zero::zero())
             } else {
                 // the pool price is asset-per-token0; convert it to the wad price of token0
                 // denominated in `asset` (normal orientation), then invert into asset-per-quote
-                let quote_in_asset: Wad = convert_ekubo_oracle_price_to_wad(
+                let quote_in_asset: Wad = checked_convert_ekubo_oracle_price_to_wad(
                     price_x128, token0_decimals, token1_decimals,
-                );
+                )
+                    .unwrap_or(Zero::zero());
                 if quote_in_asset.is_zero() {
                     return Zero::zero();
                 }

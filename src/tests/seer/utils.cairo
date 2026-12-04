@@ -340,7 +340,7 @@ pub mod seer_utils {
         PoolKey { token0, token1, fee: 0, tick_spacing: REF_POOL_TICK_SPACING, extension: REF_POOL_EXTENSION }
     }
 
-    // Inverse of opus::utils::math::convert_ekubo_oracle_price_to_wad
+    // Inverse of opus::utils::math::checked_convert_ekubo_oracle_price_to_wad, below its usable bound
     pub fn wad_to_x128(price: Wad, base_decimals: u8, quote_decimals: u8) -> u256 {
         let price_u256: u256 = price.into();
         if quote_decimals <= base_decimals {

@@ -38,7 +38,7 @@ pub mod independent_adapter {
         PriceValidityThresholds, TwapReading,
     };
     use opus::types::{AssetInfo, BoundDirective, RawPrices};
-    use opus::utils::math::{deviation_exceeds, pragma_price_to_wad};
+    use opus::utils::math::{checked_pragma_price_to_wad, deviation_exceeds};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
@@ -378,50 +378,60 @@ pub mod independent_adapter {
                 spot_oracle, distinct_pairs.span(),
             );
 
-            // Each distinct pair's Pragma spot and pessimistic prices, or `None` if its reading is invalid. A reading
-            // is converted to a Wad only once it is valid: an invalid one can carry any price and any number of
-            // decimals, and a conversion that overflows would abort the update for every yang
+            // Each distinct pair's Pragma spot and pessimistic prices, or `None` if its reading is
+            // invalid or its magnitude unusable. A reading is converted only once it is valid, and
+            // a conversion that overflows is reported as Pragma gave it, like an invalid one: the
+            // asset prices from the Ekubo leg, and no conversion aborts the update for every yang
             let mut pragma_readings: Array<Option<(Wad, Wad)>> = Default::default();
             for pair_settings in distinct_pairs {
                 let spot_response: PragmaPricesResponse = *spot_responses.pop_front().unwrap();
 
-                let pragma_reading: Option<(Wad, Wad)> = if is_valid_price_update(
+                let spot_price: Option<Wad> = if is_valid_price_update(
                     spot_response, price_validity_thresholds, block_timestamp,
                 ) {
-                    let twap_price: Wad = self
-                        .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
+                    checked_pragma_price_to_wad(spot_response.price, spot_response.decimals)
+                } else {
+                    Option::None
+                };
 
-                    // A zero TWAP would zero the candidate while the spot prices decide agreement, so it could
-                    // reach the Shrine unguarded under `Exempt`. A zero spot price remains a price: it never
-                    // agrees with the Ekubo leg, so the guard walks it down under `Standard`
-                    if twap_price.is_zero() {
+                let pragma_reading: Option<(Wad, Wad)> = match spot_price {
+                    Option::Some(spot_price) => {
+                        let twap_price: Wad = self
+                            .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
+
+                        // A zero TWAP would zero the candidate while the spot prices decide
+                        // agreement, so it could reach the Shrine unguarded under `Exempt`. A zero
+                        // spot price remains a price: it never agrees with the Ekubo leg, so the
+                        // guard walks it down under `Standard`
+                        if twap_price.is_zero() {
+                            self
+                                .emit(
+                                    InvalidTwapPriceUpdate {
+                                        pair_id: pair_settings.pair_id,
+                                        aggregation_mode: pair_settings.aggregation_mode,
+                                    },
+                                );
+
+                            Option::None
+                        } else {
+                            Option::Some((spot_price, min(spot_price, twap_price)))
+                        }
+                    },
+                    Option::None => {
                         self
                             .emit(
-                                InvalidTwapPriceUpdate {
-                                    pair_id: pair_settings.pair_id, aggregation_mode: pair_settings.aggregation_mode,
+                                InvalidSpotPriceUpdate {
+                                    pair_id: pair_settings.pair_id,
+                                    aggregation_mode: pair_settings.aggregation_mode,
+                                    pragma_price: spot_response.price,
+                                    pragma_decimals: spot_response.decimals,
+                                    pragma_last_updated_ts: spot_response.last_updated_timestamp,
+                                    pragma_num_sources: spot_response.num_sources_aggregated,
                                 },
                             );
 
                         Option::None
-                    } else {
-                        let spot_price: Wad = pragma_price_to_wad(spot_response.price, spot_response.decimals);
-
-                        Option::Some((spot_price, min(spot_price, twap_price)))
-                    }
-                } else {
-                    self
-                        .emit(
-                            InvalidSpotPriceUpdate {
-                                pair_id: pair_settings.pair_id,
-                                aggregation_mode: pair_settings.aggregation_mode,
-                                pragma_price: spot_response.price,
-                                pragma_decimals: spot_response.decimals,
-                                pragma_last_updated_ts: spot_response.last_updated_timestamp,
-                                pragma_num_sources: spot_response.num_sources_aggregated,
-                            },
-                        );
-
-                    Option::None
+                    },
                 };
                 pragma_readings.append(pragma_reading);
             }
@@ -557,7 +567,9 @@ pub mod independent_adapter {
             let window_start: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
             let (pragma_twap, decimals): (u128, u32) = twap_oracle
                 .calculate_twap(data_type, pair_settings.aggregation_mode, PRAGMA_TWAP_DURATION, window_start);
-            let twap: Wad = pragma_price_to_wad(pragma_twap, decimals);
+            // A TWAP whose magnitude no Wad may hold reads as zero, which the caller already
+            // treats as a reading without a usable TWAP
+            let twap: Wad = checked_pragma_price_to_wad(pragma_twap, decimals).unwrap_or(Zero::zero());
 
             // The window starts at the last checkpoint at or before `window_start`, so it moves on once
             // `window_start` reaches the next one
