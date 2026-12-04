@@ -295,7 +295,9 @@ pub mod ekubo_oracle_adapter_component {
 
                 // A leg whose Wad price is zero or unconvertible is no price: the median outvotes one such leg,
                 // and the reading is named for monitoring. The quote tokens and their decimals are configured,
-                // so the report holds for any caller
+                // so the report holds for any caller. A quote pool without liquidity is not such a leg: Ekubo
+                // Core keeps its last tick, which anyone can move for free, so whoever moves it picks which live
+                // leg is the median. Every quote token is configured with an oracle pool that has liquidity
                 let (first, second, third): (u256, u256, u256) = prices;
                 let (first_wad_price, second_wad_price, third_wad_price): (Wad, Wad, Wad) = wad_prices;
                 let mut legs: Span<(u256, Wad)> = array![
@@ -392,7 +394,11 @@ pub mod ekubo_oracle_adapter_component {
     // `base`'s price in `quote` over the last `duration` seconds, as an x128 ratio. Composition pairs
     // the oracle token with itself when it is the asset (the EKUBO yang) or a quote token, and no
     // pool pairs a token with itself: the extension would revert ('Pool not initialized') and abort
-    // the whole update. Exactly one leaves those quotes at the oracle pool's own price, bit for bit
+    // the whole update. Exactly one leaves those quotes at the oracle pool's own price, bit for bit.
+    // The extension itself can revert ('TICK_MAGNITUDE') for a pool held at an extreme tick for the whole
+    // window, aborting the update for every yang. An empty pool can be held there for free, so every quote
+    // token and every asset is configured with an oracle pool that has liquidity; checking that liquidity at
+    // every update would cost an Ekubo Core read per pool, more than it saves
     fn price_x128(
         oracle_extension: IEkuboOracleExtensionDispatcher, base: ContractAddress, quote: ContractAddress, duration: u64,
     ) -> u256 {

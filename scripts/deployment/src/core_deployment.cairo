@@ -338,7 +338,9 @@ pub fn deploy_gate(
 }
 
 // `quote_tokens` are the three stable quote tokens the oracle extension is read against
-// (addresses::mainnet::{DAI, USDC, USDT} on mainnet; mock mintables on devnet).
+// (addresses::mainnet::{DAI, USDC, USDT} on mainnet; mock mintables on devnet). Each needs an
+// EKUBO oracle pool with liquidity, which is why mainnet quotes through native USDC and not the
+// bridged USDC.e: anyone can move an empty pool's tick for free.
 // Note that this works only for mainnet because Sepolia only has USDC and USDT so we are
 // unable to have 3 quote tokens in the first place.
 pub fn deploy_ekubo(

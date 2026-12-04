@@ -175,7 +175,13 @@ pub mod mainnet {
     pub const DAI: ContractAddress = 0x05574eb6b8789a91466f902c380d978e472db68170ff82a5b650b95a58ddf4ad
         .try_into()
         .unwrap();
-    pub const USDC: ContractAddress = 0x053c91253bc9682c04929ca02ed00b3e423f6710d2ee7e0d5ebb06f3ecf368a8
+    // Circle's native USDC, a quote token: https://developers.circle.com/stablecoins/usdc-contract-addresses
+    pub const USDC: ContractAddress = 0x033068f6539f8e6e6b131e6b2b814e6c34a5224bc66947c47dab9dfee93b35fb
+        .try_into()
+        .unwrap();
+    // Bridged USDC (USDC.e). Its EKUBO oracle pool held no liquidity in December 2026, and anyone can move an
+    // empty pool's tick for free, so it is not a quote token
+    pub const USDC_E: ContractAddress = 0x053c91253bc9682c04929ca02ed00b3e423f6710d2ee7e0d5ebb06f3ecf368a8
         .try_into()
         .unwrap();
     pub const USDT: ContractAddress = 0x068f5c6a61780768455de69077e07e89787839bf8166decfbf92b645209c0fb8

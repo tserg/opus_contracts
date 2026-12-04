@@ -225,9 +225,10 @@ pub struct AssetInfo {
 
 // An asset's prices from the Ekubo oracle with no pessimism applied: its median quote across the quote tokens over the
 // spot window and over the TWAP duration. A zero (missing) quote participates in its window's median unchanged (median
-// of {0, a, b} = min(a, b)), so a single dead pair cannot poison a window, and a zero price means at least two of the
-// window's quotes are missing. A quote past the usable bound is the same: it counts as the highest, the median outvotes
-// it as it does a zero one, and a price it carries reads zero
+// of {0, a, b} = min(a, b)), so a single pair without data cannot poison a window, and a zero price means at least two
+// of the window's quotes are missing. A quote past the usable bound is the same: it counts as the highest, the median
+// outvotes it as it does a zero one, and a price it carries reads zero. A pool without liquidity is neither: it reads
+// its last tick, which anyone can move for free, so its quote votes
 #[derive(Copy, Debug, Drop, PartialEq, Serde)]
 pub struct RawPrices {
     pub spot: Wad,

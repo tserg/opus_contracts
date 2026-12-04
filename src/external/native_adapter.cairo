@@ -234,7 +234,10 @@ pub mod native_adapter {
             // Every update prices the asset and its agreement leg in one call with the other Native assets, and
             // the call reverts for a price the extension cannot read, aborting the update for every yang. A price
             // read as zero leaves the asset unpriced, or its agreement leg divergent at every update. Both fail
-            // here instead
+            // here instead. The probe cannot tell an empty oracle pool from a live one: Ekubo Core keeps an empty
+            // pool's last tick, which anyone can move for free, and the agreement leg composed through it then
+            // decides the check. The reference pool's other token is configured with an oracle pool that has
+            // liquidity
             let pair: TokenPair = agreement_pair(asset, reference_pool);
             let (raw_prices, pair_prices): (Span<RawPrices>, Span<Wad>) = self
                 .ekubo_oracle

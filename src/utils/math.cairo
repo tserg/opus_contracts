@@ -49,8 +49,9 @@ pub const MAX_USABLE_PRICE: u128 = 10_u128.pow(30);
 // for conversion of x128 values from the Ekubo Core. However, take note that
 // Ekubo oracle extension already gives the squared price.
 //
-// `None` for a price that fits no Wad or exceeds `MAX_USABLE_PRICE`: a pool parked at an extreme
-// tick must read as an unusable price, never abort the update for every yang
+// `None` for a price that fits no Wad or exceeds `MAX_USABLE_PRICE`, as a reading from a pool parked
+// at an extreme tick does: it reads as an unusable price instead of aborting the update for every yang.
+// A pool held there for the whole window makes the extension revert before any conversion
 pub fn checked_convert_ekubo_oracle_price_to_wad(n: u256, base_decimals: u8, quote_decimals: u8) -> Option<Wad> {
     // n * 10^(18 + base - quote) / 2^128, exactly and without a 256-bit division: the high limb
     // scales directly, and the low limb contributes the high limb of its 256-bit product
