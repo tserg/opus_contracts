@@ -848,6 +848,84 @@ mod test_independent_adapter {
         assert_eq!(fetch_eth_price(cfg), second_twap, "TWAP not read when the window moved");
     }
 
+    // `before` ETH/USD checkpoints a minute apart up to the TWAP window's start, the last of them the
+    // window's first, and `after` more a minute apart inside the window
+    fn mock_eth_window_checkpoints(cfg: IndependentTestConfig, before: u64, after: u64) {
+        let window_start: u64 = get_block_timestamp() - independent_contract::PRAGMA_TWAP_DURATION;
+        let mut timestamp: u64 = window_start - before * 60;
+        for _ in 0..before + after {
+            timestamp += 60;
+            cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, timestamp);
+        }
+    }
+
+    // Calls to Pragma's TWAP within the test's last call, the fetch
+    fn count_twap_reads_in_fetch(cfg: IndependentTestConfig) -> u32 {
+        let trace: CallTrace = get_call_trace();
+        let fetch_call: @CallTrace = trace.nested_calls.at(trace.nested_calls.len() - 1);
+        assert_eq!(*fetch_call.entry_point.entry_point_selector, selector!("fetch"), "not the fetch call");
+
+        count_calls(fetch_call, cfg.mock_pragma.contract_address, selector!("calculate_twap"))
+    }
+
+    // A window with more checkpoints after its first than the adapter reads is not read, as its read
+    // could take more gas than a transaction may use: the spot price is the candidate, under `Standard`
+    // though the venues agree, and the window is reported with both its ends
+    #[test]
+    fn test_fetch_skips_twap_of_window_past_checkpoint_cap() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
+        mock_eth_window_checkpoints(cfg, 1, cap + 1);
+        let spot: Wad = (2000 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+        mock_eth_spot_and_twap(cfg, spot, (1900 * WAD_ONE).into());
+
+        let mut spy = spy_events();
+        let result = common::fetch_one(IClassAdapterDispatcher { contract_address: cfg.independent }, cfg.eth);
+        assert_eq!(result.unwrap(), (spot, BoundDirective::Standard), "wrong result past the cap");
+        assert_eq!(count_twap_reads_in_fetch(cfg), 0, "window past the cap read");
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::TwapWindowCheckpointsExceeded(
+                            independent_contract::TwapWindowCheckpointsExceeded {
+                                pair_id: ETH_USD_PAIR_ID,
+                                aggregation_mode: AggregationMode::Median,
+                                window_start_index: 0,
+                                latest_checkpoint_index: cap + 1,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    // A window at the cap is read, however many checkpoints precede its start
+    #[test]
+    fn test_fetch_reads_twap_of_window_at_checkpoint_cap() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
+        mock_eth_window_checkpoints(cfg, cap + 1, cap);
+        let spot: Wad = (2000 * WAD_ONE).into();
+        let twap: Wad = (1900 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+        mock_eth_spot_and_twap(cfg, spot, twap);
+
+        let mut spy = spy_events();
+        let result = common::fetch_one(IClassAdapterDispatcher { contract_address: cfg.independent }, cfg.eth);
+        assert_eq!(result.unwrap(), (twap, BoundDirective::Exempt), "wrong result at the cap");
+        assert_eq!(count_twap_reads_in_fetch(cfg), 1, "window at the cap not read once");
+
+        let events = spy.get_events().emitted_by(cfg.independent).events;
+        for emitted in events.span() {
+            let (_, event) = emitted;
+            assert(*event.keys.at(0) != selector!("TwapWindowCheckpointsExceeded"), 'window at the cap reported');
+        }
+    }
+
     //
     // Tests - configuration validation (ported from the retired standalone Pragma adapter)
     //

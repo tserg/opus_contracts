@@ -52,6 +52,11 @@ pub mod independent_adapter {
 
     pub const PRAGMA_TWAP_DURATION: u64 = 7 * 24 * 60 * 60;
 
+    // Pragma's TWAP reads each checkpoint in its window with a call of its own, and
+    // anyone may add a checkpoint every two seconds, so a flooded window could take more gas than a
+    // transaction may use. A window with more checkpoints after its first is not read.
+    pub const MAX_TWAP_WINDOW_CHECKPOINTS: u64 = 100;
+
     // there are sanity bounds for settable values, i.e. they can never
     // be set outside of this hardcoded range
     // the range is [lower, upper]
@@ -126,6 +131,7 @@ pub mod independent_adapter {
         InvalidTwapPriceUpdate: InvalidTwapPriceUpdate,
         PairSettingsUpdated: PairSettingsUpdated,
         PriceValidityThresholdsUpdated: PriceValidityThresholdsUpdated,
+        TwapWindowCheckpointsExceeded: TwapWindowCheckpointsExceeded,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -184,6 +190,15 @@ pub mod independent_adapter {
         #[key]
         pub pair_id: felt252,
         pub aggregation_mode: AggregationMode,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct TwapWindowCheckpointsExceeded {
+        #[key]
+        pub pair_id: felt252,
+        pub aggregation_mode: AggregationMode,
+        pub window_start_index: u64,
+        pub latest_checkpoint_index: u64,
     }
 
     //
@@ -378,11 +393,11 @@ pub mod independent_adapter {
                 spot_oracle, distinct_pairs.span(),
             );
 
-            // Each distinct pair's Pragma spot and pessimistic prices, or `None` if its reading is
-            // invalid or its magnitude unusable. A reading is converted only once it is valid, and
-            // a conversion that overflows is reported as Pragma gave it, like an invalid one: the
-            // asset prices from the Ekubo leg, and no conversion aborts the update for every yang
-            let mut pragma_readings: Array<Option<(Wad, Wad)>> = Default::default();
+            // Each distinct pair's Pragma spot and pessimistic prices, and whether it has a TWAP, or `None`
+            // if its reading is invalid or its magnitude unusable. A reading is converted only once it is
+            // valid, and a conversion that overflows is reported as Pragma gave it, like an invalid one:
+            // the asset prices from the Ekubo leg, and no conversion aborts the update for every yang
+            let mut pragma_readings: Array<Option<(Wad, Wad, bool)>> = Default::default();
             for pair_settings in distinct_pairs {
                 let spot_response: PragmaPricesResponse = *spot_responses.pop_front().unwrap();
 
@@ -394,27 +409,33 @@ pub mod independent_adapter {
                     Option::None
                 };
 
-                let pragma_reading: Option<(Wad, Wad)> = match spot_price {
+                let pragma_reading: Option<(Wad, Wad, bool)> = match spot_price {
                     Option::Some(spot_price) => {
-                        let twap_price: Wad = self
+                        let twap_price: Option<Wad> = self
                             .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
 
-                        // A zero TWAP would zero the candidate while the spot prices decide
-                        // agreement, so it could reach the Shrine unguarded under `Exempt`. A zero
-                        // spot price remains a price: it never agrees with the Ekubo leg, so the
-                        // guard walks it down under `Standard`
-                        if twap_price.is_zero() {
-                            self
-                                .emit(
-                                    InvalidTwapPriceUpdate {
-                                        pair_id: pair_settings.pair_id,
-                                        aggregation_mode: pair_settings.aggregation_mode,
-                                    },
-                                );
+                        match twap_price {
+                            Option::Some(twap_price) => {
+                                // A zero TWAP would zero the candidate while the spot prices decide
+                                // agreement, so it could reach the Shrine unguarded under `Exempt`. A
+                                // zero spot price remains a price: it never agrees with the Ekubo leg,
+                                // so the guard walks it down under `Standard`
+                                if twap_price.is_zero() {
+                                    self
+                                        .emit(
+                                            InvalidTwapPriceUpdate {
+                                                pair_id: pair_settings.pair_id,
+                                                aggregation_mode: pair_settings.aggregation_mode,
+                                            },
+                                        );
 
-                            Option::None
-                        } else {
-                            Option::Some((spot_price, min(spot_price, twap_price)))
+                                    Option::None
+                                } else {
+                                    Option::Some((spot_price, min(spot_price, twap_price), true))
+                                }
+                            },
+                            // A window too full to read leaves the spot price as the candidate
+                            Option::None => Option::Some((spot_price, spot_price, false)),
                         }
                     },
                     Option::None => {
@@ -473,7 +494,7 @@ pub mod independent_adapter {
 
                 let result: Result<(Wad, BoundDirective), felt252> = match *pragma_readings.at(pair_index) {
                     Option::Some((
-                        pragma_spot_price, pragma_pessimistic_price,
+                        pragma_spot_price, pragma_pessimistic_price, has_twap,
                     )) => {
                         // Agreement is judged on the spot prices alone: each pessimistic price also takes a TWAP,
                         // and the two TWAPs' windows differ (7 days for Pragma), so they lag a move by different
@@ -486,8 +507,12 @@ pub mod independent_adapter {
                             self.emit(EpsilonExceeded { asset, pragma_spot_price, ekubo_spot_price });
 
                             BoundDirective::Standard
-                        } else {
+                        } else if has_twap {
                             BoundDirective::Exempt
+                        } else {
+                            // Only a candidate that takes the TWAP may skip the guard; the spot price
+                            // alone is bounded however closely the venues agree
+                            BoundDirective::Standard
                         };
 
                         Result::Ok((pragma_pessimistic_price, directive))
@@ -546,14 +571,15 @@ pub mod independent_adapter {
         }
 
         // A pair's TWAP depends only on the checkpoints at the two ends of its window, so its last reading
-        // stands until Pragma adds a checkpoint or the window's start reaches the next one
+        // stands until Pragma adds a checkpoint or the window's start reaches the next one. `None` for a
+        // window with more than `MAX_TWAP_WINDOW_CHECKPOINTS` checkpoints after its first, which is not read
         fn read_twap_price(
             ref self: ContractState,
             spot_oracle: IPragmaSpotOracleDispatcher,
             twap_oracle: IPragmaTwapOracleDispatcher,
             pair_settings: PairSettings,
             block_timestamp: u64,
-        ) -> Wad {
+        ) -> Option<Wad> {
             let pair: (felt252, AggregationMode) = (pair_settings.pair_id, pair_settings.aggregation_mode);
             let data_type: DataType = DataType::SpotEntry(pair_settings.pair_id);
             let (latest_checkpoint_index, _): (u64, bool) = spot_oracle
@@ -561,27 +587,42 @@ pub mod independent_adapter {
             let last_reading: TwapReading = self.twap_readings.read(pair);
             if last_reading.latest_checkpoint_index == latest_checkpoint_index
                 && block_timestamp < last_reading.valid_until {
-                return last_reading.twap;
+                return Option::Some(last_reading.twap);
             }
 
+            // The window starts at the last checkpoint at or before `window_start`, so it moves on once
+            // `window_start` reaches the next one
             let window_start: u64 = block_timestamp - PRAGMA_TWAP_DURATION;
+            let (_, window_start_index): (Checkpoint, u64) = spot_oracle
+                .get_last_checkpoint_before(data_type, window_start, pair_settings.aggregation_mode);
+
+            if latest_checkpoint_index - window_start_index > MAX_TWAP_WINDOW_CHECKPOINTS {
+                self
+                    .emit(
+                        TwapWindowCheckpointsExceeded {
+                            pair_id: pair_settings.pair_id,
+                            aggregation_mode: pair_settings.aggregation_mode,
+                            window_start_index,
+                            latest_checkpoint_index,
+                        },
+                    );
+
+                return Option::None;
+            }
+
             let (pragma_twap, decimals): (u128, u32) = twap_oracle
                 .calculate_twap(data_type, pair_settings.aggregation_mode, PRAGMA_TWAP_DURATION, window_start);
             // A TWAP whose magnitude no Wad may hold reads as zero, which the caller already
             // treats as a reading without a usable TWAP
             let twap: Wad = checked_pragma_price_to_wad(pragma_twap, decimals).unwrap_or(Zero::zero());
 
-            // The window starts at the last checkpoint at or before `window_start`, so it moves on once
-            // `window_start` reaches the next one
-            let (_, window_start_index): (Checkpoint, u64) = spot_oracle
-                .get_last_checkpoint_before(data_type, window_start, pair_settings.aggregation_mode);
             let next_checkpoint: Checkpoint = spot_oracle
                 .get_checkpoint(data_type, window_start_index + 1, pair_settings.aggregation_mode);
             let valid_until: u64 = next_checkpoint.timestamp + PRAGMA_TWAP_DURATION;
 
             self.twap_readings.write(pair, TwapReading { twap, latest_checkpoint_index, valid_until });
 
-            twap
+            Option::Some(twap)
         }
     }
 
