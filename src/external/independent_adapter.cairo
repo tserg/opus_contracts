@@ -411,6 +411,11 @@ pub mod independent_adapter {
 
                 let pragma_reading: Option<(Wad, Wad, bool)> = match spot_price {
                     Option::Some(spot_price) => {
+                        // The pessimistic price takes Pragma's TWAP, which holds each checkpoint's value until the
+                        // next, and anyone may add a checkpoint at a time of their choosing, on as few sources as
+                        // Pragma's threshold allows, so checkpoints timed at dips lower the TWAP. Every checkpoint
+                        // still holds a price Pragma reported in the window. A check on the TWAP's gap below spot
+                        // was excluded because the TWAP is expected to deviate from spot in most cases.
                         let twap_price: Option<Wad> = self
                             .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
 
@@ -509,8 +514,8 @@ pub mod independent_adapter {
                             BoundDirective::Standard
                         } else if has_twap {
                             // Spot agreement grants Exempt at any depth of the asset's Ekubo oracle pool, so moving a
-                            // thin pool to match a wrong low Pragma print stores that print whole. A wrong Pragma print 
-                            // that passes validity is rare, and a depth check would cost an Ekubo Core read per asset 
+                            // thin pool to match a wrong low Pragma print stores that print whole. A wrong Pragma print
+                            // that passes validity is rare, and a depth check would cost an Ekubo Core read per asset
                             // at every update, more than it saves
                             BoundDirective::Exempt
                         } else {
