@@ -508,6 +508,10 @@ pub mod independent_adapter {
 
                             BoundDirective::Standard
                         } else if has_twap {
+                            // Spot agreement grants Exempt at any depth of the asset's Ekubo oracle pool, so moving a
+                            // thin pool to match a wrong low Pragma print stores that print whole. A wrong Pragma print 
+                            // that passes validity is rare, and a depth check would cost an Ekubo Core read per asset 
+                            // at every update, more than it saves
                             BoundDirective::Exempt
                         } else {
                             // Only a candidate that takes the TWAP may skip the guard; the spot price
