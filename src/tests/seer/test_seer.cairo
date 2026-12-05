@@ -186,7 +186,9 @@ mod test_seer {
     fn test_update_prices_clears_cached_oracle_token_prices() {
         let cfg = setup_synced();
         let oracle_token: ContractAddress = ekubo_utils::oracle_token(cfg.mock_ext);
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ext, oracle_token, cfg.quote_tokens, (2 * WAD_ONE).into());
+        // at most one quote token: the mock's 6-decimal oracle token ranks past the usable bound above it
+        let half: Wad = (WAD_ONE / 2).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ext, oracle_token, cfg.quote_tokens, half);
 
         let batch: Span<AssetInfo> = array![
             AssetInfo { address: oracle_token, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
@@ -195,7 +197,7 @@ mod test_seer {
         let raw_prices: RawPrices = *IEkuboOracleDispatcher { contract_address: cfg.ekubo }
             .fetch_raw_prices(batch)
             .at(0);
-        let expected = RawPrices { spot: (2 * WAD_ONE).into(), twap: (2 * WAD_ONE).into() };
+        let expected = RawPrices { spot: half, twap: half };
         assert_eq!(raw_prices, expected, "cached prices outlived the update");
     }
 
@@ -883,13 +885,14 @@ mod test_seer {
         // A later batch in the same block must read the extension: the update's clear reached
         // the swapped-in stack's oracle
         let oracle_token2: ContractAddress = ekubo_utils::oracle_token(mock_ext2);
-        ekubo_utils::set_uniform_wad_price(mock_ext2, oracle_token2, quote_tokens2, (2 * WAD_ONE).into());
+        let half: Wad = (WAD_ONE / 2).into();
+        ekubo_utils::set_uniform_wad_price(mock_ext2, oracle_token2, quote_tokens2, half);
         let batch: Span<AssetInfo> = array![
             AssetInfo { address: oracle_token2, decimals: ekubo_utils::ORACLE_TOKEN_DECIMALS },
         ]
             .span();
         let raw_prices: RawPrices = *IEkuboOracleDispatcher { contract_address: ekubo2 }.fetch_raw_prices(batch).at(0);
-        let expected = RawPrices { spot: (2 * WAD_ONE).into(), twap: (2 * WAD_ONE).into() };
+        let expected = RawPrices { spot: half, twap: half };
         assert_eq!(raw_prices, expected, "cached prices outlived the update");
     }
 

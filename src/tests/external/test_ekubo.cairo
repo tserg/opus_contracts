@@ -291,28 +291,31 @@ mod test_ekubo {
         ]
             .span();
 
-        set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, 2, 1);
+        let half: Wad = (WAD_ONE / 2).into();
+        let quarter: Wad = (WAD_ONE / 4).into();
+        set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, half, quarter);
         oracle.fetch_raw_prices(batch);
 
-        set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, 4, 3);
+        let one: Wad = WAD_ONE.into();
+        let three_quarters: Wad = (3 * WAD_ONE / 4).into();
+        set_oracle_token_prices(mock_ekubo, oracle_token, quote_tokens, one, three_quarters);
         cheat_caller_address(ekubo, common::BAD_GUY, CheatSpan::TargetCalls(1));
         IEkuboOracleDispatcher { contract_address: ekubo }.clear_oracle_token_prices();
 
-        let expected = RawPrices { spot: (4 * WAD_ONE).into(), twap: (3 * WAD_ONE).into() };
+        let expected = RawPrices { spot: one, twap: three_quarters };
         assert_eq!(*oracle.fetch_raw_prices(batch).at(0), expected, "cached prices outlived clear");
     }
 
-    // The oracle token's price in every quote token: `spot_price` over the spot window and `twap_price` over the
-    // stored TWAP duration
+    // The oracle token's price in every quote token: `spot` over the spot window and `twap` over the stored TWAP
+    // duration. The legs are ranked as an 18-decimal oracle token's, so the mock's 6-decimal one ranks past the
+    // usable bound above one quote token: each price is at most one
     fn set_oracle_token_prices(
         mock_ekubo: IMockEkuboOracleExtensionDispatcher,
         oracle_token: ContractAddress,
         quote_tokens: Span<ContractAddress>,
-        spot_price: u128,
-        twap_price: u128,
+        spot: Wad,
+        twap: Wad,
     ) {
-        let spot: Wad = (spot_price * WAD_ONE).into();
-        let twap: Wad = (twap_price * WAD_ONE).into();
         ekubo_utils::set_wad_prices_for_period(
             mock_ekubo, oracle_token, quote_tokens, array![spot, spot, spot].span(), SPOT_TWAP_DURATION,
         );

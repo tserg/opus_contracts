@@ -1,5 +1,6 @@
 mod test_receptor {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
+    use core::num::traits::Zero;
     use opus::constants;
     use opus::core::receptor::receptor as receptor_contract;
     use opus::core::roles::receptor_roles;
@@ -7,6 +8,7 @@ mod test_receptor {
     use opus::external::interfaces::{ITaskDispatcher, ITaskDispatcherTrait};
     use opus::interfaces::IReceptor::IReceptorDispatcherTrait;
     use opus::interfaces::IShrine::IShrineDispatcherTrait;
+    use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcherTrait;
     use opus::tests::common;
     use opus::tests::external::utils::ekubo_utils;
     use opus::tests::receptor::utils::receptor_utils;
@@ -16,7 +18,7 @@ mod test_receptor {
     use snforge_std::{
         CheatSpan, EventSpyAssertionsTrait, cheat_caller_address, spy_events, start_cheat_block_timestamp_global,
     };
-    use starknet::get_block_timestamp;
+    use starknet::{ContractAddress, get_block_timestamp};
     use wadray::Wad;
 
 
@@ -228,6 +230,45 @@ mod test_receptor {
             ),
         ];
         receptor_spy.assert_emitted(@expected_receptor_events);
+    }
+
+    // Two of the oracle token's legs parked past the usable bound are not outvoted: the median of CASH's quotes
+    // would be one composed through them, which lies within the bound for CASH worth a quarter of an oracle
+    // token. The oracle token has no price at such a window, so every quote reads zero and the yin price stands
+    #[test]
+    fn test_update_yin_price_two_unusable_oracle_token_legs() {
+        let ReceptorTestConfig {
+            shrine, receptor, mock_ekubo_oracle_extension, quote_tokens,
+        } = receptor_utils::receptor_deploy(Option::None, Option::None);
+        let before_yin_spot_price: Wad = shrine.get_yin_spot_price();
+
+        // the DAI leg at its mainnet value above, and the USDC and USDT legs at twice the usable bound at their 6
+        // decimals
+        let past_bound: u256 = 2 * ekubo_utils::TWO_POW_128;
+        let prices: Span<u256> = array![340309250276362099785975626643777172060, past_bound, past_bound].span();
+        ekubo_utils::set_x128_quotes(mock_ekubo_oracle_extension, shrine.contract_address, quote_tokens, prices);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo_oracle_extension);
+        mock_ekubo_oracle_extension
+            .next_get_price_x128_over_last(shrine.contract_address, oracle_token, ekubo_utils::TWO_POW_128 / 4);
+
+        let quotes: Span<Wad> = receptor.get_quotes();
+        assert_eq!(quotes, array![Zero::zero(), Zero::zero(), Zero::zero()].span(), "priced from a parked leg");
+
+        start_cheat_block_timestamp_global(get_block_timestamp() + receptor_utils::INITIAL_UPDATE_FREQUENCY);
+        let mut receptor_spy = spy_events();
+        cheat_caller_address(receptor.contract_address, common::SHRINE_ADMIN, CheatSpan::TargetCalls(1));
+        receptor.update_yin_price();
+
+        assert_eq!(shrine.get_yin_spot_price(), before_yin_spot_price, "yin price moved");
+        receptor_spy
+            .assert_emitted(
+                @array![
+                    (
+                        receptor.contract_address,
+                        receptor_contract::Event::InvalidQuotes(receptor_contract::InvalidQuotes { quotes }),
+                    ),
+                ],
+            );
     }
 
     #[test]

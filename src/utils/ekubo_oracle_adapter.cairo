@@ -149,7 +149,8 @@ pub mod ekubo_oracle_adapter_component {
             self.twap_duration.read()
         }
 
-        // Reads the asset's decimals from the token, for callers without them cached (the receptor)
+        // Reads the asset's decimals from the token, for callers without them cached (the receptor). Every quote reads
+        // zero where fewer than two of the oracle token's legs are a price, as in `get_median_quotes_for_durations`
         fn get_quotes(self: @ComponentState<TContractState>, asset: ContractAddress) -> Span<Wad> {
             let decimals: u8 = IERC20Dispatcher { contract_address: asset }.decimals();
             let oracle_extension: IEkuboOracleExtensionDispatcher = self.oracle_extension.read();
@@ -160,14 +161,20 @@ pub mod ekubo_oracle_adapter_component {
             let oracle_token_prices: (u256, u256, u256) = read_oracle_token_prices(
                 oracle_extension, oracle_token, quote_tokens, twap_duration,
             );
-            let (first, second, third): (Wad, Wad, Wad) = compose_quotes(
-                oracle_extension,
-                oracle_token,
-                quote_tokens,
-                AssetInfo { address: asset, decimals },
-                twap_duration,
-                oracle_token_prices,
-            );
+            let (first, second, third): (Wad, Wad, Wad) = if has_usable_median(
+                oracle_token_wad_prices(oracle_token_prices, quote_tokens),
+            ) {
+                compose_quotes(
+                    oracle_extension,
+                    oracle_token,
+                    quote_tokens,
+                    AssetInfo { address: asset, decimals },
+                    twap_duration,
+                    oracle_token_prices,
+                )
+            } else {
+                (Zero::zero(), Zero::zero(), Zero::zero())
+            };
 
             array![first, second, third].span()
         }
@@ -178,9 +185,10 @@ pub mod ekubo_oracle_adapter_component {
         // it is found once per duration, and one quote is composed per asset and duration instead of three. Each
         // composed quote is its exact value floored, or 1 wei less, so the result is within 1 wei of the median of
         // all three composed quotes, unless two quote tokens price the oracle token within 1 wei of each other and
-        // either may carry the median. The median and its quote token's decimals are cached per duration: the first
-        // batch at a timestamp selects them from the extension's prices, and the later batches at that timestamp take
-        // them until `clear_oracle_token_prices`
+        // either may carry the median. Where fewer than two of the oracle token's legs are a price, the oracle token
+        // has none, and every quote reads zero, as `get_quotes` returns them. The median and its quote token's
+        // decimals are cached per duration: the first batch at a timestamp selects them from the extension's prices,
+        // and the later batches at that timestamp take them until `clear_oracle_token_prices`
         fn get_median_quotes_for_durations(
             ref self: ComponentState<TContractState>, assets: Span<AssetInfo>, durations: Span<u64>,
         ) -> Span<Span<Wad>> {
@@ -208,9 +216,10 @@ pub mod ekubo_oracle_adapter_component {
                     let price_in_oracle_token: u256 = price_x128(oracle_extension, address, oracle_token, *duration);
                     let quote: Wad = compose_quote(price_in_oracle_token, oracle_token_price, decimals, quote_decimals);
 
-                    // A missing quote is named for monitoring; the raw reading distinguishes a
-                    // pair without data from one parked past the usable bound
-                    if quote.is_zero() {
+                    // A missing quote is named for monitoring; the raw reading distinguishes a pair without data
+                    // from one parked past the usable bound. A quote is also missing where the oracle token has no
+                    // price, which its own legs report
+                    if quote.is_zero() && oracle_token_price.is_non_zero() {
                         self.log_unusable_quote_leg(address, oracle_token, *duration, price_in_oracle_token);
                     }
 
@@ -356,9 +365,11 @@ pub mod ekubo_oracle_adapter_component {
                     }
                 }
 
-                let (price, quote_decimals): (u256, u8) = select_median_oracle_token_price(
-                    prices, wad_prices, quote_tokens,
-                );
+                let (price, quote_decimals): (u256, u8) = if has_usable_median(wad_prices) {
+                    select_median_oracle_token_price(prices, wad_prices, quote_tokens)
+                } else {
+                    (0, 0)
+                };
                 self
                     .median_oracle_token_price
                     .write(duration, MedianOracleTokenPrice { timestamp: now, price, quote_decimals });
@@ -409,6 +420,20 @@ pub mod ekubo_oracle_adapter_component {
 
     fn is_unusable_wad_price(wad_price: Wad) -> bool {
         wad_price.is_zero() || wad_price == UNCONVERTIBLE_WAD_PRICE.into()
+    }
+
+    // The median of the oracle token's three legs is a price while at most one leg is not, which the other two
+    // outvote. With two such legs the median is one of them, or the one price left, which no other leg confirms
+    fn has_usable_median(wad_prices: (Wad, Wad, Wad)) -> bool {
+        let (first, second, third): (Wad, Wad, Wad) = wad_prices;
+        let mut unusable_legs: u8 = 0;
+        for wad_price in array![first, second, third] {
+            if is_unusable_wad_price(wad_price) {
+                unusable_legs += 1;
+            }
+        }
+
+        unusable_legs < 2
     }
 
     // The oracle token's median price across `quote_tokens` by Wad price, with the decimals of the quote token it is

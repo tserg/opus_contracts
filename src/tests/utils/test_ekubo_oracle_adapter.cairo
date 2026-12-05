@@ -264,24 +264,23 @@ mod test_ekubo_oracle_adapter {
 
         let wbtc = common::wbtc_token_deploy(Option::Some(token_class));
 
-        // Use real values to ensure correctness
-        let wbtc_dai_x128_price: u256 = 318614252893849538883488508055166997992904971664081878;
-        let wbtc_usdc_x128_price: u256 = 318205074905452844409073501798802864775508;
-        let wbtc_usdt_x128_price: u256 = 317746236343423991390061019847542458957558;
-        let prices = array![wbtc_dai_x128_price, wbtc_usdc_x128_price, wbtc_usdt_x128_price].span();
-
-        ekubo_utils::set_x128_quotes(mock_ekubo, wbtc, quote_tokens, prices);
+        // WBTC worth exactly 28 oracle tokens, through the same legs: each quote is 28 times ETH's, converted at
+        // WBTC's 8 decimals. The legs stay those of an oracle token worth one ETH, which are a price
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        let wbtc_oracle_token_ratio: u256 = 280000000000; // 28 * 10^18 oracle token units per 10^8 WBTC units
+        mock_ekubo
+            .next_get_price_x128_over_last(wbtc, oracle_token, wbtc_oracle_token_ratio * ekubo_utils::TWO_POW_128);
 
         let exact_wbtc_dai_price: Wad = checked_convert_ekubo_oracle_price_to_wad(
-            wbtc_dai_x128_price, constants::WBTC_DECIMALS, constants::DAI_DECIMALS,
+            wbtc_oracle_token_ratio * eth_dai_x128_price, constants::WBTC_DECIMALS, constants::DAI_DECIMALS,
         )
             .unwrap();
         let exact_wbtc_usdc_price: Wad = checked_convert_ekubo_oracle_price_to_wad(
-            wbtc_usdc_x128_price, constants::WBTC_DECIMALS, constants::USDC_DECIMALS,
+            wbtc_oracle_token_ratio * eth_usdc_x128_price, constants::WBTC_DECIMALS, constants::USDC_DECIMALS,
         )
             .unwrap();
         let exact_wbtc_usdt_price: Wad = checked_convert_ekubo_oracle_price_to_wad(
-            wbtc_usdt_x128_price, constants::WBTC_DECIMALS, constants::USDT_DECIMALS,
+            wbtc_oracle_token_ratio * eth_usdt_x128_price, constants::WBTC_DECIMALS, constants::USDT_DECIMALS,
         )
             .unwrap();
         let expected_wbtc_quotes: Span<Wad> = array![exact_wbtc_dai_price, exact_wbtc_usdc_price, exact_wbtc_usdt_price]
@@ -622,6 +621,73 @@ mod test_ekubo_oracle_adapter {
         );
 
         assert_oracle_token_prices_reported(ref spy, *quote_tokens.at(1), 1);
+    }
+
+    // Two oracle token legs parked past the usable bound are not outvoted: the median is one of them, and an
+    // asset cheap enough in the oracle token would compose a quote within the bound from it. The oracle token
+    // has no price at such a window, so the asset's quote reads zero, and only the parked legs are reported
+    #[test]
+    fn test_get_median_quotes_for_durations_two_unconvertible_oracle_token_legs_read_zero() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        let mut spy = spy_events();
+
+        // twice the usable bound at USDC's and USDT's 6 decimals, with ETH worth a thousandth of an oracle
+        // token, so that its quote through either parked leg lies within the bound
+        let past_bound: u256 = 2 * ekubo_utils::TWO_POW_128;
+        let legs: Span<u256> = array![ETH_DAI_X128, past_bound, past_bound].span();
+        let eth_price_in_oracle_token: u256 = ekubo_utils::TWO_POW_128 / 1000;
+        for duration in array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span() {
+            ekubo_utils::set_x128_quotes_for_period(mock_ekubo, eth, quote_tokens, legs, *duration);
+            mock_ekubo
+                .next_get_price_x128_over_last_for_period(eth, oracle_token, *duration, eth_price_in_oracle_token);
+        }
+        let quote_through_parked_leg: Option<Wad> = checked_convert_ekubo_oracle_price_to_wad(
+            past_bound / 1000, WAD_DECIMALS, constants::USDC_DECIMALS,
+        );
+        assert(quote_through_parked_leg.unwrap().is_non_zero(), 'quote not within the bound');
+
+        assert_eq!(
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (Zero::zero(), Zero::zero()),
+            "priced from a parked leg",
+        );
+
+        assert_only_oracle_token_prices_reported(ref spy, 4);
+    }
+
+    // A zero leg and a leg past the bound leave one price, which no other leg confirms: the oracle token has no
+    // price at such a window either
+    #[test]
+    fn test_get_median_quotes_for_durations_single_usable_oracle_token_leg_reads_zero() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        let mut spy = spy_events();
+
+        let past_bound: u256 = 2 * ekubo_utils::TWO_POW_128;
+        let legs: Span<u256> = array![ETH_DAI_X128, 1, past_bound].span();
+        for duration in array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span() {
+            ekubo_utils::set_x128_quotes_for_period(mock_ekubo, eth, quote_tokens, legs, *duration);
+        }
+
+        assert_eq!(
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION),
+            (Zero::zero(), Zero::zero()),
+            "priced from a single leg",
+        );
+
+        assert_only_oracle_token_prices_reported(ref spy, 4);
+    }
+
+    // `count` reports, each of an oracle token leg: the asset's own pool is not named for a quote that is missing
+    // because the oracle token has no price
+    fn assert_only_oracle_token_prices_reported(ref spy: EventSpy, count: u32) {
+        let events = spy.get_events().events;
+        assert_eq!(events.len(), count, "wrong number of events");
+        for (_, event) in events {
+            assert_eq!(event.keys[1], @selector!("UnusableOracleTokenPrice"), "wrong event");
+        }
     }
 
     // `quote_token`'s leg of the oracle token is the only one reported, once per window, with its

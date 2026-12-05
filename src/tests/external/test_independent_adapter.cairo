@@ -869,8 +869,9 @@ mod test_independent_adapter {
     }
 
     // A window with more checkpoints after its first than the adapter reads is not read, as its read
-    // could take more gas than a transaction may use: the spot price is the candidate, under `Standard`
-    // though the venues agree, and the window is reported with both its ends
+    // could take more gas than a transaction may use. On a pair without a reading to stand in for the
+    // window's TWAP, the spot price is the candidate, under `Standard` though the venues agree, and the
+    // window is reported with both its ends
     #[test]
     fn test_fetch_skips_twap_of_window_past_checkpoint_cap() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
@@ -901,6 +902,66 @@ mod test_independent_adapter {
                     ),
                 ],
             );
+    }
+
+    // A window past the cap is not read, and the pair's last reading stands in for its TWAP: the candidate
+    // stays the lower of the spot price and that reading, so a spot price that rises past the reading is
+    // held at it, and the guard bounds it though the venues agree
+    #[test]
+    fn test_fetch_window_past_checkpoint_cap_takes_last_twap_reading() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
+        mock_eth_window_checkpoints(cfg, 1, cap);
+        let spot: Wad = (2000 * WAD_ONE).into();
+        let last_twap: Wad = (1900 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+        mock_eth_spot_and_twap(cfg, spot, last_twap);
+        assert_eq!(
+            common::fetch_one(adapter, cfg.eth).unwrap(),
+            (last_twap, BoundDirective::Exempt),
+            "wrong result at the cap",
+        );
+
+        // one more checkpoint takes the window past the cap, and both venues' spot prices rise above
+        // the reading; Pragma's TWAP has risen too, and is not read
+        cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, get_block_timestamp());
+        let higher_spot: Wad = (2500 * WAD_ONE).into();
+        let unread_twap: Wad = (2400 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, higher_spot);
+        mock_eth_spot_and_twap(cfg, higher_spot, unread_twap);
+
+        let mut spy = spy_events();
+        let result = common::fetch_one(adapter, cfg.eth);
+        assert_eq!(result.unwrap(), (last_twap, BoundDirective::Standard), "wrong result past the cap");
+        assert_eq!(count_twap_reads_in_fetch(cfg), 0, "window past the cap read");
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::TwapWindowCheckpointsExceeded(
+                            independent_contract::TwapWindowCheckpointsExceeded {
+                                pair_id: ETH_USD_PAIR_ID,
+                                aggregation_mode: AggregationMode::Median,
+                                window_start_index: 0,
+                                latest_checkpoint_index: cap + 1,
+                            },
+                        ),
+                    ),
+                ],
+            );
+
+        // a spot price below the reading is the candidate, as it is below the window's own TWAP
+        let lower_spot: Wad = (1800 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, lower_spot);
+        mock_eth_spot_and_twap(cfg, lower_spot, unread_twap);
+        assert_eq!(
+            common::fetch_one(adapter, cfg.eth).unwrap(),
+            (lower_spot, BoundDirective::Standard),
+            "wrong result below the reading",
+        );
     }
 
     // A window at the cap is read, however many checkpoints precede its start
