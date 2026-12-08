@@ -23,7 +23,7 @@ pub trait IEkuboOracle<TContractState> {
 pub mod ekubo {
     use access_control::access_control_component;
     use core::num::traits::Zero;
-    use opus::external::interfaces::{IEkuboOracleExtensionDispatcher, IEkuboOracleExtensionDispatcherTrait};
+    use opus::external::interfaces::IEkuboOracleExtensionDispatcher;
     use opus::external::roles::ekubo_roles;
     use opus::types::{AssetInfo, QuoteTokenInfo, RawPrices, TokenPair};
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapter, ekubo_oracle_adapter_component};
@@ -168,9 +168,11 @@ pub mod ekubo {
             let mut pair_prices: Array<Wad> = Default::default();
             for pair in pairs {
                 let TokenPair { asset, asset_decimals, counterpart, counterpart_decimals }: TokenPair = *pair;
-                // This read can revert for a pool held at an extreme tick for the whole window, as the component's
-                // `price_x128` describes
-                let price_x128: u256 = oracle_extension.get_price_x128_over_last(asset, counterpart, duration);
+                // A failed read answers zero, as the component's `price_x128` describes, which the Native adapter's
+                // agreement check reads as a divergence
+                let price_x128: u256 = self.ekubo_oracle_adapter.price_x128(
+                    oracle_extension, asset, counterpart, duration,
+                );
                 let pair_price: Wad = checked_convert_ekubo_oracle_price_to_wad(
                     price_x128, asset_decimals, counterpart_decimals,
                 )

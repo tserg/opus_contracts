@@ -9,6 +9,7 @@ mod test_native_adapter {
     use opus::external::roles::native_adapter_roles;
     use opus::interfaces::IClassAdapter::{IClassAdapterDispatcher, IClassAdapterDispatcherTrait};
     use opus::mock::mock_ekubo_core::IMockEkuboCoreDispatcherTrait;
+    use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcherTrait;
     use opus::tests::common;
     use opus::tests::external::utils::native_utils::NativeTestConfig;
     use opus::tests::external::utils::{ekubo_utils, native_utils};
@@ -685,6 +686,24 @@ mod test_native_adapter {
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
         assert_eq!(directive, BoundDirective::UpFrozen, "extreme reference should degrade");
+    }
+
+    // The agreement pair's read reverts, as the extension's does for a pair whose two pools' ticks add up
+    // past the range: the failed read is a zero extension price, a divergence too, never an abort of the update
+    #[test]
+    fn test_fetch_reverting_agreement_read_degrades() {
+        let cfg: NativeTestConfig = native_utils::native_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.native };
+        native_utils::setup_eth(cfg);
+
+        let (_, directive) = native_utils::periodic_fetches(cfg, cfg.eth, REQUIRED_LIVE_OBS.into()).unwrap();
+        assert_eq!(directive, BoundDirective::DownAccelerated, "setup not sustained");
+
+        cfg.mock_ekubo.next_get_price_x128_over_last_reverts(cfg.eth, cfg.ref_quote, SPOT_TWAP_DURATION);
+
+        let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
+        assert_eq!(price, native_utils::ETH_PRICE.into(), "wrong price");
+        assert_eq!(directive, BoundDirective::UpFrozen, "reverting agreement read should degrade");
     }
 
     //

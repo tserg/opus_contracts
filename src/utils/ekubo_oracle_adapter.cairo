@@ -29,7 +29,8 @@ pub mod ekubo_oracle_adapter_component {
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
-    use starknet::{ContractAddress, get_block_timestamp, get_caller_address};
+    use starknet::syscalls::call_contract_syscall;
+    use starknet::{ContractAddress, SyscallResult, get_block_timestamp, get_caller_address};
     use wadray::{WAD_DECIMALS, Wad};
 
     //
@@ -158,20 +159,20 @@ pub mod ekubo_oracle_adapter_component {
             let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
             let twap_duration: u64 = self.twap_duration.read();
 
-            let oracle_token_prices: (u256, u256, u256) = read_oracle_token_prices(
-                oracle_extension, oracle_token, quote_tokens, twap_duration,
-            );
+            let oracle_token_prices: (u256, u256, u256) = self
+                .read_oracle_token_prices(oracle_extension, oracle_token, quote_tokens, twap_duration);
             let (first, second, third): (Wad, Wad, Wad) = if has_usable_median(
                 oracle_token_wad_prices(oracle_token_prices, quote_tokens),
             ) {
-                compose_quotes(
-                    oracle_extension,
-                    oracle_token,
-                    quote_tokens,
-                    AssetInfo { address: asset, decimals },
-                    twap_duration,
-                    oracle_token_prices,
-                )
+                self
+                    .compose_quotes(
+                        oracle_extension,
+                        oracle_token,
+                        quote_tokens,
+                        AssetInfo { address: asset, decimals },
+                        twap_duration,
+                        oracle_token_prices,
+                    )
             } else {
                 (Zero::zero(), Zero::zero(), Zero::zero())
             };
@@ -213,7 +214,8 @@ pub mod ekubo_oracle_adapter_component {
                     let (oracle_token_price, quote_decimals): (u256, u8) = *median_oracle_token_prices
                         .pop_front()
                         .unwrap();
-                    let price_in_oracle_token: u256 = price_x128(oracle_extension, address, oracle_token, *duration);
+                    let price_in_oracle_token: u256 = self
+                        .price_x128(oracle_extension, address, oracle_token, *duration);
                     let quote: Wad = compose_quote(price_in_oracle_token, oracle_token_price, decimals, quote_decimals);
 
                     // A missing quote is named for monitoring; the raw reading distinguishes a pair without data
@@ -228,6 +230,130 @@ pub mod ekubo_oracle_adapter_component {
                 median_quotes_per_asset.append(median_quotes.span());
             }
             median_quotes_per_asset.span()
+        }
+
+        // The oracle token's median price at `duration` for `now`, with its quote token's decimals: the median cached
+        // at `now` if an earlier batch selected it, otherwise selected from the extension's prices and cached for the
+        // later batches. The extension returns the same prices throughout a timestamp, since a swap snapshots the
+        // tick that prevailed before it, and the extension and the quote tokens are assumed not to change within the
+        // block that cached the median
+        fn get_median_oracle_token_price(
+            ref self: ComponentState<TContractState>,
+            oracle_extension: IEkuboOracleExtensionDispatcher,
+            now: u64,
+            duration: u64,
+            oracle_token: ContractAddress,
+        ) -> (u256, u8) {
+            let cached: MedianOracleTokenPrice = self.median_oracle_token_price.read(duration);
+            if cached.timestamp == now {
+                (cached.price, cached.quote_decimals)
+            } else {
+                let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
+                let prices: (u256, u256, u256) = self
+                    .read_oracle_token_prices(oracle_extension, oracle_token, quote_tokens, duration);
+                let wad_prices: (Wad, Wad, Wad) = oracle_token_wad_prices(prices, quote_tokens);
+
+                // A leg whose Wad price is zero or unconvertible is no price: the median outvotes one such leg,
+                // and the reading is named for monitoring. The quote tokens and their decimals are configured,
+                // so the report holds for any caller. A quote pool without liquidity is not such a leg: Ekubo
+                // Core keeps its last tick, which anyone can move for free, so whoever moves it picks which live
+                // leg is the median. Every quote token is configured with an oracle pool that has liquidity
+                let (first, second, third): (u256, u256, u256) = prices;
+                let (first_wad_price, second_wad_price, third_wad_price): (Wad, Wad, Wad) = wad_prices;
+                let mut legs: Span<(u256, Wad)> = array![
+                    (first, first_wad_price), (second, second_wad_price), (third, third_wad_price),
+                ]
+                    .span();
+                for quote_token in quote_tokens {
+                    let (price_x128, wad_price): (u256, Wad) = *legs.pop_front().unwrap();
+                    if is_unusable_wad_price(wad_price) {
+                        self.emit(UnusableOracleTokenPrice { quote_token: *quote_token.address, duration, price_x128 });
+                    }
+                }
+
+                let (price, quote_decimals): (u256, u8) = if has_usable_median(wad_prices) {
+                    select_median_oracle_token_price(prices, wad_prices, quote_tokens)
+                } else {
+                    (0, 0)
+                };
+                self
+                    .median_oracle_token_price
+                    .write(duration, MedianOracleTokenPrice { timestamp: now, price, quote_decimals });
+
+                (price, quote_decimals)
+            }
+        }
+
+        // The oracle token's price in each of `quote_tokens` over the last `duration` seconds
+        fn read_oracle_token_prices(
+            self: @ComponentState<TContractState>,
+            oracle_extension: IEkuboOracleExtensionDispatcher,
+            oracle_token: ContractAddress,
+            quote_tokens: Span<QuoteTokenInfo>,
+            duration: u64,
+        ) -> (u256, u256, u256) {
+            (
+                self.price_x128(oracle_extension, oracle_token, (*quote_tokens[0]).address, duration),
+                self.price_x128(oracle_extension, oracle_token, (*quote_tokens[1]).address, duration),
+                self.price_x128(oracle_extension, oracle_token, (*quote_tokens[2]).address, duration),
+            )
+        }
+
+        // `asset`'s quote in each of `quote_tokens` over the last `duration` seconds. The extension prices a pair of
+        // other tokens by adding their two ticks against its oracle token, so each quote is composed here from the
+        // asset's price in the oracle token and the oracle token's price in the quote token, `oracle_token_prices`
+        fn compose_quotes(
+            self: @ComponentState<TContractState>,
+            oracle_extension: IEkuboOracleExtensionDispatcher,
+            oracle_token: ContractAddress,
+            quote_tokens: Span<QuoteTokenInfo>,
+            asset: AssetInfo,
+            duration: u64,
+            oracle_token_prices: (u256, u256, u256),
+        ) -> (Wad, Wad, Wad) {
+            let price_in_oracle_token: u256 = self.price_x128(oracle_extension, asset.address, oracle_token, duration);
+            let (first, second, third): (u256, u256, u256) = oracle_token_prices;
+
+            (
+                compose_quote(price_in_oracle_token, first, asset.decimals, (*quote_tokens[0]).decimals),
+                compose_quote(price_in_oracle_token, second, asset.decimals, (*quote_tokens[1]).decimals),
+                compose_quote(price_in_oracle_token, third, asset.decimals, (*quote_tokens[2]).decimals),
+            )
+        }
+
+        // `base`'s price in `quote` over the last `duration` seconds, as an x128 ratio. Composition pairs
+        // the oracle token with itself when it is the asset (the EKUBO yang) or a quote token, and no
+        // pool pairs a token with itself: exactly one read of those leaves those quotes at the oracle
+        // pool's own price, bit for bit. Every other failure of a read reverts the extension — 'Pool not
+        // initialized' for a token without an oracle pool, and 'TICK_MAGNITUDE' for a pool held at an
+        // extreme tick for the whole window, which an empty pool can be for free, or for a pair it
+        // composes from two pools whose ticks add up past the range — so the read rides the raw call
+        // instead of the dispatcher, which propagates a revert, and a failed read answers as a pair
+        // without data does: zero, its leg outvoted, its quote missing or its agreement pair diverged,
+        // instead of the failure aborting the update for every yang. Quote tokens, assets and reference
+        // counterparts are still configured with an oracle pool that has liquidity, so a failed read is
+        // the anomaly it reports as
+        fn price_x128(
+            self: @ComponentState<TContractState>,
+            oracle_extension: IEkuboOracleExtensionDispatcher,
+            base: ContractAddress,
+            quote: ContractAddress,
+            duration: u64,
+        ) -> u256 {
+            if base == quote {
+                return ONE_X128;
+            }
+
+            let reading: SyscallResult<Span<felt252>> = call_contract_syscall(
+                oracle_extension.contract_address,
+                selector!("get_price_x128_over_last"),
+                array![base.into(), quote.into(), duration.into()].span(),
+            );
+
+            match reading {
+                Result::Ok(mut returndata) => Serde::deserialize(ref returndata),
+                Result::Err(_) => Option::None,
+            }.unwrap_or(Zero::zero())
         }
 
         // The caller supplies the decimals the leg was priced with, so the report names the caller
@@ -321,64 +447,6 @@ pub mod ekubo_oracle_adapter_component {
         }
     }
 
-    #[generate_trait]
-    impl EkuboOracleAdapterInternalFunctions<
-        TContractState, +HasComponent<TContractState>,
-    > of EkuboOracleAdapterInternalFunctionsTrait<TContractState> {
-        // The oracle token's median price at `duration` for `now`, with its quote token's decimals: the median cached
-        // at `now` if an earlier batch selected it, otherwise selected from the extension's prices and cached for the
-        // later batches. The extension returns the same prices throughout a timestamp, since a swap snapshots the
-        // tick that prevailed before it, and the extension and the quote tokens are assumed not to change within the
-        // block that cached the median
-        fn get_median_oracle_token_price(
-            ref self: ComponentState<TContractState>,
-            oracle_extension: IEkuboOracleExtensionDispatcher,
-            now: u64,
-            duration: u64,
-            oracle_token: ContractAddress,
-        ) -> (u256, u8) {
-            let cached: MedianOracleTokenPrice = self.median_oracle_token_price.read(duration);
-            if cached.timestamp == now {
-                (cached.price, cached.quote_decimals)
-            } else {
-                let quote_tokens: Span<QuoteTokenInfo> = self.get_quote_tokens();
-                let prices: (u256, u256, u256) = read_oracle_token_prices(
-                    oracle_extension, oracle_token, quote_tokens, duration,
-                );
-                let wad_prices: (Wad, Wad, Wad) = oracle_token_wad_prices(prices, quote_tokens);
-
-                // A leg whose Wad price is zero or unconvertible is no price: the median outvotes one such leg,
-                // and the reading is named for monitoring. The quote tokens and their decimals are configured,
-                // so the report holds for any caller. A quote pool without liquidity is not such a leg: Ekubo
-                // Core keeps its last tick, which anyone can move for free, so whoever moves it picks which live
-                // leg is the median. Every quote token is configured with an oracle pool that has liquidity
-                let (first, second, third): (u256, u256, u256) = prices;
-                let (first_wad_price, second_wad_price, third_wad_price): (Wad, Wad, Wad) = wad_prices;
-                let mut legs: Span<(u256, Wad)> = array![
-                    (first, first_wad_price), (second, second_wad_price), (third, third_wad_price),
-                ]
-                    .span();
-                for quote_token in quote_tokens {
-                    let (price_x128, wad_price): (u256, Wad) = *legs.pop_front().unwrap();
-                    if is_unusable_wad_price(wad_price) {
-                        self.emit(UnusableOracleTokenPrice { quote_token: *quote_token.address, duration, price_x128 });
-                    }
-                }
-
-                let (price, quote_decimals): (u256, u8) = if has_usable_median(wad_prices) {
-                    select_median_oracle_token_price(prices, wad_prices, quote_tokens)
-                } else {
-                    (0, 0)
-                };
-                self
-                    .median_oracle_token_price
-                    .write(duration, MedianOracleTokenPrice { timestamp: now, price, quote_decimals });
-
-                (price, quote_decimals)
-            }
-        }
-    }
-
     // The oracle extension's pool of `token` against the oracle token: the pair sorted by address, in the one shape the
     // extension accepts
     pub fn oracle_pool_key(
@@ -391,20 +459,6 @@ pub mod ekubo_oracle_adapter_component {
         };
 
         PoolKey { token0, token1, fee: 0, tick_spacing: ORACLE_POOL_TICK_SPACING, extension: oracle_extension }
-    }
-
-    // The oracle token's price in each of `quote_tokens` over the last `duration` seconds
-    fn read_oracle_token_prices(
-        oracle_extension: IEkuboOracleExtensionDispatcher,
-        oracle_token: ContractAddress,
-        quote_tokens: Span<QuoteTokenInfo>,
-        duration: u64,
-    ) -> (u256, u256, u256) {
-        (
-            price_x128(oracle_extension, oracle_token, (*quote_tokens[0]).address, duration),
-            price_x128(oracle_extension, oracle_token, (*quote_tokens[1]).address, duration),
-            price_x128(oracle_extension, oracle_token, (*quote_tokens[2]).address, duration),
-        )
     }
 
     // Each leg's price restated as a Wad at its quote token's decimals, so that legs in quote tokens of different
@@ -452,44 +506,6 @@ pub mod ekubo_oracle_adapter_component {
         } else {
             (third, (*quote_tokens[2]).decimals)
         }
-    }
-
-    // `asset`'s quote in each of `quote_tokens` over the last `duration` seconds. The extension prices a pair of
-    // other tokens by adding their two ticks against its oracle token, so each quote is composed here from the
-    // asset's price in the oracle token and the oracle token's price in the quote token, `oracle_token_prices`
-    fn compose_quotes(
-        oracle_extension: IEkuboOracleExtensionDispatcher,
-        oracle_token: ContractAddress,
-        quote_tokens: Span<QuoteTokenInfo>,
-        asset: AssetInfo,
-        duration: u64,
-        oracle_token_prices: (u256, u256, u256),
-    ) -> (Wad, Wad, Wad) {
-        let price_in_oracle_token: u256 = price_x128(oracle_extension, asset.address, oracle_token, duration);
-        let (first, second, third): (u256, u256, u256) = oracle_token_prices;
-
-        (
-            compose_quote(price_in_oracle_token, first, asset.decimals, (*quote_tokens[0]).decimals),
-            compose_quote(price_in_oracle_token, second, asset.decimals, (*quote_tokens[1]).decimals),
-            compose_quote(price_in_oracle_token, third, asset.decimals, (*quote_tokens[2]).decimals),
-        )
-    }
-
-    // `base`'s price in `quote` over the last `duration` seconds, as an x128 ratio. Composition pairs
-    // the oracle token with itself when it is the asset (the EKUBO yang) or a quote token, and no
-    // pool pairs a token with itself: the extension would revert ('Pool not initialized') and abort
-    // the whole update. Exactly one leaves those quotes at the oracle pool's own price, bit for bit.
-    // The extension itself can revert ('TICK_MAGNITUDE') for a pool held at an extreme tick for the whole
-    // window, aborting the update for every yang. An empty pool can be held there for free, so every quote
-    // token and every asset is configured with an oracle pool that has liquidity; checking that liquidity at
-    // every update would cost an Ekubo Core read per pool, more than it saves
-    fn price_x128(
-        oracle_extension: IEkuboOracleExtensionDispatcher, base: ContractAddress, quote: ContractAddress, duration: u64,
-    ) -> u256 {
-        if base == quote {
-            return ONE_X128;
-        }
-        oracle_extension.get_price_x128_over_last(base, quote, duration)
     }
 
     // The product of two x128 ratios, or `None` once it exceeds 2^256: the extension's own quote of

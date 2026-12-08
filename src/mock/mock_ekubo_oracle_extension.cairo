@@ -10,6 +10,11 @@ pub trait IMockEkuboOracleExtension<TContractState> {
     fn next_get_price_x128_over_last_for_period(
         ref self: TContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64, price: u256,
     );
+    // The read of the pair over `period` reverts, as the extension does for a pool held at an
+    // extreme tick for the whole window
+    fn next_get_price_x128_over_last_reverts(
+        ref self: TContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64,
+    );
 }
 
 #[starknet::contract]
@@ -31,6 +36,8 @@ pub mod mock_ekubo_oracle_extension {
         // a set entry takes precedence over `price`
         period_price: Map<(ContractAddress, ContractAddress, u64), u256>,
         period_price_set: Map<(ContractAddress, ContractAddress, u64), bool>,
+        // Whether the read of the pair over `period` reverts, ahead of both price maps
+        reverts: Map<(ContractAddress, ContractAddress, u64), bool>,
     }
 
     #[constructor]
@@ -56,6 +63,12 @@ pub mod mock_ekubo_oracle_extension {
             self.period_price.write((base_token, quote_token, period), price);
             self.period_price_set.write((base_token, quote_token, period), true);
         }
+
+        fn next_get_price_x128_over_last_reverts(
+            ref self: ContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64,
+        ) {
+            self.reverts.write((base_token, quote_token, period), true);
+        }
     }
 
     #[abi(embed_v0)]
@@ -63,6 +76,7 @@ pub mod mock_ekubo_oracle_extension {
         fn get_price_x128_over_last(
             self: @ContractState, base_token: ContractAddress, quote_token: ContractAddress, period: u64,
         ) -> u256 {
+            assert(!self.reverts.read((base_token, quote_token, period)), 'TICK_MAGNITUDE');
             if self.period_price_set.read((base_token, quote_token, period)) {
                 return self.period_price.read((base_token, quote_token, period));
             }

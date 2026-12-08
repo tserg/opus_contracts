@@ -738,4 +738,64 @@ mod test_ekubo_oracle_adapter {
         assert_eq!(*event.data.at(4), extreme.low.into(), "wrong raw low");
         assert_eq!(*event.data.at(5), extreme.high.into(), "wrong raw high");
     }
+
+    // A leg whose read reverts — the extension's answer for a pool held at an extreme tick for the
+    // whole window — answers as an empty pair does: zero, outvoted by the live legs, and the batch
+    // carries on instead of the revert aborting the update for every yang
+    #[test]
+    fn test_get_median_quotes_for_durations_reverting_oracle_token_leg_is_outvoted() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        let mut spy = spy_events();
+
+        // the real ETH/stable prices on every leg, with the USDC leg reverting at both windows
+        set_spot_and_twap_oracle_token_prices(mock_ekubo, eth, quote_tokens, 1, 1);
+        for duration in array![SPOT_TWAP_DURATION, LONG_TWAP_DURATION].span() {
+            mock_ekubo.next_get_price_x128_over_last_reverts(oracle_token, *quote_tokens.at(1), *duration);
+        }
+
+        // DAI's and USDT's are the live legs, and the lower of their quotes, USDT's, carries the median
+        let expected: Wad = converted(ETH_USDT_X128, constants::USDT_DECIMALS);
+        assert_eq!(
+            fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION), (expected, expected), "reverting leg not outvoted",
+        );
+
+        // the reverting leg reports as a pair without data does, with a zero raw reading
+        assert_oracle_token_prices_reported(ref spy, *quote_tokens.at(1), Zero::zero());
+    }
+
+    // An asset whose own read reverts composes no quote: that window's median quote reads zero, as
+    // an empty pair reads, and the batch carries on instead of the revert aborting the update for
+    // every yang
+    #[test]
+    fn test_get_median_quotes_for_durations_reverting_asset_leg_reads_zero() {
+        let mut state = state();
+        let (mock_ekubo, quote_tokens, eth) = pessimistic_setup(ref state);
+        let oracle_token: ContractAddress = ekubo_utils::oracle_token(mock_ekubo);
+        let caller: ContractAddress = 'class adapter'.try_into().unwrap();
+        let mut spy = spy_events();
+
+        set_oracle_token_prices(mock_ekubo, eth, quote_tokens, 1, SPOT_TWAP_DURATION);
+        set_oracle_token_prices(mock_ekubo, eth, quote_tokens, 1, LONG_TWAP_DURATION);
+        mock_ekubo.next_get_price_x128_over_last_reverts(eth, oracle_token, LONG_TWAP_DURATION);
+
+        start_cheat_caller_address(test_address(), caller);
+        let (spot_quote, twap_quote) = fetch_median_quotes(ref state, eth, LONG_TWAP_DURATION);
+        stop_cheat_caller_address(test_address());
+        assert_eq!(spot_quote, expected_median_quote(1), "wrong spot quote");
+        assert_eq!(twap_quote, Zero::zero(), "reverting asset leg not zero");
+
+        // the reverting asset pool reports as a pair without data does, with a zero raw reading
+        let events = spy.get_events().events;
+        assert_eq!(events.len(), 1, "wrong number of events");
+        let (_, event) = events.at(0);
+        assert_eq!(event.keys[1], @selector!("UnusableQuoteLeg"), "wrong event");
+        assert_eq!(*event.data.at(0), caller.into(), "wrong caller");
+        assert_eq!(*event.data.at(1), eth.into(), "wrong base");
+        assert_eq!(*event.data.at(2), oracle_token.into(), "wrong quote token");
+        assert_eq!(*event.data.at(3), LONG_TWAP_DURATION.into(), "wrong duration");
+        assert_eq!(*event.data.at(4), 0, "wrong raw low");
+        assert_eq!(*event.data.at(5), 0, "wrong raw high");
+    }
 }
