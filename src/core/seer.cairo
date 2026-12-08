@@ -16,7 +16,7 @@ pub mod seer {
     use opus::types::{
         BoundDirective, ConsecutiveClamps, GuardParams, YangAdapterClass, YangConfig, YangSuspensionStatus,
     };
-    use opus::utils::math::pow10;
+    use opus::utils::math::{pow10, scale_wad_by_ratio};
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
@@ -387,7 +387,10 @@ pub mod seer {
                                 .price_guard
                                 .bound(shrine, yang, candidate_before_rebase, directive, config.class, now);
 
-                            bounded * asset_amt_per_yang / config.last_asset_amt_per_yang
+                            // In 256 bits: a donation to a gate that holds little more than the Sentinel's
+                            // deposit can make one yang convert to so many assets that the bounded price
+                            // times the amount passes a Wad, although the scaled price does not
+                            scale_wad_by_ratio(bounded, asset_amt_per_yang, config.last_asset_amt_per_yang)
                         } else {
                             self.price_guard.bound(shrine, yang, candidate, directive, config.class, now)
                         };

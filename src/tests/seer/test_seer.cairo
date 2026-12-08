@@ -1336,6 +1336,40 @@ mod test_seer {
         assert_eq!(current_price(cfg, cfg.lords), last, "price rebased after reclassing");
     }
 
+    // A donation to a gate that holds only the Sentinel's deposit makes one ETH yang convert to
+    // 500,000,000.333333333 assets: the guarded price times that amount passes a Wad, and the amount
+    // is not a whole number of Wad. The Purger's update scales the guard's result in 256 bits with
+    // one rounding, so it neither overflows nor shaves a wei off the price it holds
+    #[test]
+    fn test_update_prices_scales_large_asset_amt_per_yang_exactly() {
+        let cfg = setup_synced();
+        let market: Wad = seer_utils::ETH_INIT_PRICE.into();
+
+        let gate: ContractAddress = cfg.sentinel.get_gate_address(cfg.eth);
+        assert_eq!(common::erc20(cfg.eth).balance_of(gate), 1000000000, "not only the Sentinel's deposit");
+        IMintableDispatcher { contract_address: cfg.eth }.mint(gate, 499999999333333333);
+        let asset_amt_per_yang: Wad = cfg.sentinel.get_asset_amt_per_yang(cfg.eth);
+        assert_eq!(asset_amt_per_yang, 500000000333333333000000000_u128.into(), "wrong asset amount per yang");
+
+        // The sources agree in a fresh interval, so the price is stored whole, at the new amount
+        common::advance_intervals(1);
+        seer_utils::refresh_independent(cfg, cfg.eth, market);
+        ITaskDispatcher { contract_address: cfg.seer.contract_address }.execute_task();
+        let stored: Wad = current_price(cfg, cfg.eth);
+        assert_eq!(stored, market * asset_amt_per_yang, "not stored whole");
+
+        // Ekubo dissents, so each Purger's update is guarded: the first holds the price for its interval,
+        // and the next interval's bounds the same candidate to the same price
+        seer_utils::set_ekubo_prices(cfg, cfg.eth, market - wadray::rmul_rw((50 * RAY_PERCENT).into(), market));
+        update_prices(cfg);
+        assert_eq!(current_price(cfg, cfg.eth), stored, "held price moved");
+
+        common::advance_intervals(1);
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, market, get_block_timestamp());
+        update_prices(cfg);
+        assert_eq!(current_price(cfg, cfg.eth), stored, "next interval's price moved");
+    }
+
     // The Seer scales a candidate by the gate's asset ratio exactly as the Gate computes it: with
     // more yang against the same assets, the ratio of the 8-decimal WBTC is an inexact quotient,
     // and the stored price is the market price times the Sentinel's ratio to the wei
