@@ -127,21 +127,21 @@ mod test_independent_adapter {
         let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
 
         let spot_price: Wad = (2000 * WAD_ONE).into();
-        let twap_price: Wad = (1900 * WAD_ONE).into();
+        let twap: Wad = (1900 * WAD_ONE).into();
         let ekubo_price: Wad = (3000 * WAD_ONE).into();
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, spot_price, get_block_timestamp());
         // overwrite the TWAP leg so that it is the lower of the two Pragma legs
         cfg
             .mock_pragma
             .next_calculate_twap(
-                ETH_USD_PAIR_ID, (pragma_utils::convert_price_to_pragma_scale(twap_price), PRAGMA_DECIMALS.into()),
+                ETH_USD_PAIR_ID, (pragma_utils::convert_price_to_pragma_scale(twap), PRAGMA_DECIMALS.into()),
             );
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, ekubo_price);
         let mut spy = spy_events();
 
         let (price, directive) = common::fetch_one(adapter, cfg.eth).unwrap();
         // min(spot, twap) proves both the min and that the source is Pragma, not Ekubo
-        assert_eq!(price, twap_price, "candidate should be pragma min");
+        assert_eq!(price, twap, "candidate should be pragma min");
         assert_eq!(directive, BoundDirective::Standard, "wrong directive");
 
         spy
@@ -372,7 +372,7 @@ mod test_independent_adapter {
                         cfg.independent,
                         independent_contract::Event::InvalidEkuboPriceUpdate(
                             independent_contract::InvalidEkuboPriceUpdate {
-                                asset: cfg.eth, spot_price: Zero::zero(), twap_price: Zero::zero(),
+                                asset: cfg.eth, spot_price: Zero::zero(), twap: Zero::zero(),
                             },
                         ),
                     ),
@@ -407,7 +407,7 @@ mod test_independent_adapter {
                         cfg.independent,
                         independent_contract::Event::InvalidEkuboPriceUpdate(
                             independent_contract::InvalidEkuboPriceUpdate {
-                                asset: cfg.eth, spot_price: Zero::zero(), twap_price: ekubo_twap,
+                                asset: cfg.eth, spot_price: Zero::zero(), twap: ekubo_twap,
                             },
                         ),
                     ),
@@ -553,8 +553,8 @@ mod test_independent_adapter {
                 @array![
                     (
                         cfg.independent,
-                        independent_contract::Event::InvalidTwapPriceUpdate(
-                            independent_contract::InvalidTwapPriceUpdate {
+                        independent_contract::Event::InvalidTwapUpdate(
+                            independent_contract::InvalidTwapUpdate {
                                 pair_id: ETH_USD_PAIR_ID, aggregation_mode: AggregationMode::Median,
                             },
                         ),
@@ -582,8 +582,8 @@ mod test_independent_adapter {
                 @array![
                     (
                         cfg.independent,
-                        independent_contract::Event::InvalidTwapPriceUpdate(
-                            independent_contract::InvalidTwapPriceUpdate {
+                        independent_contract::Event::InvalidTwapUpdate(
+                            independent_contract::InvalidTwapUpdate {
                                 pair_id: ETH_USD_PAIR_ID, aggregation_mode: AggregationMode::Median,
                             },
                         ),
@@ -667,20 +667,6 @@ mod test_independent_adapter {
             );
     }
 
-    // Calls to `selector` on `contract` anywhere in `trace`
-    fn count_calls(trace: @CallTrace, contract: ContractAddress, selector: felt252) -> u32 {
-        let mut count: u32 = 0;
-        for nested_call in trace.nested_calls.span() {
-            let entry_point = nested_call.entry_point;
-            if *entry_point.contract_address == contract && *entry_point.entry_point_selector == selector {
-                count += 1;
-            }
-            count += count_calls(nested_call, contract, selector);
-        }
-
-        count
-    }
-
     // Assets sharing a pair share one Pragma reading of it, spot and TWAP, and each is still judged
     // against its own Ekubo leg; the same pair ID under another aggregation mode is another reading,
     // and the median pairs' spot readings come from one batched call
@@ -729,9 +715,11 @@ mod test_independent_adapter {
         let fetch_call: @CallTrace = trace.nested_calls.at(trace.nested_calls.len() - 1);
         assert_eq!(*fetch_call.entry_point.entry_point_selector, selector!("fetch"), "not the fetch call");
         let mock_pragma: ContractAddress = cfg.mock_pragma.contract_address;
-        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data_median_multi")), 1, "wrong median reads");
-        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("get_data")), 1, "wrong other spot reads");
-        assert_eq!(count_calls(fetch_call, mock_pragma, selector!("calculate_twap")), 3, "wrong TWAP reads");
+        assert_eq!(
+            common::count_calls(fetch_call, mock_pragma, selector!("get_data_median_multi")), 1, "wrong median reads",
+        );
+        assert_eq!(common::count_calls(fetch_call, mock_pragma, selector!("get_data")), 1, "wrong other spot reads");
+        assert_eq!(common::count_calls(fetch_call, mock_pragma, selector!("calculate_twap")), 3, "wrong TWAP reads");
 
         assert_eq!(results.len(), 6, "wrong result count");
         assert_eq!((*results.at(0)).unwrap(), (eth_price, BoundDirective::Exempt), "wrong eth result");
@@ -848,35 +836,35 @@ mod test_independent_adapter {
         assert_eq!(fetch_eth_price(cfg), second_twap, "TWAP not read when the window moved");
     }
 
-    // `before` ETH/USD checkpoints a minute apart up to the TWAP window's start, the last of them the
+    // `before` checkpoints of `pair_id` a minute apart up to the TWAP window's start, the last of them the
     // window's first, and `after` more a minute apart inside the window
-    fn mock_eth_window_checkpoints(cfg: IndependentTestConfig, before: u64, after: u64) {
+    fn mock_window_checkpoints(cfg: IndependentTestConfig, pair_id: felt252, before: u64, after: u64) {
         let window_start: u64 = get_block_timestamp() - independent_contract::PRAGMA_TWAP_DURATION;
         let mut timestamp: u64 = window_start - before * 60;
         for _ in 0..before + after {
             timestamp += 60;
-            cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, timestamp);
+            cfg.mock_pragma.next_checkpoint(pair_id, timestamp);
         }
     }
 
-    // Calls to Pragma's TWAP within the test's last call, the fetch
-    fn count_twap_reads_in_fetch(cfg: IndependentTestConfig) -> u32 {
+    // Calls to Pragma's TWAP within the test's last call, which entered the adapter at `entry_point`
+    fn count_twap_reads_in_last_call(cfg: IndependentTestConfig, entry_point: felt252) -> u32 {
         let trace: CallTrace = get_call_trace();
-        let fetch_call: @CallTrace = trace.nested_calls.at(trace.nested_calls.len() - 1);
-        assert_eq!(*fetch_call.entry_point.entry_point_selector, selector!("fetch"), "not the fetch call");
+        let last_call: @CallTrace = trace.nested_calls.at(trace.nested_calls.len() - 1);
+        assert_eq!(*last_call.entry_point.entry_point_selector, entry_point, "not the expected call");
 
-        count_calls(fetch_call, cfg.mock_pragma.contract_address, selector!("calculate_twap"))
+        common::count_calls(last_call, cfg.mock_pragma.contract_address, selector!("calculate_twap"))
     }
 
     // A window with more checkpoints after its first than the adapter reads is not read, as its read
     // could take more gas than a transaction may use. On a pair without a reading to stand in for the
     // window's TWAP, the spot price is the candidate, under `Standard` though the venues agree, and the
-    // window is reported with both its ends
+    // window is reported with both its ends and the most checkpoints its read could take
     #[test]
     fn test_fetch_skips_twap_of_window_past_checkpoint_cap() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
-        mock_eth_window_checkpoints(cfg, 1, cap + 1);
+        mock_window_checkpoints(cfg, ETH_USD_PAIR_ID, 1, cap + 1);
         let spot: Wad = (2000 * WAD_ONE).into();
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
         mock_eth_spot_and_twap(cfg, spot, (1900 * WAD_ONE).into());
@@ -884,7 +872,7 @@ mod test_independent_adapter {
         let mut spy = spy_events();
         let result = common::fetch_one(IClassAdapterDispatcher { contract_address: cfg.independent }, cfg.eth);
         assert_eq!(result.unwrap(), (spot, BoundDirective::Standard), "wrong result past the cap");
-        assert_eq!(count_twap_reads_in_fetch(cfg), 0, "window past the cap read");
+        assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 0, "window past the cap read");
 
         spy
             .assert_emitted(
@@ -897,6 +885,7 @@ mod test_independent_adapter {
                                 aggregation_mode: AggregationMode::Median,
                                 window_start_index: 0,
                                 latest_checkpoint_index: cap + 1,
+                                max_window_checkpoints: cap,
                             },
                         ),
                     ),
@@ -912,7 +901,7 @@ mod test_independent_adapter {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
-        mock_eth_window_checkpoints(cfg, 1, cap);
+        mock_window_checkpoints(cfg, ETH_USD_PAIR_ID, 1, cap);
         let spot: Wad = (2000 * WAD_ONE).into();
         let last_twap: Wad = (1900 * WAD_ONE).into();
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
@@ -934,7 +923,7 @@ mod test_independent_adapter {
         let mut spy = spy_events();
         let result = common::fetch_one(adapter, cfg.eth);
         assert_eq!(result.unwrap(), (last_twap, BoundDirective::Standard), "wrong result past the cap");
-        assert_eq!(count_twap_reads_in_fetch(cfg), 0, "window past the cap read");
+        assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 0, "window past the cap read");
 
         spy
             .assert_emitted(
@@ -947,6 +936,7 @@ mod test_independent_adapter {
                                 aggregation_mode: AggregationMode::Median,
                                 window_start_index: 0,
                                 latest_checkpoint_index: cap + 1,
+                                max_window_checkpoints: cap,
                             },
                         ),
                     ),
@@ -969,7 +959,7 @@ mod test_independent_adapter {
     fn test_fetch_reads_twap_of_window_at_checkpoint_cap() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
-        mock_eth_window_checkpoints(cfg, cap + 1, cap);
+        mock_window_checkpoints(cfg, ETH_USD_PAIR_ID, cap + 1, cap);
         let spot: Wad = (2000 * WAD_ONE).into();
         let twap: Wad = (1900 * WAD_ONE).into();
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
@@ -978,13 +968,169 @@ mod test_independent_adapter {
         let mut spy = spy_events();
         let result = common::fetch_one(IClassAdapterDispatcher { contract_address: cfg.independent }, cfg.eth);
         assert_eq!(result.unwrap(), (twap, BoundDirective::Exempt), "wrong result at the cap");
-        assert_eq!(count_twap_reads_in_fetch(cfg), 1, "window at the cap not read once");
+        assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 1, "window at the cap not read once");
 
         let events = spy.get_events().emitted_by(cfg.independent).events;
         for emitted in events.span() {
             let (_, event) = emitted;
             assert(*event.keys.at(0) != selector!("TwapWindowCheckpointsExceeded"), 'window at the cap reported');
         }
+    }
+
+    // A token on `pair_id`, with a valid spot reading and Ekubo quotes at `spot`, and Pragma's TWAP at `twap`
+    fn add_asset_on_pair(cfg: IndependentTestConfig, pair_id: felt252, spot: Wad, twap: Wad) -> ContractAddress {
+        let asset: ContractAddress = common::deploy_token(
+            pair_id, pair_id, 18, WAD_ONE.into(), common::ADMIN, Option::None,
+        );
+        cfg
+            .mock_pragma
+            .next_get_valid_data(
+                pair_id, pragma_utils::convert_price_to_pragma_scale(spot), pragma_utils::DEFAULT_NUM_SOURCES,
+            );
+        cfg
+            .mock_pragma
+            .next_calculate_twap(pair_id, (pragma_utils::convert_price_to_pragma_scale(twap), PRAGMA_DECIMALS.into()));
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, asset, cfg.quote_tokens, spot);
+        set_pair_settings(cfg, asset, PairSettings { pair_id, aggregation_mode: AggregationMode::Median });
+
+        asset
+    }
+
+    // One fetch reads windows of at most `MAX_TWAP_CHECKPOINTS_PER_FETCH` checkpoints in all, pair by pair in
+    // the batch's order: a window that fits what is left is read and spends it, also after a window that does
+    // not fit, and a window that does not fit is left unread as a window past the cap is, and reported with
+    // what was left
+    #[test]
+    fn test_fetch_reads_windows_within_checkpoint_budget() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
+        let budget: u64 = independent_contract::MAX_TWAP_CHECKPOINTS_PER_FETCH;
+        let spot: Wad = (2000 * WAD_ONE).into();
+        let twap: Wad = (1900 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+        mock_eth_spot_and_twap(cfg, spot, twap);
+        let wbtc: ContractAddress = add_asset_on_pair(cfg, WBTC_USD_PAIR_ID, spot, twap);
+        let pepe: ContractAddress = add_asset_on_pair(cfg, pragma_utils::PEPE_USD_PAIR_ID, spot, twap);
+        let test_asset: ContractAddress = add_asset_on_pair(cfg, TEST_PAIR_ID, spot, twap);
+
+        // a window at the cap and one that leaves a single checkpoint of the budget, then a window that does
+        // not fit that checkpoint and one that does
+        mock_window_checkpoints(cfg, ETH_USD_PAIR_ID, 1, cap);
+        mock_window_checkpoints(cfg, WBTC_USD_PAIR_ID, 1, budget - cap - 1);
+        mock_window_checkpoints(cfg, pragma_utils::PEPE_USD_PAIR_ID, 1, 2);
+        mock_window_checkpoints(cfg, TEST_PAIR_ID, 1, 1);
+
+        let mut spy = spy_events();
+        let results = IClassAdapterDispatcher { contract_address: cfg.independent }
+            .fetch(array![cfg.eth, wbtc, pepe, test_asset].span());
+        assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 3, "wrong TWAP reads");
+
+        assert_eq!((*results.at(0)).unwrap(), (twap, BoundDirective::Exempt), "wrong result at the cap");
+        assert_eq!((*results.at(1)).unwrap(), (twap, BoundDirective::Exempt), "wrong result spending the budget");
+        assert_eq!((*results.at(2)).unwrap(), (spot, BoundDirective::Standard), "wrong result past the budget");
+        assert_eq!((*results.at(3)).unwrap(), (twap, BoundDirective::Exempt), "wrong result fitting the rest");
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::TwapWindowCheckpointsExceeded(
+                            independent_contract::TwapWindowCheckpointsExceeded {
+                                pair_id: pragma_utils::PEPE_USD_PAIR_ID,
+                                aggregation_mode: AggregationMode::Median,
+                                window_start_index: 0,
+                                latest_checkpoint_index: 2,
+                                max_window_checkpoints: 1,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    // A fetch that spends its budget on two windows at the cap leaves a third pair unread. Anyone then
+    // refreshes that pair's reading in a call of its own, and the next fetch reuses every reading and reads
+    // no window. A new checkpoint makes a reading stale again
+    #[test]
+    fn test_refresh_twap_reading_reads_pair_left_unread_by_fetch() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
+        let spot: Wad = (2000 * WAD_ONE).into();
+        let twap: Wad = (1900 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+        mock_eth_spot_and_twap(cfg, spot, twap);
+        let wbtc: ContractAddress = add_asset_on_pair(cfg, WBTC_USD_PAIR_ID, spot, twap);
+        let pepe: ContractAddress = add_asset_on_pair(cfg, pragma_utils::PEPE_USD_PAIR_ID, spot, twap);
+        mock_window_checkpoints(cfg, ETH_USD_PAIR_ID, 1, cap);
+        mock_window_checkpoints(cfg, WBTC_USD_PAIR_ID, 1, cap);
+        mock_window_checkpoints(cfg, pragma_utils::PEPE_USD_PAIR_ID, 1, cap);
+        let assets: Span<ContractAddress> = array![cfg.eth, wbtc, pepe].span();
+
+        let results = adapter.fetch(assets);
+        assert_eq!((*results.at(2)).unwrap(), (spot, BoundDirective::Standard), "pair read past the budget");
+        assert(independent.is_twap_reading_current(wbtc), 'read pair not current');
+        assert(!independent.is_twap_reading_current(pepe), 'unread pair current');
+
+        cheat_caller_address(cfg.independent, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        independent.refresh_twap_reading(pepe);
+        assert_eq!(count_twap_reads_in_last_call(cfg, selector!("refresh_twap_reading")), 1, "window not read once");
+        assert(independent.is_twap_reading_current(pepe), 'refreshed pair not current');
+
+        let results = adapter.fetch(assets);
+        assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 0, "window read again");
+        for result in results {
+            assert_eq!((*result).unwrap(), (twap, BoundDirective::Exempt), "reading not reused");
+        }
+
+        cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, get_block_timestamp());
+        assert(!independent.is_twap_reading_current(cfg.eth), 'stale reading current');
+    }
+
+    // A refresh reads one window up to the cap, as a fetch does with its budget unspent: a window past the
+    // cap stays unread, and is reported
+    #[test]
+    fn test_refresh_twap_reading_skips_window_past_checkpoint_cap() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let independent = IIndependentAdapterDispatcher { contract_address: cfg.independent };
+        let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
+        mock_window_checkpoints(cfg, ETH_USD_PAIR_ID, 1, cap + 1);
+
+        let mut spy = spy_events();
+        independent.refresh_twap_reading(cfg.eth);
+        assert_eq!(
+            count_twap_reads_in_last_call(cfg, selector!("refresh_twap_reading")), 0, "window past the cap read",
+        );
+        assert(!independent.is_twap_reading_current(cfg.eth), 'unread window current');
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::TwapWindowCheckpointsExceeded(
+                            independent_contract::TwapWindowCheckpointsExceeded {
+                                pair_id: ETH_USD_PAIR_ID,
+                                aggregation_mode: AggregationMode::Median,
+                                window_start_index: 0,
+                                latest_checkpoint_index: cap + 1,
+                                max_window_checkpoints: cap,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
+    #[test]
+    #[should_panic(expected: 'IND: Unknown asset')]
+    fn test_refresh_twap_reading_unknown_asset_fail() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let unknown: ContractAddress = common::wbtc_token_deploy(Option::None);
+
+        IIndependentAdapterDispatcher { contract_address: cfg.independent }.refresh_twap_reading(unknown);
     }
 
     //

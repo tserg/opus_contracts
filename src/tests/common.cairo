@@ -9,6 +9,7 @@ use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
 use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
 use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
 use opus::types::{AssetBalance, BoundDirective, Reward};
+use snforge_std::trace::CallTrace;
 use snforge_std::{
     CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, Event, cheat_caller_address, declare,
     start_cheat_block_timestamp_global, start_cheat_caller_address, stop_cheat_caller_address,
@@ -169,6 +170,20 @@ pub fn erc20(token: ContractAddress) -> IERC20Dispatcher {
 // A class adapter's result for a single asset, through the batched `fetch`
 pub fn fetch_one(adapter: IClassAdapterDispatcher, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
     *adapter.fetch(array![asset].span()).at(0)
+}
+
+// Calls to `selector` on `contract` anywhere in `trace`
+pub fn count_calls(trace: @CallTrace, contract: ContractAddress, selector: felt252) -> u32 {
+    let mut count: u32 = 0;
+    for nested_call in trace.nested_calls.span() {
+        let entry_point = nested_call.entry_point;
+        if *entry_point.contract_address == contract && *entry_point.entry_point_selector == selector {
+            count += 1;
+        }
+        count += count_calls(nested_call, contract, selector);
+    }
+
+    count
 }
 
 //

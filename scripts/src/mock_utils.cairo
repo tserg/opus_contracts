@@ -16,7 +16,7 @@ pub fn set_mock_pragma_prices(mock_pragma: ContractAddress, pair_ids: Span<felt2
     let num_sources = PRAGMA_SOURCES_THRESHOLD + 1;
 
     for pair_id in pair_ids {
-        let (spot_price, twap_price) = *prices.pop_front().unwrap();
+        let (spot_price, twap) = *prices.pop_front().unwrap();
 
         let _set_spot_price = invoke(
             mock_pragma,
@@ -27,14 +27,14 @@ pub fn set_mock_pragma_prices(mock_pragma: ContractAddress, pair_ids: Span<felt2
         )
             .expect('set spot price failed');
 
-        let _set_twap_price = invoke(
+        let _set_twap = invoke(
             mock_pragma,
             selector!("next_calculate_twap"),
-            array![*pair_id, twap_price.into(), PRAGMA_DECIMALS.into()],
+            array![*pair_id, twap.into(), PRAGMA_DECIMALS.into()],
             fee_settings,
             Option::None,
         )
-            .expect('set twap price failed');
+            .expect('set twap failed');
     }
     println!("Prices set for mock Pragma");
 }

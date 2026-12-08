@@ -16,6 +16,14 @@ pub trait IIndependentAdapter<TContractState> {
     fn set_pair_settings(ref self: TContractState, asset: ContractAddress, pair_settings: PairSettings);
     fn set_price_validity_thresholds(ref self: TContractState, freshness: u64, sources: u32);
     fn set_epsilon(ref self: TContractState, epsilon: Ray);
+    // external
+    // Reads the TWAP of `asset`'s pair into the reading that `fetch` reuses, for anyone and in a transaction of
+    // its own. One `fetch` reads windows of at most `MAX_TWAP_CHECKPOINTS_PER_FETCH` checkpoints in all, and a pair
+    // whose window does not fit what is left goes without its current TWAP and through the guard, so keepers
+    // refresh each asset whose reading is not current before they send a price update
+    fn refresh_twap_reading(ref self: TContractState, asset: ContractAddress);
+    // view
+    fn is_twap_reading_current(self: @TContractState, asset: ContractAddress) -> bool;
 }
 
 // Class adapter for Independent yangs: assets with an off-chain (Pragma) feed and an Ekubo
@@ -56,6 +64,13 @@ pub mod independent_adapter {
     // anyone may add a checkpoint every two seconds, so a flooded window could take more gas than a
     // transaction may use. A window with more checkpoints after its first is not read.
     pub const MAX_TWAP_WINDOW_CHECKPOINTS: u64 = 200;
+
+    // One update reads every pair's window in the same transaction, so the windows that one `fetch` reads
+    // share a budget as well: a pair whose window does not fit what is left of it is not read, and
+    // `refresh_twap_reading` reads it in a transaction of its own. Two windows at the cap fit, and an update
+    // that reads them with every other window flooded stays within a transaction's limits on a fork of
+    // mainnet (`test_seer_fork`)
+    pub const MAX_TWAP_CHECKPOINTS_PER_FETCH: u64 = 2 * MAX_TWAP_WINDOW_CHECKPOINTS;
 
     // there are sanity bounds for settable values, i.e. they can never
     // be set outside of this hardcoded range
@@ -128,7 +143,7 @@ pub mod independent_adapter {
         EpsilonUpdated: EpsilonUpdated,
         InvalidEkuboPriceUpdate: InvalidEkuboPriceUpdate,
         InvalidSpotPriceUpdate: InvalidSpotPriceUpdate,
-        InvalidTwapPriceUpdate: InvalidTwapPriceUpdate,
+        InvalidTwapUpdate: InvalidTwapUpdate,
         PairSettingsUpdated: PairSettingsUpdated,
         PriceValidityThresholdsUpdated: PriceValidityThresholdsUpdated,
         TwapWindowCheckpointsExceeded: TwapWindowCheckpointsExceeded,
@@ -157,7 +172,7 @@ pub mod independent_adapter {
         #[key]
         pub asset: ContractAddress,
         pub spot_price: Wad,
-        pub twap_price: Wad,
+        pub twap: Wad,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -186,7 +201,7 @@ pub mod independent_adapter {
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
-    pub struct InvalidTwapPriceUpdate {
+    pub struct InvalidTwapUpdate {
         #[key]
         pub pair_id: felt252,
         pub aggregation_mode: AggregationMode,
@@ -199,6 +214,7 @@ pub mod independent_adapter {
         pub aggregation_mode: AggregationMode,
         pub window_start_index: u64,
         pub latest_checkpoint_index: u64,
+        pub max_window_checkpoints: u64,
     }
 
     //
@@ -289,7 +305,7 @@ pub mod independent_adapter {
             assert(decimals.is_non_zero(), 'IND: TWAP unknown pair ID');
             assert(decimals <= 18, 'IND: TWAP too many decimals');
 
-            // The expiry walk of `read_twap_price` reads the checkpoint after the window's
+            // The expiry walk of `update_twap` reads the checkpoint after the window's
             // start; a Pragma contract that reverts for a missing one fails here, at
             // configuration, instead of aborting every later update
             let (_, window_start_index): (Checkpoint, u64) = self
@@ -314,14 +330,14 @@ pub mod independent_adapter {
             // extension cannot price and with it the update for every yang; a leg priced at zero leaves the
             // asset without its cross-check. Both fail here instead
             let RawPrices {
-                spot: ekubo_spot_price, twap: ekubo_twap_price,
+                spot: ekubo_spot_price, twap: ekubo_twap,
             }: RawPrices =
                 *self
                     .ekubo_oracle
                     .read()
                     .fetch_raw_prices(array![AssetInfo { address: asset, decimals: asset_decimals }].span())
                     .at(0);
-            assert(min(ekubo_spot_price, ekubo_twap_price).is_non_zero(), 'IND: Ekubo leg unavailable');
+            assert(min(ekubo_spot_price, ekubo_twap).is_non_zero(), 'IND: Ekubo leg unavailable');
 
             self.asset_config.write(asset, IndependentAssetConfig { pair_settings, decimals: asset_decimals });
 
@@ -346,6 +362,30 @@ pub mod independent_adapter {
         fn set_price_validity_thresholds(ref self: ContractState, freshness: u64, sources: u32) {
             self.access_control.assert_has_role(independent_adapter_roles::SET_PRICE_VALIDITY_THRESHOLDS);
             self.set_price_validity_thresholds_internal(freshness, sources);
+        }
+
+        fn refresh_twap_reading(ref self: ContractState, asset: ContractAddress) {
+            let pair_settings: PairSettings = self.known_pair_settings(asset);
+            let spot_oracle: IPragmaSpotOracleDispatcher = self.spot_oracle.read();
+            let twap_oracle: IPragmaTwapOracleDispatcher = self.twap_oracle.read();
+
+            self
+                .update_twap(
+                    spot_oracle, twap_oracle, pair_settings, get_block_timestamp(), MAX_TWAP_WINDOW_CHECKPOINTS,
+                );
+        }
+
+        fn is_twap_reading_current(self: @ContractState, asset: ContractAddress) -> bool {
+            let pair_settings: PairSettings = self.known_pair_settings(asset);
+            let (latest_checkpoint_index, _): (u64, bool) = self
+                .spot_oracle
+                .read()
+                .get_latest_checkpoint_index(
+                    DataType::SpotEntry(pair_settings.pair_id), pair_settings.aggregation_mode,
+                );
+            let reading: TwapReading = self.twap_readings.read((pair_settings.pair_id, pair_settings.aggregation_mode));
+
+            is_current_reading(reading, latest_checkpoint_index, get_block_timestamp())
         }
     }
 
@@ -386,6 +426,7 @@ pub mod independent_adapter {
             let twap_oracle: IPragmaTwapOracleDispatcher = self.twap_oracle.read();
             let price_validity_thresholds: PriceValidityThresholds = self.price_validity_thresholds.read();
             let block_timestamp: u64 = get_block_timestamp();
+            let mut twap_checkpoints_left: u64 = MAX_TWAP_CHECKPOINTS_PER_FETCH;
 
             // The raw spot readings are always taken: each one's validity picks its pair's path, and
             // an invalid reading is reported
@@ -417,29 +458,38 @@ pub mod independent_adapter {
                         // Pragma's threshold allows, so checkpoints timed at dips lower the TWAP. Every checkpoint
                         // still holds a price Pragma reported in the window. A check on the TWAP's gap below spot
                         // was excluded because the TWAP is expected to deviate from spot in most cases.
-                        let (twap_price, is_current_twap): (Wad, bool) = self
-                            .read_twap_price(spot_oracle, twap_oracle, pair_settings, block_timestamp);
+                        let (twap, is_current_twap, twap_checkpoints_read): (Wad, bool, u64) = self
+                            .update_twap(
+                                spot_oracle,
+                                twap_oracle,
+                                pair_settings,
+                                block_timestamp,
+                                min(MAX_TWAP_WINDOW_CHECKPOINTS, twap_checkpoints_left),
+                            );
 
-                        if is_current_twap && twap_price.is_zero() {
+                        twap_checkpoints_left -= twap_checkpoints_read;
+
+                        let twap_is_zero: bool = twap.is_zero();
+                        if is_current_twap && twap_is_zero {
                             // A zero TWAP would zero the candidate while the spot prices decide
                             // agreement, so it could reach the Shrine unguarded under `Exempt`. A
                             // zero spot price remains a price: it never agrees with the Ekubo leg,
                             // so the guard walks it down under `Standard`
                             self
                                 .emit(
-                                    InvalidTwapPriceUpdate {
+                                    InvalidTwapUpdate {
                                         pair_id: pair_settings.pair_id,
                                         aggregation_mode: pair_settings.aggregation_mode,
                                     },
                                 );
 
                             Option::None
-                        } else if twap_price.is_zero() {
+                        } else if twap_is_zero {
                             // A window too full to read, on a pair without a usable reading to stand in
                             // for its TWAP, leaves the spot price as the candidate
                             Option::Some((spot_price, spot_price, false))
                         } else {
-                            Option::Some((spot_price, min(spot_price, twap_price), is_current_twap))
+                            Option::Some((spot_price, min(spot_price, twap), is_current_twap))
                         }
                     },
                     Option::None => {
@@ -481,19 +531,15 @@ pub mod independent_adapter {
                 };
 
                 let RawPrices {
-                    spot: ekubo_spot_price, twap: ekubo_twap_price,
+                    spot: ekubo_spot_price, twap: ekubo_twap,
                 }: RawPrices = *ekubo_raw_prices.pop_front().unwrap();
 
                 // The pessimistic of two venue-consensus prices, mirroring the Pragma leg's min(spot, TWAP). A zero
                 // one means "leg unavailable", not a hard failure: at least two quotes of one window are missing
-                let ekubo_pessimistic_price: Wad = min(ekubo_spot_price, ekubo_twap_price);
-                if ekubo_pessimistic_price.is_zero() {
-                    self
-                        .emit(
-                            InvalidEkuboPriceUpdate {
-                                asset, spot_price: ekubo_spot_price, twap_price: ekubo_twap_price,
-                            },
-                        );
+                let ekubo_price: Wad = min(ekubo_spot_price, ekubo_twap);
+                let zero_ekubo_price: bool = ekubo_price.is_zero();
+                if zero_ekubo_price {
+                    self.emit(InvalidEkuboPriceUpdate { asset, spot_price: ekubo_spot_price, twap: ekubo_twap });
                 }
 
                 let result: Result<(Wad, BoundDirective), felt252> = match *pragma_readings.at(pair_index) {
@@ -503,7 +549,7 @@ pub mod independent_adapter {
                         // Agreement is judged on the spot prices alone: each pessimistic price also takes a TWAP,
                         // and the two TWAPs' windows differ (7 days for Pragma), so they lag a move by different
                         // amounts
-                        let directive: BoundDirective = if ekubo_pessimistic_price.is_zero() {
+                        let directive: BoundDirective = if zero_ekubo_price {
                             // listing invariant (every Independent yang has an Ekubo pool) violated;
                             // defensive: price from Pragma, but never exempt from the guard
                             BoundDirective::Standard
@@ -527,14 +573,14 @@ pub mod independent_adapter {
                         Result::Ok((pragma_pessimistic_price, directive))
                     },
                     Option::None => {
-                        if ekubo_pessimistic_price.is_zero() {
+                        if zero_ekubo_price {
                             Result::Err('IND: No usable price')
                         } else {
                             // No valid primary reading: the Ekubo candidate is a single unvalidated
                             // source, so it may never move the price up. The invalid reading is NOT
                             // consulted as a verification baseline — a sub-floor-sources price field
                             // is publisher-chosen, and agreeing with it must grant nothing.
-                            Result::Ok((ekubo_pessimistic_price, BoundDirective::UpFrozen))
+                            Result::Ok((ekubo_price, BoundDirective::UpFrozen))
                         }
                     },
                 };
@@ -579,27 +625,35 @@ pub mod independent_adapter {
             self.emit(PriceValidityThresholdsUpdated { old_thresholds, new_thresholds });
         }
 
+        fn known_pair_settings(self: @ContractState, asset: ContractAddress) -> PairSettings {
+            let pair_settings: PairSettings = self.asset_config.read(asset).pair_settings;
+            assert(pair_settings.pair_id.is_non_zero(), 'IND: Unknown asset');
+
+            pair_settings
+        }
+
         // A pair's TWAP depends only on the checkpoints at the two ends of its window, so its last reading
-        // stands until Pragma adds a checkpoint or the window's start reaches the next one. Returns the TWAP
-        // and whether it is the current window's. A window with more than `MAX_TWAP_WINDOW_CHECKPOINTS`
-        // checkpoints after its first is not read, and the pair's last reading stands in for its TWAP, zero
-        // for a pair without a usable one: the candidate stays at or below a TWAP, so a wrong high spot print
-        // is absorbed while the window is flooded as it is otherwise
-        fn read_twap_price(
+        // stands until Pragma adds a checkpoint or the window's start reaches the next one. A reading that no
+        // longer stands is replaced by the window's TWAP if the window holds at most `max_window_checkpoints`
+        // checkpoints after its first. Otherwise the pair's last reading stands in for its TWAP, zero for a pair
+        // without a usable one: the candidate stays at or below a TWAP, so a wrong high spot print is absorbed
+        // while the window is unread as it is otherwise. Returns the TWAP, whether it is the current window's,
+        // and how many checkpoints after the window's first it read, zero unless it read the window
+        fn update_twap(
             ref self: ContractState,
             spot_oracle: IPragmaSpotOracleDispatcher,
             twap_oracle: IPragmaTwapOracleDispatcher,
             pair_settings: PairSettings,
             block_timestamp: u64,
-        ) -> (Wad, bool) {
+            max_window_checkpoints: u64,
+        ) -> (Wad, bool, u64) {
             let pair: (felt252, AggregationMode) = (pair_settings.pair_id, pair_settings.aggregation_mode);
             let data_type: DataType = DataType::SpotEntry(pair_settings.pair_id);
             let (latest_checkpoint_index, _): (u64, bool) = spot_oracle
                 .get_latest_checkpoint_index(data_type, pair_settings.aggregation_mode);
             let last_reading: TwapReading = self.twap_readings.read(pair);
-            if last_reading.latest_checkpoint_index == latest_checkpoint_index
-                && block_timestamp < last_reading.valid_until {
-                return (last_reading.twap, true);
+            if is_current_reading(last_reading, latest_checkpoint_index, block_timestamp) {
+                return (last_reading.twap, true, 0);
             }
 
             // The window starts at the last checkpoint at or before `window_start`, so it moves on once
@@ -608,7 +662,8 @@ pub mod independent_adapter {
             let (_, window_start_index): (Checkpoint, u64) = spot_oracle
                 .get_last_checkpoint_before(data_type, window_start, pair_settings.aggregation_mode);
 
-            if latest_checkpoint_index - window_start_index > MAX_TWAP_WINDOW_CHECKPOINTS {
+            let window_checkpoints: u64 = latest_checkpoint_index - window_start_index;
+            if window_checkpoints > max_window_checkpoints {
                 self
                     .emit(
                         TwapWindowCheckpointsExceeded {
@@ -616,10 +671,11 @@ pub mod independent_adapter {
                             aggregation_mode: pair_settings.aggregation_mode,
                             window_start_index,
                             latest_checkpoint_index,
+                            max_window_checkpoints,
                         },
                     );
 
-                return (last_reading.twap, false);
+                return (last_reading.twap, false, 0);
             }
 
             let (pragma_twap, decimals): (u128, u32) = twap_oracle
@@ -634,8 +690,12 @@ pub mod independent_adapter {
 
             self.twap_readings.write(pair, TwapReading { twap, latest_checkpoint_index, valid_until });
 
-            (twap, true)
+            (twap, true, window_checkpoints)
         }
+    }
+
+    fn is_current_reading(reading: TwapReading, latest_checkpoint_index: u64, block_timestamp: u64) -> bool {
+        reading.latest_checkpoint_index == latest_checkpoint_index && block_timestamp < reading.valid_until
     }
 
     // The position of `pair_settings` among the batch's distinct pairs, appended if new. A pair is

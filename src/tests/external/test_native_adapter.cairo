@@ -691,7 +691,7 @@ mod test_native_adapter {
     // Tests - pessimistic median
     //
 
-    // The price is the lower of the asset's spot and TWAP prices, whichever of the two it is
+    // The price is the lower of the asset's spot price and TWAP, whichever of the two it is
     #[test]
     fn test_fetch_prices_at_pessimistic_median() {
         let cfg: NativeTestConfig = native_utils::native_deploy();

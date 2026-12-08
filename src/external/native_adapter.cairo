@@ -512,7 +512,7 @@ pub mod native_adapter {
         }
     }
 
-    // The pessimistic median: the lower of an asset's spot and TWAP prices — the pessimistic of two
+    // The pessimistic median: the lower of an asset's spot price and TWAP — the pessimistic of two
     // venue-consensus prices, mirroring the Pragma min(spot, TWAP) construction. A zero one means at
     // least two quotes of one window are missing: no usable price
     fn pessimistic_price(raw_prices: RawPrices) -> Result<Wad, felt252> {

@@ -37,7 +37,7 @@ pub mod mock_pragma {
     struct Storage {
         // Mapping from pair ID to price response data struct for get_data
         get_data_response: Map<felt252, PragmaPricesResponseWrapper>,
-        // Mapping from pair ID to TWAP price response for calculate_twap
+        // Mapping from pair ID to TWAP response for calculate_twap
         calculate_twap_response: Map<felt252, (u128, u32)>,
         // Number of checkpoints per pair ID, for every aggregation mode
         checkpoint_counts: Map<felt252, u64>,
