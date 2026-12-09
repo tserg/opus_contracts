@@ -449,6 +449,39 @@ mod test_seer {
         );
     }
 
+    // A dip in the 60-second window alone, with the reference pool moved to agree around each read: the updates are
+    // `DownAccelerated`, but the 6-hour window has not fallen, so the price walks at the base step where the
+    // acceleration would have halved it at the second update and stored the dip whole at the third
+    #[test]
+    fn test_spot_dip_walks_without_twap() {
+        let cfg = setup_synced();
+        let task = ITaskDispatcher { contract_address: cfg.seer.contract_address };
+        let dip: Wad = (30 * WAD_ONE).into();
+
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ext, cfg.lords, cfg.quote_tokens, dip, SPOT_TWAP_DURATION,
+        );
+        ekubo_utils::set_pair_wad_price_for_period(
+            cfg.mock_ext, cfg.lords, *cfg.quote_tokens.at(0), SPOT_TWAP_DURATION, dip,
+        );
+        seer_utils::set_ref_pool_price(cfg, dip);
+
+        let mut expected: Wad = current_price(cfg, cfg.lords);
+        let mut clamps: u32 = 0;
+        while clamps != 3 {
+            common::advance_intervals(1);
+            task.execute_task();
+            expected = expected - wadray::rmul_rw((25 * RAY_PERCENT).into(), expected);
+            clamps += 1;
+            assert_eq!(current_price(cfg, cfg.lords), expected, "not a walking step");
+            assert_eq!(
+                cfg.guard.get_consecutive_clamps(cfg.lords),
+                ConsecutiveClamps::DownAccelerated(clamps),
+                "not confirmed",
+            );
+        }
+    }
+
     #[test]
     fn test_two_speeds_degraded_walk() {
         let cfg = setup_synced();
@@ -1337,8 +1370,8 @@ mod test_seer {
     }
 
     // A donation to a gate that holds only the Sentinel's deposit makes one ETH yang convert to
-    // 500,000,000.333333333 assets: the guarded price times that amount passes a Wad, and the amount
-    // is not a whole number of Wad. The Purger's update scales the guard's result in 256 bits with
+    // 500,000,000.333333333 assets: the guarded price times that amount passes the Wad ceiling, and the
+    // amount is not a whole number of Wad. The Purger's update scales the guard's result in 256 bits with
     // one rounding, so it neither overflows nor shaves a wei off the price it holds
     #[test]
     fn test_update_prices_scales_large_asset_amt_per_yang_exactly() {
@@ -1368,6 +1401,44 @@ mod test_seer {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, market, get_block_timestamp());
         update_prices(cfg);
         assert_eq!(current_price(cfg, cfg.eth), stored, "next interval's price moved");
+    }
+
+    // Half a LORDS token donated to a gate that holds only the Sentinel's deposit makes one yang convert to
+    // 500,000,000 assets, and a price held just under `MAX_USABLE_PRICE` in both Ekubo windows times that
+    // amount passes the Wad ceiling. LORDS misses the update and keeps its price, and the update goes ahead
+    // for the other yangs. Before the check, the product aborted the update for every yang
+    #[test]
+    fn test_candidate_past_wad_ceiling_misses_update() {
+        let cfg = setup_synced();
+        let lords_price: Wad = current_price(cfg, cfg.lords);
+
+        let gate: ContractAddress = cfg.sentinel.get_gate_address(cfg.lords);
+        assert_eq!(common::erc20(cfg.lords).balance_of(gate), 1000000000, "not only the Sentinel's deposit");
+        IMintableDispatcher { contract_address: cfg.lords }.mint(gate, 499999999000000000);
+        assert_eq!(
+            cfg.sentinel.get_asset_amt_per_yang(cfg.lords), (500000000 * WAD_ONE).into(), "wrong asset amount per yang",
+        );
+
+        common::advance_intervals(1);
+        let eth_price: Wad = seer_utils::ETH_INIT_PRICE.into();
+        seer_utils::refresh_independent(cfg, cfg.eth, eth_price);
+        seer_utils::set_lords_market(cfg, (900000000000 * WAD_ONE).into());
+
+        let mut spy = spy_events();
+        ITaskDispatcher { contract_address: cfg.seer.contract_address }.execute_task();
+
+        spy
+            .assert_emitted(
+                @array![
+                    price_update_missed_event(cfg, cfg.lords),
+                    price_update_event(cfg, cfg.independent, cfg.eth, eth_price, eth_price, BoundDirective::Exempt),
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::UpdatePricesDone(seer_contract::UpdatePricesDone {}),
+                    ),
+                ],
+            );
+        assert_eq!(current_price(cfg, cfg.lords), lords_price, "missed yang's price moved");
     }
 
     // The Seer scales a candidate by the gate's asset ratio exactly as the Gate computes it: with

@@ -45,7 +45,7 @@ pub mod independent_adapter {
         AggregationMode, Checkpoint, DataType, IndependentAssetConfig, PairSettings, PragmaPricesResponse,
         PriceValidityThresholds, TwapReading,
     };
-    use opus::types::{AssetInfo, BoundDirective, RawPrices};
+    use opus::types::{AssetInfo, BoundDirective, ClassAdapterPrice, RawPrices};
     use opus::utils::math::{checked_pragma_price_to_wad, deviation_exceeds};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
@@ -399,9 +399,7 @@ pub mod independent_adapter {
             'Independent'
         }
 
-        fn fetch(
-            ref self: ContractState, assets: Span<ContractAddress>,
-        ) -> Span<Result<(Wad, BoundDirective), felt252>> {
+        fn fetch(ref self: ContractState, assets: Span<ContractAddress>) -> Span<Result<ClassAdapterPrice, felt252>> {
             // An unknown asset is the Seer's cue to skip (loop-safe, not a panic) and needs no
             // Ekubo leg; the Ekubo legs of all known assets are priced in one call, with the
             // decimals cached at configuration. Assets sharing a Pragma pair share one reading, and
@@ -434,11 +432,10 @@ pub mod independent_adapter {
                 spot_oracle, distinct_pairs.span(),
             );
 
-            // Each distinct pair's Pragma spot and pessimistic prices, and whether the pessimistic price took
-            // the TWAP of the pair's current window, or `None` if its reading is invalid or its magnitude
-            // unusable. A reading is converted only once it is valid, and a conversion that overflows is
-            // reported as Pragma gave it, like an invalid one: the asset prices from the Ekubo leg, and no
-            // conversion aborts the update for every yang
+            // Each distinct pair's Pragma spot price and TWAP, and whether the TWAP is the pair's current window's,
+            // or `None` if its reading is invalid or its magnitude unusable. A reading is converted only once it is
+            // valid, and a conversion that overflows is reported as Pragma gave it, like an invalid one: the asset
+            // prices from the Ekubo leg, and no conversion aborts the update for every yang
             let mut pragma_readings: Array<Option<(Wad, Wad, bool)>> = Default::default();
             for pair_settings in distinct_pairs {
                 let spot_response: PragmaPricesResponse = *spot_responses.pop_front().unwrap();
@@ -486,10 +483,10 @@ pub mod independent_adapter {
                             Option::None
                         } else if twap_is_zero {
                             // A window too full to read, on a pair without a usable reading to stand in
-                            // for its TWAP, leaves the spot price as the candidate
+                            // for its TWAP: the spot price stands in, and is the candidate alone
                             Option::Some((spot_price, spot_price, false))
                         } else {
-                            Option::Some((spot_price, min(spot_price, twap), is_current_twap))
+                            Option::Some((spot_price, twap, is_current_twap))
                         }
                     },
                     Option::None => {
@@ -518,7 +515,7 @@ pub mod independent_adapter {
             } else {
                 self.ekubo_oracle.read().fetch_raw_prices(known_assets.span())
             };
-            let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
+            let mut results: Array<Result<ClassAdapterPrice, felt252>> = Default::default();
             let mut pair_index_per_asset: Span<Option<u32>> = pair_index_per_asset.span();
             for asset in assets {
                 let asset: ContractAddress = *asset;
@@ -542,9 +539,9 @@ pub mod independent_adapter {
                     self.emit(InvalidEkuboPriceUpdate { asset, spot_price: ekubo_spot_price, twap: ekubo_twap });
                 }
 
-                let result: Result<(Wad, BoundDirective), felt252> = match *pragma_readings.at(pair_index) {
+                let result: Result<ClassAdapterPrice, felt252> = match *pragma_readings.at(pair_index) {
                     Option::Some((
-                        pragma_spot_price, pragma_pessimistic_price, has_current_twap,
+                        pragma_spot_price, pragma_twap, has_current_twap,
                     )) => {
                         // Agreement is judged on the spot prices alone: each pessimistic price also takes a TWAP,
                         // and the two TWAPs' windows differ (7 days for Pragma), so they lag a move by different
@@ -570,7 +567,11 @@ pub mod independent_adapter {
                             BoundDirective::Standard
                         };
 
-                        Result::Ok((pragma_pessimistic_price, directive))
+                        Result::Ok(
+                            ClassAdapterPrice {
+                                price: min(pragma_spot_price, pragma_twap), twap: pragma_twap, directive,
+                            },
+                        )
                     },
                     Option::None => {
                         if zero_ekubo_price {
@@ -580,7 +581,11 @@ pub mod independent_adapter {
                             // source, so it may never move the price up. The invalid reading is NOT
                             // consulted as a verification baseline — a sub-floor-sources price field
                             // is publisher-chosen, and agreeing with it must grant nothing.
-                            Result::Ok((ekubo_price, BoundDirective::UpFrozen))
+                            Result::Ok(
+                                ClassAdapterPrice {
+                                    price: ekubo_price, twap: ekubo_twap, directive: BoundDirective::UpFrozen,
+                                },
+                            )
                         }
                     },
                 };

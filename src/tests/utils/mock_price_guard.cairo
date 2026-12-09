@@ -6,10 +6,19 @@ use wadray::Wad;
 #[starknet::interface]
 pub trait IMockPriceGuard<TContractState> {
     fn reset_consecutive_clamps(ref self: TContractState, yang: ContractAddress);
+    // A candidate whose TWAP sits at the candidate itself
     fn bound(
         ref self: TContractState,
         yang: ContractAddress,
         candidate: Wad,
+        directive: BoundDirective,
+        class: YangAdapterClass,
+    ) -> Wad;
+    fn bound_with_twap(
+        ref self: TContractState,
+        yang: ContractAddress,
+        candidate: Wad,
+        twap_candidate: Wad,
         directive: BoundDirective,
         class: YangAdapterClass,
     ) -> Wad;
@@ -81,7 +90,20 @@ pub mod mock_price_guard {
             directive: BoundDirective,
             class: YangAdapterClass,
         ) -> Wad {
-            self.price_guard.bound(self.shrine.read(), yang, candidate, directive, class, get_block_timestamp())
+            self.bound_with_twap(yang, candidate, candidate, directive, class)
+        }
+
+        fn bound_with_twap(
+            ref self: ContractState,
+            yang: ContractAddress,
+            candidate: Wad,
+            twap_candidate: Wad,
+            directive: BoundDirective,
+            class: YangAdapterClass,
+        ) -> Wad {
+            self
+                .price_guard
+                .bound(self.shrine.read(), yang, candidate, twap_candidate, directive, class, get_block_timestamp())
         }
     }
 }

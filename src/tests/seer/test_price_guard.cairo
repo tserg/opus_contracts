@@ -227,6 +227,51 @@ mod test_price_guard {
         assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::None, "wrong clamp counts #3");
     }
 
+    // The acceleration waits for the TWAP: a `DownAccelerated` candidate whose TWAP has not fallen a down step below
+    // the trailing average walks — the base step per stored price, held by the depth band's floor — and each clamp
+    // still counts, so the first update whose TWAP has fallen takes the step that the whole streak has earned
+    #[test]
+    fn test_down_accelerated_waits_for_twap() {
+        let (shrine, guard, host, yang) = setup();
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
+        let candidate: Wad = WAD_ONE.into();
+        let twap_candidate: Wad = START_PRICE.into();
+
+        // five base steps of 25%, the floor at 20% of the trailing average still below them
+        let mut expected: Wad = START_PRICE.into();
+        let mut clamps: u32 = 0;
+        while clamps != 5 {
+            common::advance_intervals(1);
+            let bounded: Wad = host
+                .bound_with_twap(
+                    yang, candidate, twap_candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native,
+                );
+            expected = expected - wadray::rmul_rw((25 * RAY_PERCENT).into(), expected);
+            clamps += 1;
+            assert_eq!(bounded, expected, "not a walking step");
+            assert_eq!(
+                guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(clamps), "clamp not counted",
+            );
+            store(shrine, yang, bounded);
+        }
+
+        // the sixth step would pass the floor, which holds
+        common::advance_intervals(1);
+        let held: Wad = host
+            .bound_with_twap(
+                yang, candidate, twap_candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native,
+            );
+        assert(held > expected - wadray::rmul_rw((25 * RAY_PERCENT).into(), expected), 'floor did not hold');
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(6), "hold not counted");
+        store(shrine, yang, held);
+
+        // the TWAP falls with the candidate: the counted clamps open the step and the floor at once
+        common::advance_intervals(1);
+        let bounded: Wad = host
+            .bound_with_twap(yang, candidate, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert_eq!(bounded, candidate, "acceleration not applied");
+    }
+
     //
     // Case 4: a disputed clamp pauses the acceleration streak
     //

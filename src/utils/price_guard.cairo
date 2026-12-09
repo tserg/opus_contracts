@@ -14,7 +14,8 @@ pub trait IPriceGuard<TContractState> {
 // (1) a speed band, a limit on the % change around the last stored Shrine price, per elapsed
 //     interval upward and per stored price downward, and
 // (2) a depth band, comprising a ceiling and a floor around a trailing-average price — with
-//     two-speed downside: a walking pace by default, and an accelerated pace.
+//     two-speed downside: a walking pace by default, and an accelerated pace once the yang's TWAP
+//     has fallen a down step below the trailing average.
 // The guard can slow or stop a move but never reverse it.
 #[starknet::component]
 pub mod price_guard_component {
@@ -25,7 +26,7 @@ pub mod price_guard_component {
     use opus::types::{
         Bound, BoundDirective, ConsecutiveClamps, DownAcceleratedPause, GuardParams, UpFrozenBound, YangAdapterClass,
     };
-    use opus::utils::math::scale_wad_by_ratio;
+    use opus::utils::math::{saturating_scale_wad_by_ratio, scale_wad_by_ratio};
     use starknet::ContractAddress;
     use starknet::storage::{Map, StorageMapReadAccess, StorageMapWriteAccess};
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, Wad};
@@ -122,7 +123,8 @@ pub mod price_guard_component {
     // Emitted whenever the stored price differs from the candidate; `final` names the value
     // stored instead and `consecutive_clamps` the streak this clamp extends or starts. A hold
     // at the last stored price counts as a consecutive clamp, so a `DownAccelerated` fall held
-    // under a stale floor arms the acceleration that reopens the floor on the next update.
+    // under a stale floor arms the acceleration that reopens the floor on the next update whose
+    // TWAP has fallen too.
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
     pub struct CandidateBounded {
         #[key]
@@ -203,12 +205,15 @@ pub mod price_guard_component {
         }
 
         // Bounds `candidate` for `yang` under `directive`, using the parameter set of `class`, the
-        // block timestamp `now` and the price history of `shrine`. Returns the price to store.
+        // block timestamp `now` and the price history of `shrine`. `twap_candidate` is the yang's
+        // price at the asset's TWAP, which a `DownAccelerated` fall waits for before it accelerates.
+        // Returns the price to store.
         fn bound(
             ref self: ComponentState<TContractState>,
             shrine: IShrineDispatcher,
             yang: ContractAddress,
             candidate: Wad,
+            twap_candidate: Wad,
             directive: BoundDirective,
             class: YangAdapterClass,
             now: u64,
@@ -247,6 +252,9 @@ pub mod price_guard_component {
                 // price before it predates, so the candidate is bounded at the frozen price's scale
                 // and the result is scaled back
                 let candidate_before_rebases: Wad = scale_wad_by_ratio(candidate, up_frozen_bound.price, last_price);
+                let twap_candidate_before_rebases: Wad = saturating_scale_wad_by_ratio(
+                    twap_candidate, up_frozen_bound.price, last_price,
+                );
                 let (price_before_frozen, cumulative_before_frozen): (Wad, Wad) = shrine
                     .get_yang_price(yang, up_frozen_bound.last_interval);
                 let bounded: Wad = self
@@ -254,6 +262,7 @@ pub mod price_guard_component {
                         shrine,
                         yang,
                         candidate_before_rebases,
+                        twap_candidate_before_rebases,
                         directive,
                         class,
                         interval_now,
@@ -276,6 +285,7 @@ pub mod price_guard_component {
                         shrine,
                         yang,
                         candidate,
+                        twap_candidate,
                         directive,
                         class,
                         interval_now,
@@ -302,7 +312,16 @@ pub mod price_guard_component {
             // Any other first update of an interval: the candidate is bounded from the last price
             self
                 .bound_from(
-                    shrine, yang, candidate, directive, class, interval_now, last_price, cumulative_last, interval_last,
+                    shrine,
+                    yang,
+                    candidate,
+                    twap_candidate,
+                    directive,
+                    class,
+                    interval_now,
+                    last_price,
+                    cumulative_last,
+                    interval_last,
                 )
         }
     }
@@ -320,6 +339,7 @@ pub mod price_guard_component {
             shrine: IShrineDispatcher,
             yang: ContractAddress,
             candidate: Wad,
+            twap_candidate: Wad,
             directive: BoundDirective,
             class: YangAdapterClass,
             interval_now: u64,
@@ -419,7 +439,15 @@ pub mod price_guard_component {
                     ),
                     _ => (0, 0),
                 };
-                let acceleration_doublings: u32 = if directive == BoundDirective::DownAccelerated {
+                // The sender of an update can move the reference pool around its read, and the candidate
+                // falls with the spot window alone, so a fall accelerates only once the yang's TWAP has
+                // fallen a down step below the trailing average. Until then each clamp walks and still
+                // counts toward the acceleration, so a collapse takes, as soon as its TWAP falls, the step
+                // that its whole streak has earned
+                let twap_threshold: Wad = trailing_average - wadray::rmul_rw(params.down_speed_limit, trailing_average);
+                let is_accelerated: bool = directive == BoundDirective::DownAccelerated
+                    && twap_candidate < twap_threshold;
+                let acceleration_doublings: u32 = if is_accelerated {
                     min(accelerated_clamps_prior, MAX_ACCELERATION_DOUBLINGS)
                 } else {
                     0
@@ -438,7 +466,7 @@ pub mod price_guard_component {
                 let max_pct_decrease: Ray = min(
                     params.down_speed_limit * (acceleration_multiplier * RAY_ONE).into(), RAY_ONE.into(),
                 );
-                let depth_band_floor: Ray = if directive == BoundDirective::DownAccelerated {
+                let depth_band_floor: Ray = if is_accelerated {
                     min(params.depth_band_floor * (acceleration_multiplier * RAY_ONE).into(), RAY_ONE.into())
                 } else {
                     params.depth_band_floor

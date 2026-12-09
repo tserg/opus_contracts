@@ -296,7 +296,9 @@ mod test_native_adapter {
         native_utils::set_reference_pool(cfg, diverging, pool, native_utils::REF_POOL_LIQUIDITY);
 
         let mut spy = spy_events();
-        let results = adapter.fetch(array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span());
+        let results = common::fetch_all(
+            adapter, array![unpriced, diverging, cfg.oracle_token, unknown, cfg.eth].span(),
+        );
 
         assert_eq!(results.len(), 5, "wrong result count");
         assert_eq!((*results.at(0)).unwrap_err(), 'NAT: No usable price', "unpriced should fail");

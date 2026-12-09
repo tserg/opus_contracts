@@ -1,6 +1,5 @@
-use opus::types::BoundDirective;
+use opus::types::ClassAdapterPrice;
 use starknet::ContractAddress;
-use wadray::Wad;
 
 #[starknet::interface]
 pub trait IClassAdapter<TContractState> {
@@ -11,8 +10,9 @@ pub trait IClassAdapter<TContractState> {
     // succeeds or fails on its own, so one broken feed never blocks the others.
     //
     // The directive (Exempt/Standard/DownAccelerated/UpFrozen) is computed inside the adapter and
-    // steers the price guard.
+    // steers the price guard, which accelerates a `DownAccelerated` fall only once the reported
+    // TWAP has fallen too.
     //
     // has to be ref self to allow emitting events from the function
-    fn fetch(ref self: TContractState, assets: Span<ContractAddress>) -> Span<Result<(Wad, BoundDirective), felt252>>;
+    fn fetch(ref self: TContractState, assets: Span<ContractAddress>) -> Span<Result<ClassAdapterPrice, felt252>>;
 }

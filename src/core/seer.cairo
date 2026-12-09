@@ -14,9 +14,10 @@ pub mod seer {
     use opus::interfaces::ISentinel::{ISentinelDispatcher, ISentinelDispatcherTrait};
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::types::{
-        BoundDirective, ConsecutiveClamps, GuardParams, YangAdapterClass, YangConfig, YangSuspensionStatus,
+        BoundDirective, ClassAdapterPrice, ConsecutiveClamps, GuardParams, YangAdapterClass, YangConfig,
+        YangSuspensionStatus,
     };
-    use opus::utils::math::{pow10, scale_wad_by_ratio};
+    use opus::utils::math::{checked_scale_wad_by_ratio, pow10, saturating_scale_wad_by_ratio, scale_wad_by_ratio};
     use opus::utils::price_guard::{IPriceGuard, price_guard_component};
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
@@ -322,10 +323,10 @@ pub mod seer {
             let independent_adapter: IClassAdapterDispatcher = self.class_adapters.read(YangAdapterClass::Independent);
             let native_adapter: IClassAdapterDispatcher = self.class_adapters.read(YangAdapterClass::Native);
 
-            let mut independent_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
+            let mut independent_results: Span<Result<ClassAdapterPrice, felt252>> = fetch_batch(
                 independent_adapter, independent_yangs.span(),
             );
-            let mut native_results: Span<Result<(Wad, BoundDirective), felt252>> = fetch_batch(
+            let mut native_results: Span<Result<ClassAdapterPrice, felt252>> = fetch_batch(
                 native_adapter, native_yangs.span(),
             );
 
@@ -334,9 +335,9 @@ pub mod seer {
             self.ekubo_oracle.read().clear_oracle_token_prices();
 
             // Second pass, in the Sentinel's yang order: scale each yang's result, guard the
-            // candidate, then call shrine.advance(). Any per-yang fetch failure emits
-            // `PriceUpdateMissed` and moves on, so one broken feed cannot block the rest
-            // (adapters return Err instead of panicking).
+            // candidate, then call shrine.advance(). Any per-yang fetch failure, and a candidate
+            // past the Wad ceiling, emits `PriceUpdateMissed` and moves on, so one broken feed
+            // cannot block the rest (adapters return Err instead of panicking).
             //
             // Repeat updates within an interval are allowed: the price guard holds the
             // already-stored price for guarded directives (interval idempotence — no cap
@@ -360,18 +361,28 @@ pub mod seer {
             for classed_yang in classed_yangs {
                 let (yang, config): (ContractAddress, YangConfig) = classed_yang;
                 let is_native: bool = config.class == YangAdapterClass::Native;
-                let (adapter, result): (ContractAddress, Result<(Wad, BoundDirective), felt252>) = if is_native {
+                let (adapter, result): (ContractAddress, Result<ClassAdapterPrice, felt252>) = if is_native {
                     (native_adapter.contract_address, *native_results.pop_front().unwrap())
                 } else {
                     (independent_adapter.contract_address, *independent_results.pop_front().unwrap())
                 };
 
                 match result {
-                    Result::Ok((
-                        asset_price, directive,
-                    )) => {
+                    Result::Ok(ClassAdapterPrice {
+                        price: asset_price, twap: asset_twap, directive,
+                    }) => {
                         let asset_amt_per_yang: Wad = asset_amt_per_yang(config);
-                        let candidate: Wad = asset_price * asset_amt_per_yang;
+                        // A price held just under `MAX_USABLE_PRICE` times the amount per yang of a gate that
+                        // holds only the Sentinel's seed deposit and a donation of a fraction of a token passes
+                        // the Wad ceiling
+                        let candidate: Wad =
+                            match checked_scale_wad_by_ratio(asset_price, asset_amt_per_yang, WAD_ONE.into()) {
+                            Option::Some(candidate) => candidate,
+                            Option::None => {
+                                self.emit(PriceUpdateMissed { yang });
+                                continue;
+                            },
+                        };
 
                         let price: Wad = if directive == BoundDirective::Exempt {
                             // agreeing independent sources: accept uncapped and
@@ -381,18 +392,40 @@ pub mod seer {
                             candidate
                         } else if manually_rebase && config.last_asset_amt_per_yang.is_non_zero() {
                             // No amount is stored from the yang's classing until its next price, which
-                            // is guarded whole
+                            // is guarded whole. The amount per yang never falls, so this is at most the candidate
                             let candidate_before_rebase: Wad = asset_price * config.last_asset_amt_per_yang;
+                            // Saturating: a TWAP far above the candidate, from a pool held high for the
+                            // TWAP's window, times a large amount per yang can pass the Wad ceiling where the
+                            // candidate does not, and the guard compares it only with a lower bound
+                            let twap_candidate_before_rebase: Wad = saturating_scale_wad_by_ratio(
+                                asset_twap, config.last_asset_amt_per_yang, WAD_ONE.into(),
+                            );
                             let bounded: Wad = self
                                 .price_guard
-                                .bound(shrine, yang, candidate_before_rebase, directive, config.class, now);
+                                .bound(
+                                    shrine,
+                                    yang,
+                                    candidate_before_rebase,
+                                    twap_candidate_before_rebase,
+                                    directive,
+                                    config.class,
+                                    now,
+                                );
 
                             // In 256 bits: a donation to a gate that holds little more than the Sentinel's
                             // deposit can make one yang convert to so many assets that the bounded price
-                            // times the amount passes a Wad, although the scaled price does not
+                            // times the amount passes the Wad ceiling, although the scaled price does not:
+                            // it is at most the candidate, or the stored price carried by the rebase where
+                            // the guard holds or clamps a fall
                             scale_wad_by_ratio(bounded, asset_amt_per_yang, config.last_asset_amt_per_yang)
                         } else {
-                            self.price_guard.bound(shrine, yang, candidate, directive, config.class, now)
+                            let twap_candidate: Wad = saturating_scale_wad_by_ratio(
+                                asset_twap, asset_amt_per_yang, WAD_ONE.into(),
+                            );
+
+                            self
+                                .price_guard
+                                .bound(shrine, yang, candidate, twap_candidate, directive, config.class, now)
                         };
 
                         shrine.advance(yang, price);
@@ -418,7 +451,7 @@ pub mod seer {
     // A class adapter's results for `assets`, skipping the call when the class has none
     fn fetch_batch(
         adapter: IClassAdapterDispatcher, assets: Span<ContractAddress>,
-    ) -> Span<Result<(Wad, BoundDirective), felt252>> {
+    ) -> Span<Result<ClassAdapterPrice, felt252>> {
         if assets.is_empty() {
             array![].span()
         } else {

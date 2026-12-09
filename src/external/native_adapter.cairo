@@ -32,7 +32,9 @@ pub mod native_adapter {
     use opus::interfaces::IClassAdapter::IClassAdapter;
     use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait};
     use opus::types::ekubo::{PoolKey, PoolPrice};
-    use opus::types::{AssetInfo, BoundDirective, RawPrices, ReferencePool, ReferencePoolState, TokenPair};
+    use opus::types::{
+        AssetInfo, BoundDirective, ClassAdapterPrice, RawPrices, ReferencePool, ReferencePoolState, TokenPair,
+    };
     use opus::utils::ekubo_oracle_adapter::{IEkuboOracleAdapterDispatcher, IEkuboOracleAdapterDispatcherTrait};
     use opus::utils::math::{checked_convert_ekubo_oracle_price_to_wad, deviation_exceeds, x128_to_ray};
     use starknet::storage::{
@@ -301,9 +303,7 @@ pub mod native_adapter {
             'Native'
         }
 
-        fn fetch(
-            ref self: ContractState, assets: Span<ContractAddress>,
-        ) -> Span<Result<(Wad, BoundDirective), felt252>> {
+        fn fetch(ref self: ContractState, assets: Span<ContractAddress>) -> Span<Result<ClassAdapterPrice, felt252>> {
             // Only the Seer can call this function, so liveness observations are taken only by price
             // updates. Anyone can still send an update and choose its moment; `reference_pool_check`
             // explains how that is contained
@@ -351,21 +351,32 @@ pub mod native_adapter {
             let ekubo_core: IEkuboCoreDispatcher = self.core.read();
             let now_ts: u64 = get_block_timestamp();
             let mut configurations: Span<AssetConfiguration> = configurations.span();
-            let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
+            let mut results: Array<Result<ClassAdapterPrice, felt252>> = Default::default();
             for asset in assets {
                 let asset: ContractAddress = *asset;
-                let result: Result<(Wad, BoundDirective), felt252> = match *configurations.pop_front().unwrap() {
+                let result: Result<ClassAdapterPrice, felt252> = match *configurations.pop_front().unwrap() {
                     AssetConfiguration::Unknown => Result::Err('NAT: Unknown asset'),
-                    AssetConfiguration::OracleToken => match pessimistic_price(*raw_prices.pop_front().unwrap()) {
-                        Result::Ok(price) => Result::Ok((price, BoundDirective::DownAccelerated)),
-                        Result::Err(error) => Result::Err(error),
+                    AssetConfiguration::OracleToken => {
+                        let asset_raw_prices: RawPrices = *raw_prices.pop_front().unwrap();
+                        match pessimistic_price(asset_raw_prices) {
+                            Result::Ok(price) => Result::Ok(
+                                ClassAdapterPrice {
+                                    price, twap: asset_raw_prices.twap, directive: BoundDirective::DownAccelerated,
+                                },
+                            ),
+                            Result::Err(error) => Result::Err(error),
+                        }
                     },
                     AssetConfiguration::ReferencePool(reference_pool) => {
                         let extension_price: Wad = *pair_prices.pop_front().unwrap();
-                        match pessimistic_price(*raw_prices.pop_front().unwrap()) {
+                        let asset_raw_prices: RawPrices = *raw_prices.pop_front().unwrap();
+                        match pessimistic_price(asset_raw_prices) {
                             Result::Ok(price) => {
                                 let pending: ReferencePoolCheck = ReferencePoolCheck { asset, price, reference_pool };
-                                Result::Ok(self.reference_pool_check(ekubo_core, pending, extension_price, now_ts))
+                                let (price, directive): (Wad, BoundDirective) = self
+                                    .reference_pool_check(ekubo_core, pending, extension_price, now_ts);
+
+                                Result::Ok(ClassAdapterPrice { price, twap: asset_raw_prices.twap, directive })
                             },
                             Result::Err(error) => Result::Err(error),
                         }
@@ -398,7 +409,8 @@ pub mod native_adapter {
         // - A swap cannot force a dead observation, because `minimum_liquidity` sits at or below the
         //   pool's full-range liquidity (an assumption, stated at the live-market observation below).
         // - A forced agreement (`DownAccelerated`) moves the price only toward a candidate that the oracle
-        //   pool itself must carry over its 60s and 6h windows, and the guard still bounds every step.
+        //   pool itself must carry over its 60s and 6h windows, the guard still bounds every step, and a
+        //   fall accelerates only once the 6h window has fallen too.
         fn reference_pool_check(
             ref self: ContractState,
             ekubo_core: IEkuboCoreDispatcher,

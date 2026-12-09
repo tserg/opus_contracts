@@ -646,7 +646,7 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_price);
 
         let mut spy = spy_events();
-        let results = adapter.fetch(array![unknown, wbtc, cfg.eth].span());
+        let results = common::fetch_all(adapter, array![unknown, wbtc, cfg.eth].span());
 
         assert_eq!(results.len(), 3, "wrong result count");
         assert_eq!((*results.at(0)).unwrap_err(), 'IND: Unknown asset', "unknown should fail");
@@ -707,7 +707,7 @@ mod test_independent_adapter {
         pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, eth_price, get_block_timestamp());
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_price);
 
-        let results = adapter.fetch(array![cfg.eth, unknown, weth, wbtc, cfg.eth, meth].span());
+        let results = common::fetch_all(adapter, array![cfg.eth, unknown, weth, wbtc, cfg.eth, meth].span());
 
         // ETH/USD and WBTC/USD under the median in one batched spot read, ETH/USD under the mean in its
         // own, and one TWAP reading each
@@ -748,7 +748,7 @@ mod test_independent_adapter {
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, eth_ekubo);
 
         let mut spy = spy_events();
-        let results = adapter.fetch(array![cfg.eth, weth].span());
+        let results = common::fetch_all(adapter, array![cfg.eth, weth].span());
 
         assert_eq!((*results.at(0)).unwrap(), (eth_ekubo, BoundDirective::UpFrozen), "wrong eth result");
         assert_eq!((*results.at(1)).unwrap(), (weth_ekubo, BoundDirective::UpFrozen), "wrong weth result");
@@ -1021,8 +1021,10 @@ mod test_independent_adapter {
         mock_window_checkpoints(cfg, TEST_PAIR_ID, 1, 1);
 
         let mut spy = spy_events();
-        let results = IClassAdapterDispatcher { contract_address: cfg.independent }
-            .fetch(array![cfg.eth, wbtc, pepe, test_asset].span());
+        let results = common::fetch_all(
+            IClassAdapterDispatcher { contract_address: cfg.independent },
+            array![cfg.eth, wbtc, pepe, test_asset].span(),
+        );
         assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 3, "wrong TWAP reads");
 
         assert_eq!((*results.at(0)).unwrap(), (twap, BoundDirective::Exempt), "wrong result at the cap");
@@ -1069,7 +1071,7 @@ mod test_independent_adapter {
         mock_window_checkpoints(cfg, pragma_utils::PEPE_USD_PAIR_ID, 1, cap);
         let assets: Span<ContractAddress> = array![cfg.eth, wbtc, pepe].span();
 
-        let results = adapter.fetch(assets);
+        let results = common::fetch_all(adapter, assets);
         assert_eq!((*results.at(2)).unwrap(), (spot, BoundDirective::Standard), "pair read past the budget");
         assert(independent.is_twap_reading_current(wbtc), 'read pair not current');
         assert(!independent.is_twap_reading_current(pepe), 'unread pair current');
@@ -1079,7 +1081,7 @@ mod test_independent_adapter {
         assert_eq!(count_twap_reads_in_last_call(cfg, selector!("refresh_twap_reading")), 1, "window not read once");
         assert(independent.is_twap_reading_current(pepe), 'refreshed pair not current');
 
-        let results = adapter.fetch(assets);
+        let results = common::fetch_all(adapter, assets);
         assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 0, "window read again");
         for result in results {
             assert_eq!((*result).unwrap(), (twap, BoundDirective::Exempt), "reading not reused");

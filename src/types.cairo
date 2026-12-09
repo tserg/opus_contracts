@@ -484,8 +484,9 @@ pub enum YangAdapterClass {
 // - `Exempt`: corroborated — the guard is bypassed (uncapped accept; clamp counters reset).
 // - `Standard`: the configured speed band and depth band, unmodified
 //   (uncorroborated or dissenting sources).
-// - `DownAccelerated`: as `Standard`, but consecutive down-clamps accelerate the downside —
-//   the down step and the depth band's floor double per clamp (saturating at 100%) — the fast
+// - `DownAccelerated`: as `Standard`, but consecutive down-clamps accelerate the downside once the
+//   asset's TWAP has fallen a down step below the trailing average — the down step and the depth
+//   band's floor double per clamp (saturating at 100%), counting the clamps made before — the fast
 //   lane for source-confirmed collapses.
 // - `UpFrozen`: as `Standard`, but the upper bound is frozen at the last stored price —
 //   an unverified candidate (degraded venue, or a failed or impossible sanity check)
@@ -496,6 +497,15 @@ pub enum BoundDirective {
     Standard,
     DownAccelerated,
     UpFrozen,
+}
+
+// A class adapter's price for one asset: the price the Seer scales and guards, the asset's TWAP, and the directive.
+// The guard reads the TWAP only under `DownAccelerated`, whose fall accelerates once the TWAP has fallen too
+#[derive(Copy, Debug, Drop, PartialEq, Serde)]
+pub struct ClassAdapterPrice {
+    pub price: Wad,
+    pub twap: Wad,
+    pub directive: BoundDirective,
 }
 
 // The guard's per-yang clamp streak: the kind of the latest clamp and how many consecutive

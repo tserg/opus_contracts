@@ -8,7 +8,7 @@ use opus::interfaces::IERC20::{IERC20Dispatcher, IERC20DispatcherTrait, IMintabl
 use opus::interfaces::IGate::{IGateDispatcher, IGateDispatcherTrait};
 use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
 use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
-use opus::types::{AssetBalance, BoundDirective, Reward};
+use opus::types::{AssetBalance, BoundDirective, ClassAdapterPrice, Reward};
 use snforge_std::trace::CallTrace;
 use snforge_std::{
     CheatSpan, ContractClass, ContractClassTrait, DeclareResultTrait, Event, cheat_caller_address, declare,
@@ -167,9 +167,24 @@ pub fn erc20(token: ContractAddress) -> IERC20Dispatcher {
     IERC20Dispatcher { contract_address: token }
 }
 
-// A class adapter's result for a single asset, through the batched `fetch`
+// A class adapter's price and directive for each of `assets`, through the batched `fetch`
+pub fn fetch_all(
+    adapter: IClassAdapterDispatcher, assets: Span<ContractAddress>,
+) -> Span<Result<(Wad, BoundDirective), felt252>> {
+    let mut results: Array<Result<(Wad, BoundDirective), felt252>> = Default::default();
+    for result in adapter.fetch(assets) {
+        let result: Result<(Wad, BoundDirective), felt252> = match *result {
+            Result::Ok(ClassAdapterPrice { price, twap: _, directive }) => Result::Ok((price, directive)),
+            Result::Err(error) => Result::Err(error),
+        };
+        results.append(result);
+    }
+    results.span()
+}
+
+// A class adapter's price and directive for a single asset, through the batched `fetch`
 pub fn fetch_one(adapter: IClassAdapterDispatcher, asset: ContractAddress) -> Result<(Wad, BoundDirective), felt252> {
-    *adapter.fetch(array![asset].span()).at(0)
+    *fetch_all(adapter, array![asset].span()).at(0)
 }
 
 // Calls to `selector` on `contract` anywhere in `trace`
