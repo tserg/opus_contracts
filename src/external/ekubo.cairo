@@ -170,9 +170,9 @@ pub mod ekubo {
                 let TokenPair { asset, asset_decimals, counterpart, counterpart_decimals }: TokenPair = *pair;
                 // A failed read answers zero, as the component's `price_x128` describes, which the Native adapter's
                 // agreement check reads as a divergence
-                let price_x128: u256 = self.ekubo_oracle_adapter.price_x128(
-                    oracle_extension, asset, counterpart, duration,
-                );
+                let price_x128: u256 = self
+                    .ekubo_oracle_adapter
+                    .price_x128(oracle_extension, asset, counterpart, duration);
                 let pair_price: Wad = checked_convert_ekubo_oracle_price_to_wad(
                     price_x128, asset_decimals, counterpart_decimals,
                 )

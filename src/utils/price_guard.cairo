@@ -439,27 +439,41 @@ pub mod price_guard_component {
                     ),
                     _ => (0, 0),
                 };
-                // The sender of an update can move the reference pool around its read, and the candidate
-                // falls with the spot window alone, so a fall accelerates only once the yang's TWAP has
-                // fallen a down step below the trailing average. Until then each clamp walks and still
-                // counts toward the acceleration, so a collapse takes, as soon as its TWAP falls, the step
-                // that its whole streak has earned
-                let twap_threshold: Wad = trailing_average - wadray::rmul_rw(params.down_speed_limit, trailing_average);
-                let is_accelerated: bool = directive == BoundDirective::DownAccelerated
-                    && twap_candidate < twap_threshold;
-                let acceleration_doublings: u32 = if is_accelerated {
-                    min(accelerated_clamps_prior, MAX_ACCELERATION_DOUBLINGS)
-                } else {
-                    0
-                };
-                // 2^acceleration_doublings by lookup; `pow` costs more than the whole table
-                let acceleration_multiplier: u128 = match acceleration_doublings {
-                    0 => 1,
-                    1 => 2,
-                    2 => 4,
-                    3 => 8,
-                    4 => 16,
-                    _ => core::panic_with_felt252('PG: Doublings out of range'),
+
+                let (acceleration_multiplier, is_accelerated): (u128, bool) = match directive {
+                    BoundDirective::DownAccelerated => {
+                        if accelerated_clamps_prior.is_zero() {
+                            // Nothing to double yet, so the TWAP is not compared
+                            (1, false)
+                        } else {
+                            // The sender of an update can move the reference pool around its read, and the
+                            // candidate falls with the spot window alone, so a fall accelerates only once the
+                            // yang's TWAP has fallen a down step below the trailing average. Until then each clamp
+                            // walks and still counts toward the acceleration, so a collapse takes, as soon as its
+                            // TWAP falls, the step that its whole streak has earned
+                            let twap_threshold: Wad = trailing_average
+                                - wadray::rmul_rw(params.down_speed_limit, trailing_average);
+                            let is_accelerated: bool = twap_candidate < twap_threshold;
+                            let acceleration_doublings: u32 = if is_accelerated {
+                                min(accelerated_clamps_prior, MAX_ACCELERATION_DOUBLINGS)
+                            } else {
+                                0
+                            };
+
+                            // 2^acceleration_doublings by lookup; `pow` costs more than the whole table
+                            let acceleration_multiplier: u128 = match acceleration_doublings {
+                                0 => 1,
+                                1 => 2,
+                                2 => 4,
+                                3 => 8,
+                                4 => 16,
+                                _ => core::panic_with_felt252('PG: Doublings out of range'),
+                            };
+
+                            (acceleration_multiplier, is_accelerated)
+                        }
+                    },
+                    _ => (1, false),
                 };
                 // The down step is per stored price rather than per elapsed interval: a quiet stretch
                 // cannot hand one update the depth band's floor, and every step of a fall is a stored price
