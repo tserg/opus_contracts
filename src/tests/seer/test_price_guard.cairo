@@ -517,6 +517,66 @@ mod test_price_guard {
         common::assert_equalish(bounded, expected, error_margin, 'wrong ceiling after window');
     }
 
+    // The shipped lookback of 96 bridges a gap of at most 96 empty intervals: once prices resume, the
+    // update whose window's start lies in the gap finds the last price before it at the walk's far edge,
+    // 96 slots below, and the memory lengthens across the gap instead of disappearing
+    #[test]
+    fn test_gap_at_lookback_bridges() {
+        let (shrine, guard, host, yang) = setup();
+        // the shipped lookback sits at the cap of its sanity range, which is what bridges a two-day gap
+        let params: GuardParams = seer_utils::std_native_guard();
+        assert(
+            params.max_lookback_intervals == price_guard_component::MAX_LOOKBACK_INTERVALS,
+            'shipped lookback not at its cap',
+        );
+
+        seed_flat(shrine, yang, START_PRICE.into(), 60);
+        // a 96-interval gap, then 48 resumed prices: the window's start of the last update lies in the
+        // gap, with the last price before it 96 slots below — the walk's far edge
+        common::advance_intervals(params.max_lookback_intervals);
+        seed_flat(shrine, yang, START_PRICE.into(), 48);
+        common::advance_intervals(params.minimum_depth_band_intervals - 48);
+
+        let candidate: Wad = (5000 * WAD_ONE).into();
+        let mut spy = spy_events();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert_eq!(bounded, (138 * WAD_ONE).into(), "lookback-length gap not bridged");
+        spy
+            .assert_emitted(
+                @array![
+                    candidate_bounded_event(
+                        guard,
+                        yang,
+                        candidate,
+                        (138 * WAD_ONE).into(),
+                        START_PRICE.into(),
+                        Bound::DepthBandEdge,
+                        ConsecutiveClamps::Up(1),
+                    ),
+                ],
+            );
+    }
+
+    // One interval more and the last price before the gap lies 97 slots below the window's start, past
+    // the walk's reach: no average exists, and the rise is held at the last stored price
+    #[test]
+    fn test_gap_one_past_lookback_holds() {
+        let (shrine, _guard, host, yang) = setup();
+        let params: GuardParams = seer_utils::std_native_guard();
+
+        seed_flat(shrine, yang, START_PRICE.into(), 60);
+        // one interval more of gap: the window's start lies in the gap with the last price before it 97
+        // slots below, past the walk's reach, and the first resumed price above it — no average exists,
+        // and the rise is held at the last stored price
+        common::advance_intervals(params.max_lookback_intervals + 1);
+        seed_flat(shrine, yang, START_PRICE.into(), 48);
+        common::advance_intervals(params.minimum_depth_band_intervals - 48);
+
+        let candidate: Wad = (5000 * WAD_ONE).into();
+        let bounded: Wad = host.bound(yang, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
+        assert_eq!(bounded, START_PRICE.into(), "rise not held past the lookback");
+    }
+
     //
     // Case 8: the up speed band's elapsed-interval multiplier is capped — the depth band is the binding layer
     //

@@ -362,7 +362,16 @@ pub mod price_guard_component {
             // history slot. `interval_now >= minimum_depth_band_intervals + max_lookback_intervals` is assumed.
             // A window holding no stored price averages to the last one, which the Shrine fills it with. A
             // lookback that finds no slot leaves no average: the last stored price stands in for it, and
-            // rises are held, since a ceiling re-centred on every stored price would let them compound
+            // rises are held, since a ceiling re-centred on every stored price would let them compound.
+            //
+            // Without an average a guarded price can only fall: falls still walk, and the floor, re-centred on every
+            // stored price as the ceiling would be, does not bind them. This is accepted, not overlooked. A new yang
+            // has no average for its first `minimum_depth_band_intervals`, and is assumed closed to deposits until
+            // then: its listing keeps the Sentinel's `yang_asset_max` at the seed deposit. A yang that goes longer
+            // than the lookback without a stored price, whether the keeper stopped or only its own updates were
+            // missed, has none while the window's start lies in that gap past the lookback's reach: over two days
+            // without one at a lookback of `MAX_LOOKBACK_INTERVALS`. A stand-in kept in storage would bound the falls
+            // and let a dip recover, for a slot per yang read at every such update
             let target: u64 = interval_now - params.minimum_depth_band_intervals;
             let (trailing_average, has_trailing_average): (Wad, bool) = if interval_last > target {
                 let stop: u64 = target - params.max_lookback_intervals;

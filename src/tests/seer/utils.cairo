@@ -53,7 +53,7 @@ pub mod seer_utils {
             depth_band_ceiling: (36 * RAY_PERCENT).into(),
             depth_band_floor: (80 * RAY_PERCENT).into(),
             minimum_depth_band_intervals: 96,
-            max_lookback_intervals: 48,
+            max_lookback_intervals: 96,
         }
     }
 
@@ -64,7 +64,7 @@ pub mod seer_utils {
             depth_band_ceiling: (38 * RAY_PERCENT).into(),
             depth_band_floor: (80 * RAY_PERCENT).into(),
             minimum_depth_band_intervals: 192,
-            max_lookback_intervals: 48,
+            max_lookback_intervals: 96,
         }
     }
 

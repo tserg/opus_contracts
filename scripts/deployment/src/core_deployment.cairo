@@ -31,7 +31,7 @@ const NATIVE_GUARD_DEPTH_BAND_CEILING: u128 = 38 * RAY_PERCENT; // +38% (ray)
 const NATIVE_GUARD_MINIMUM_DEPTH_BAND_INTERVALS: u64 = 192; // 4 days of 30-min intervals
 const GUARD_DOWN_SPEED_LIMIT: u128 = 25 * RAY_PERCENT; // 25% per stored price, both classes (ray)
 const GUARD_DEPTH_BAND_FLOOR: u128 = 80 * RAY_PERCENT; // -80%, both classes (ray)
-const GUARD_MAX_LOOKBACK_INTERVALS: u64 = 48;
+const GUARD_MAX_LOOKBACK_INTERVALS: u64 = 96; // 2 days: the trailing average bridges a gap in stored prices this long
 
 //
 // Deployment helpers
