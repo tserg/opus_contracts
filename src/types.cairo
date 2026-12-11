@@ -260,7 +260,7 @@ pub mod pragma {
         GenericEntry: felt252,
     }
 
-    #[derive(Copy, Drop, Serde)]
+    #[derive(Copy, Default, Drop, Serde)]
     pub struct PragmaPricesResponse {
         pub price: u128,
         pub decimals: u32,

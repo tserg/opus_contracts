@@ -1,7 +1,7 @@
 mod test_independent_adapter {
     use access_control::{IAccessControlDispatcher, IAccessControlDispatcherTrait};
     use core::num::traits::{Bounded, Zero};
-    use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS, WBTC_USD_PAIR_ID};
+    use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS, WBTC_USD_PAIR_ID, XSTRK_USD_PAIR_ID};
     use opus::external::ekubo::ekubo::SPOT_TWAP_DURATION;
     use opus::external::independent_adapter::{
         IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait, independent_adapter as independent_contract,
@@ -764,6 +764,56 @@ mod test_independent_adapter {
         assert_eq!(reports, 1, "invalid reading not reported once");
     }
 
+    // In the conversion-rate mode Pragma's `get_data` calls the vault of the liquid staking token, and reverts when
+    // that call does or the price it derives from the vault's rate is zero. The asset prices from Pragma while the
+    // read answers. Once it reverts, the read answers as a pair Pragma does not serve: the asset prices from its
+    // Ekubo leg with the upside frozen, its reading is reported as zero, and every other asset prices as before
+    #[test]
+    fn test_fetch_reverting_conversion_read_prices_from_ekubo() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        let pragma_price: Wad = (2000 * WAD_ONE).into();
+        let ekubo_price: Wad = (1990 * WAD_ONE).into();
+        mock_eth_spot_and_twap(cfg, pragma_price, pragma_price);
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, pragma_price);
+        let vault_asset: ContractAddress = add_asset_on_pair(
+            cfg, XSTRK_USD_PAIR_ID, AggregationMode::ConversionRate, pragma_price, pragma_price,
+        );
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, vault_asset, cfg.quote_tokens, ekubo_price);
+        let assets: Span<ContractAddress> = array![cfg.eth, vault_asset].span();
+
+        assert_eq!(
+            (*common::fetch_all(adapter, assets).at(1)).unwrap(),
+            (pragma_price, BoundDirective::Exempt),
+            "wrong result before the revert",
+        );
+
+        cfg.mock_pragma.set_get_data_reverts(XSTRK_USD_PAIR_ID, true);
+        let mut spy = spy_events();
+        let results = common::fetch_all(adapter, assets);
+        assert_eq!((*results.at(0)).unwrap(), (pragma_price, BoundDirective::Exempt), "wrong result beside the revert");
+        assert_eq!((*results.at(1)).unwrap(), (ekubo_price, BoundDirective::UpFrozen), "wrong result of the revert");
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::InvalidSpotPriceUpdate(
+                            independent_contract::InvalidSpotPriceUpdate {
+                                pair_id: XSTRK_USD_PAIR_ID,
+                                aggregation_mode: AggregationMode::ConversionRate,
+                                pragma_price: 0,
+                                pragma_decimals: 0,
+                                pragma_last_updated_ts: 0,
+                                pragma_num_sources: 0,
+                            },
+                        ),
+                    ),
+                ],
+            );
+    }
+
     // ETH/USD checkpoints a day before the TWAP window opens, a day into it and a day ago: the window
     // starts at the first and moves on to the second a day from now
     fn mock_eth_checkpoints(cfg: IndependentTestConfig) {
@@ -977,8 +1027,69 @@ mod test_independent_adapter {
         }
     }
 
-    // A token on `pair_id`, with a valid spot reading and Ekubo quotes at `spot`, and Pragma's TWAP at `twap`
-    fn add_asset_on_pair(cfg: IndependentTestConfig, pair_id: felt252, spot: Wad, twap: Wad) -> ContractAddress {
+    // Pragma's `calculate_twap` reverts for a window without a checkpoint after its first, which a week without
+    // checkpoints for the pair leaves. Such a window is not read either: the pair's last reading stands in for
+    // its TWAP under `Standard` though the venues agree, the window is reported, and the next checkpoint
+    // restores the read
+    #[test]
+    fn test_fetch_window_without_checkpoint_takes_last_twap_reading() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+        mock_eth_checkpoints(cfg);
+        let now: u64 = get_block_timestamp();
+        let spot: Wad = (2000 * WAD_ONE).into();
+        let last_twap: Wad = (1900 * WAD_ONE).into();
+        let unread_twap: Wad = (1800 * WAD_ONE).into();
+        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
+
+        // the window's start is a second short of the latest checkpoint, which the window still holds
+        start_cheat_block_timestamp_global(now + 6 * ONE_DAY - 1);
+        mock_eth_spot_and_twap(cfg, spot, last_twap);
+        assert_eq!(
+            common::fetch_one(adapter, cfg.eth).unwrap(),
+            (last_twap, BoundDirective::Exempt),
+            "wrong result with a checkpoint",
+        );
+
+        start_cheat_block_timestamp_global(now + 6 * ONE_DAY);
+        mock_eth_spot_and_twap(cfg, spot, unread_twap);
+        let mut spy = spy_events();
+        assert_eq!(
+            common::fetch_one(adapter, cfg.eth).unwrap(),
+            (last_twap, BoundDirective::Standard),
+            "wrong result without a checkpoint",
+        );
+        assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 0, "window without a checkpoint read");
+
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.independent,
+                        independent_contract::Event::TwapWindowEmpty(
+                            independent_contract::TwapWindowEmpty {
+                                pair_id: ETH_USD_PAIR_ID,
+                                aggregation_mode: AggregationMode::Median,
+                                latest_checkpoint_index: 2,
+                            },
+                        ),
+                    ),
+                ],
+            );
+
+        cfg.mock_pragma.next_checkpoint(ETH_USD_PAIR_ID, get_block_timestamp());
+        assert_eq!(
+            common::fetch_one(adapter, cfg.eth).unwrap(),
+            (unread_twap, BoundDirective::Exempt),
+            "TWAP not read after a new checkpoint",
+        );
+    }
+
+    // A token on `pair_id` in `aggregation_mode`, with a valid spot reading and Ekubo quotes at `spot`, and
+    // Pragma's TWAP at `twap`
+    fn add_asset_on_pair(
+        cfg: IndependentTestConfig, pair_id: felt252, aggregation_mode: AggregationMode, spot: Wad, twap: Wad,
+    ) -> ContractAddress {
         let asset: ContractAddress = common::deploy_token(
             pair_id, pair_id, 18, WAD_ONE.into(), common::ADMIN, Option::None,
         );
@@ -991,7 +1102,7 @@ mod test_independent_adapter {
             .mock_pragma
             .next_calculate_twap(pair_id, (pragma_utils::convert_price_to_pragma_scale(twap), PRAGMA_DECIMALS.into()));
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, asset, cfg.quote_tokens, spot);
-        set_pair_settings(cfg, asset, PairSettings { pair_id, aggregation_mode: AggregationMode::Median });
+        set_pair_settings(cfg, asset, PairSettings { pair_id, aggregation_mode });
 
         asset
     }
@@ -1009,9 +1120,11 @@ mod test_independent_adapter {
         let twap: Wad = (1900 * WAD_ONE).into();
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
         mock_eth_spot_and_twap(cfg, spot, twap);
-        let wbtc: ContractAddress = add_asset_on_pair(cfg, WBTC_USD_PAIR_ID, spot, twap);
-        let pepe: ContractAddress = add_asset_on_pair(cfg, pragma_utils::PEPE_USD_PAIR_ID, spot, twap);
-        let test_asset: ContractAddress = add_asset_on_pair(cfg, TEST_PAIR_ID, spot, twap);
+        let wbtc: ContractAddress = add_asset_on_pair(cfg, WBTC_USD_PAIR_ID, AggregationMode::Median, spot, twap);
+        let pepe: ContractAddress = add_asset_on_pair(
+            cfg, pragma_utils::PEPE_USD_PAIR_ID, AggregationMode::Median, spot, twap,
+        );
+        let test_asset: ContractAddress = add_asset_on_pair(cfg, TEST_PAIR_ID, AggregationMode::Median, spot, twap);
 
         // a window at the cap and one that leaves a single checkpoint of the budget, then a window that does
         // not fit that checkpoint and one that does
@@ -1064,8 +1177,10 @@ mod test_independent_adapter {
         let twap: Wad = (1900 * WAD_ONE).into();
         ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, spot);
         mock_eth_spot_and_twap(cfg, spot, twap);
-        let wbtc: ContractAddress = add_asset_on_pair(cfg, WBTC_USD_PAIR_ID, spot, twap);
-        let pepe: ContractAddress = add_asset_on_pair(cfg, pragma_utils::PEPE_USD_PAIR_ID, spot, twap);
+        let wbtc: ContractAddress = add_asset_on_pair(cfg, WBTC_USD_PAIR_ID, AggregationMode::Median, spot, twap);
+        let pepe: ContractAddress = add_asset_on_pair(
+            cfg, pragma_utils::PEPE_USD_PAIR_ID, AggregationMode::Median, spot, twap,
+        );
         mock_window_checkpoints(cfg, ETH_USD_PAIR_ID, 1, cap);
         mock_window_checkpoints(cfg, WBTC_USD_PAIR_ID, 1, cap);
         mock_window_checkpoints(cfg, pragma_utils::PEPE_USD_PAIR_ID, 1, cap);

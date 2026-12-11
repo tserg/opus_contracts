@@ -50,7 +50,8 @@ pub mod independent_adapter {
     use starknet::storage::{
         Map, StorageMapReadAccess, StorageMapWriteAccess, StoragePointerReadAccess, StoragePointerWriteAccess,
     };
-    use starknet::{ContractAddress, get_block_timestamp};
+    use starknet::syscalls::call_contract_syscall;
+    use starknet::{ContractAddress, SyscallResult, get_block_timestamp};
     use wadray::{RAY_PERCENT, Ray, WAD_DECIMALS, Wad};
     use super::IIndependentAdapter;
 
@@ -147,6 +148,7 @@ pub mod independent_adapter {
         PairSettingsUpdated: PairSettingsUpdated,
         PriceValidityThresholdsUpdated: PriceValidityThresholdsUpdated,
         TwapWindowCheckpointsExceeded: TwapWindowCheckpointsExceeded,
+        TwapWindowEmpty: TwapWindowEmpty,
     }
 
     #[derive(Copy, Drop, starknet::Event, PartialEq)]
@@ -215,6 +217,14 @@ pub mod independent_adapter {
         pub window_start_index: u64,
         pub latest_checkpoint_index: u64,
         pub max_window_checkpoints: u64,
+    }
+
+    #[derive(Copy, Drop, starknet::Event, PartialEq)]
+    pub struct TwapWindowEmpty {
+        #[key]
+        pub pair_id: felt252,
+        pub aggregation_mode: AggregationMode,
+        pub latest_checkpoint_index: u64,
     }
 
     //
@@ -305,20 +315,14 @@ pub mod independent_adapter {
             assert(decimals.is_non_zero(), 'IND: TWAP unknown pair ID');
             assert(decimals <= 18, 'IND: TWAP too many decimals');
 
-            // The expiry walk of `update_twap` reads the checkpoint after the window's
-            // start; a Pragma contract that reverts for a missing one fails here, at
-            // configuration, instead of aborting every later update
-            let (_, window_start_index): (Checkpoint, u64) = self
+            // `update_twap` locates the window's start on the spot oracle at every re-read, a search Pragma reverts
+            // for a pair without a checkpoint at or before it. The window's start only moves on, so a pair whose
+            // search answers here answers at every later update
+            self
                 .spot_oracle
                 .read()
                 .get_last_checkpoint_before(
                     DataType::SpotEntry(pair_settings.pair_id), start_time, pair_settings.aggregation_mode,
-                );
-            self
-                .spot_oracle
-                .read()
-                .get_checkpoint(
-                    DataType::SpotEntry(pair_settings.pair_id), window_start_index + 1, pair_settings.aggregation_mode,
                 );
 
             // A token's decimals are fixed at its deployment, so they are read once here; at
@@ -639,11 +643,13 @@ pub mod independent_adapter {
 
         // A pair's TWAP depends only on the checkpoints at the two ends of its window, so its last reading
         // stands until Pragma adds a checkpoint or the window's start reaches the next one. A reading that no
-        // longer stands is replaced by the window's TWAP if the window holds at most `max_window_checkpoints`
-        // checkpoints after its first. Otherwise the pair's last reading stands in for its TWAP, zero for a pair
-        // without a usable one: the candidate stays at or below a TWAP, so a wrong high spot print is absorbed
-        // while the window is unread as it is otherwise. Returns the TWAP, whether it is the current window's,
-        // and how many checkpoints after the window's first it read, zero unless it read the window
+        // longer stands is replaced by the window's TWAP if the window holds at least one and at most
+        // `max_window_checkpoints` checkpoints after its first: Pragma's `calculate_twap` reverts for a window
+        // without one ('Not enough data'), which a week without checkpoints for the pair leaves. Otherwise the
+        // pair's last reading stands in for its TWAP, zero for a pair without a usable one: the candidate stays
+        // at or below a TWAP, so a wrong high spot print is absorbed while the window is unread as it is
+        // otherwise. Returns the TWAP, whether it is the current window's, and how many checkpoints after the
+        // window's first it read, zero unless it read the window
         fn update_twap(
             ref self: ContractState,
             spot_oracle: IPragmaSpotOracleDispatcher,
@@ -668,6 +674,19 @@ pub mod independent_adapter {
                 .get_last_checkpoint_before(data_type, window_start, pair_settings.aggregation_mode);
 
             let window_checkpoints: u64 = latest_checkpoint_index - window_start_index;
+            if window_checkpoints.is_zero() {
+                self
+                    .emit(
+                        TwapWindowEmpty {
+                            pair_id: pair_settings.pair_id,
+                            aggregation_mode: pair_settings.aggregation_mode,
+                            latest_checkpoint_index,
+                        },
+                    );
+
+                return (last_reading.twap, false, 0);
+            }
+
             if window_checkpoints > max_window_checkpoints {
                 self
                     .emit(
@@ -749,12 +768,35 @@ pub mod independent_adapter {
             let response: PragmaPricesResponse = if *pair_settings.aggregation_mode == AggregationMode::Median {
                 *median_responses.pop_front().unwrap()
             } else {
-                spot_oracle.get_data(DataType::SpotEntry(*pair_settings.pair_id), *pair_settings.aggregation_mode)
+                read_spot_response(spot_oracle, *pair_settings)
             };
             responses.append(response);
         }
 
         responses.span()
+    }
+
+    // One pair's spot reading from its own `get_data` call. In the conversion-rate mode Pragma's read calls the
+    // vault of the liquid staking token, and reverts when that call does, when the price it derives from the
+    // vault's rate is zero ('Price conversion failed') or when the vault is unregistered ('No pool address for
+    // given token'), so the read rides the raw call instead of the dispatcher, which propagates a revert. A
+    // failed read answers as Pragma does for a pair it does not serve, all zero: it is invalid, so the asset
+    // prices from its Ekubo leg with the upside frozen instead of the failure aborting the update for every yang
+    fn read_spot_response(
+        spot_oracle: IPragmaSpotOracleDispatcher, pair_settings: PairSettings,
+    ) -> PragmaPricesResponse {
+        let mut calldata: Array<felt252> = Default::default();
+        DataType::SpotEntry(pair_settings.pair_id).serialize(ref calldata);
+        pair_settings.aggregation_mode.serialize(ref calldata);
+
+        let reading: SyscallResult<Span<felt252>> = call_contract_syscall(
+            spot_oracle.contract_address, selector!("get_data"), calldata.span(),
+        );
+
+        match reading {
+            Result::Ok(mut returndata) => Serde::deserialize(ref returndata),
+            Result::Err(_) => Option::None,
+        }.unwrap_or_default()
     }
 
     fn is_valid_price_update(

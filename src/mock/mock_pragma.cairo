@@ -17,15 +17,21 @@ pub trait IMockPragma<TContractState> {
     fn next_get_data(ref self: TContractState, pair_id: felt252, response: PragmaPricesResponse);
     // Sets a valid price response based on price and number of sources
     fn next_get_valid_data(ref self: TContractState, pair_id: felt252, price: u128, num_sources: u32);
+    // Makes `get_data` revert for the pair, as Pragma's does in the conversion-rate mode when the price it derives
+    // from the vault's rate is zero ('Price conversion failed') or the vault's call reverts; the batched median
+    // read still answers
+    fn set_get_data_reverts(ref self: TContractState, pair_id: felt252, reverts: bool);
     // Note that `calculate_twap()` is part of `IPragmaTwapOracleDispatcher`
     fn next_calculate_twap(ref self: TContractState, pair_id: felt252, response: (u128, u32));
-    // Appends a checkpoint at `timestamp`, later than the pair's last; the mock's TWAP stays the one
-    // set by `next_calculate_twap`
+    // Appends a checkpoint at `timestamp`, later than the pair's last. From the first, the pair's checkpoint
+    // reads answer as Pragma's: `get_checkpoint` reverts for a missing checkpoint and `calculate_twap` for a
+    // window without a checkpoint after its first. The mock's TWAP stays the one set by `next_calculate_twap`
     fn next_checkpoint(ref self: TContractState, pair_id: felt252, timestamp: u64);
 }
 
 #[starknet::contract]
 pub mod mock_pragma {
+    use core::num::traits::Zero;
     use opus::constants::PRAGMA_DECIMALS;
     use opus::external::interfaces::{IPragmaSpotOracle, IPragmaTwapOracle};
     use opus::types::pragma::{AggregationMode, Checkpoint, DataType, PragmaPricesResponse};
@@ -43,6 +49,8 @@ pub mod mock_pragma {
         checkpoint_counts: Map<felt252, u64>,
         // (pair ID, checkpoint index) -> checkpoint timestamp
         checkpoint_timestamps: Map<(felt252, u64), u64>,
+        // Pair IDs whose `get_data` reverts
+        get_data_reverts: Map<felt252, bool>,
     }
 
     #[abi(embed_v0)]
@@ -75,6 +83,10 @@ pub mod mock_pragma {
                 );
         }
 
+        fn set_get_data_reverts(ref self: ContractState, pair_id: felt252, reverts: bool) {
+            self.get_data_reverts.write(pair_id, reverts);
+        }
+
         fn next_calculate_twap(ref self: ContractState, pair_id: felt252, response: (u128, u32)) {
             self.calculate_twap_response.write(pair_id, response);
         }
@@ -92,7 +104,10 @@ pub mod mock_pragma {
             self: @ContractState, data_type: DataType, aggregation_mode: AggregationMode,
         ) -> PragmaPricesResponse {
             match data_type {
-                DataType::SpotEntry(pair_id) => spot_response(self, pair_id),
+                DataType::SpotEntry(pair_id) => {
+                    assert(!self.get_data_reverts.read(pair_id), 'Price conversion failed');
+                    spot_response(self, pair_id)
+                },
                 _ => { core::panic_with_felt252('only spot') },
             }
         }
@@ -107,29 +122,25 @@ pub mod mock_pragma {
             responses.span()
         }
 
+        // A pair without checkpoints answers as a window whose first checkpoint, index 0, always has index 1
+        // after it, every timestamp reading zero: its reading expires at once, and the adapter reads the TWAP
+        // set by `next_calculate_twap` at every fetch
         fn get_latest_checkpoint_index(
             self: @ContractState, data_type: DataType, aggregation_mode: AggregationMode,
         ) -> (u64, bool) {
             let count: u64 = self.checkpoint_counts.read(spot_pair_id(data_type));
             if count == 0 {
-                (0, false)
+                (1, true)
             } else {
                 (count - 1, true)
             }
         }
 
-        // As Pragma's search: the last checkpoint at or before `timestamp`, or the first if none is
         fn get_last_checkpoint_before(
             self: @ContractState, data_type: DataType, timestamp: u64, aggregation_mode: AggregationMode,
         ) -> (Checkpoint, u64) {
             let pair_id: felt252 = spot_pair_id(data_type);
-            let mut index: u64 = self.checkpoint_counts.read(pair_id);
-            while index != 0 {
-                index -= 1;
-                if self.checkpoint_timestamps.read((pair_id, index)) <= timestamp {
-                    break;
-                }
-            }
+            let index: u64 = last_checkpoint_index_before(self, pair_id, timestamp);
 
             (checkpoint_at(self, pair_id, index, aggregation_mode), index)
         }
@@ -137,19 +148,29 @@ pub mod mock_pragma {
         fn get_checkpoint(
             self: @ContractState, data_type: DataType, checkpoint_index: u64, aggregation_mode: AggregationMode,
         ) -> Checkpoint {
-            checkpoint_at(self, spot_pair_id(data_type), checkpoint_index, aggregation_mode)
+            let pair_id: felt252 = spot_pair_id(data_type);
+            let count: u64 = self.checkpoint_counts.read(pair_id);
+            assert(count == 0 || checkpoint_index < count, 'Checkpoint does not exist');
+
+            checkpoint_at(self, pair_id, checkpoint_index, aggregation_mode)
         }
     }
 
     #[abi(embed_v0)]
     impl IPragmaTwapOracleImpl of IPragmaTwapOracle<ContractState> {
+        // Pragma's TWAP runs from the last checkpoint at or before `start_time` to the last at or before the
+        // window's end, and needs them to differ
         fn calculate_twap(
             self: @ContractState, data_type: DataType, aggregation_mode: AggregationMode, time: u64, start_time: u64,
         ) -> (u128, u32) {
-            match data_type {
-                DataType::SpotEntry(pair_id) => { self.calculate_twap_response.read(pair_id) },
-                _ => { core::panic_with_felt252('only spot') },
+            let pair_id: felt252 = spot_pair_id(data_type);
+            if self.checkpoint_counts.read(pair_id).is_non_zero() {
+                let start_index: u64 = last_checkpoint_index_before(self, pair_id, start_time);
+                let end_index: u64 = last_checkpoint_index_before(self, pair_id, start_time + time);
+                assert(start_index != end_index, 'Not enough data');
             }
+
+            self.calculate_twap_response.read(pair_id)
         }
     }
 
@@ -170,6 +191,19 @@ pub mod mock_pragma {
             DataType::SpotEntry(pair_id) => pair_id,
             _ => core::panic_with_felt252('only spot'),
         }
+    }
+
+    // As Pragma's search: the last checkpoint at or before `timestamp`, or the first if none is
+    fn last_checkpoint_index_before(self: @ContractState, pair_id: felt252, timestamp: u64) -> u64 {
+        let mut index: u64 = self.checkpoint_counts.read(pair_id);
+        while index != 0 {
+            index -= 1;
+            if self.checkpoint_timestamps.read((pair_id, index)) <= timestamp {
+                break;
+            }
+        }
+
+        index
     }
 
     fn checkpoint_at(
