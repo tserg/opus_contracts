@@ -102,6 +102,17 @@ mod test_independent_adapter {
     // Tests - fetch
     //
 
+    // fetch is restricted to the Seer's role, as the Native adapter's is
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_fetch_requires_fetch_role() {
+        let cfg: IndependentTestConfig = independent_utils::independent_deploy();
+        let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
+
+        cheat_caller_address(cfg.independent, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        common::fetch_one(adapter, cfg.eth).unwrap();
+    }
+
     // Valid Pragma + Ekubo within epsilon: candidate is the Pragma price, exempt from the guard
     #[test]
     fn test_fetch_agreement_exempt() {

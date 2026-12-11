@@ -404,6 +404,11 @@ pub mod independent_adapter {
         }
 
         fn fetch(ref self: ContractState, assets: Span<ContractAddress>) -> Span<Result<ClassAdapterPrice, felt252>> {
+            // Only the Seer can call this function, as for the Native adapter, so the adapter's reports come
+            // from price updates alone. The readings it stores do not depend on the caller: anyone can still
+            // store one through `refresh_twap_reading` or by sending an update
+            self.access_control.assert_has_role(independent_adapter_roles::FETCH);
+
             // An unknown asset is the Seer's cue to skip (loop-safe, not a panic) and needs no
             // Ekubo leg; the Ekubo legs of all known assets are priced in one call, with the
             // decimals cached at configuration. Assets sharing a Pragma pair share one reading, and

@@ -765,13 +765,9 @@ mod test_seer {
         drive_standard_clamp(cfg, cfg.eth, doubled);
         assert_eq!(cfg.guard.get_consecutive_clamps(cfg.eth), ConsecutiveClamps::Up(2), "setup clamps");
 
-        // redeploy the Seer against the same Shrine/Sentinel/adapters
+        // redeploy the Seer against the same Shrine/Sentinel/adapters, which grant it their gated fetch
         let seer2 = seer_utils::deploy_seer(
             Option::None, cfg.shrine.contract_address, cfg.sentinel.contract_address, cfg.independent, cfg.native,
-        );
-        // the redeployed Seer must drive the native adapter's gated fetch like the original
-        common::grant_role_for_address(
-            cfg.native, opus::external::roles::native_adapter_roles::FETCH, seer2.contract_address,
         );
 
         // pin counters are fresh on the new deployment, but the bound still anchors to the
@@ -828,6 +824,9 @@ mod test_seer {
         assert_eq!(quote_tokens2.len(), 3, "quote tokens");
         cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
         cfg.seer.set_class_adapter(YangAdapterClass::Independent, independent2);
+        common::grant_role_for_address(
+            independent2, opus::external::roles::independent_adapter_roles::FETCH, cfg.seer.contract_address,
+        );
 
         // drive the new stack into the same disagreeing + above-cap state
         pragma_utils::mock_valid_price_update(mock_pragma2, cfg.eth, doubled, get_block_timestamp());

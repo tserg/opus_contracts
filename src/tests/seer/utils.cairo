@@ -4,6 +4,7 @@ pub mod seer_utils {
     use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
     use opus::external::native_adapter::native_adapter::REQUIRED_LIVE_OBS;
     use opus::external::native_adapter::{INativeAdapterDispatcher, INativeAdapterDispatcherTrait};
+    use opus::external::roles::{independent_adapter_roles, native_adapter_roles};
     use opus::interfaces::IClassAdapter::IClassAdapterDispatcher;
     use opus::interfaces::ISeer::{ISeerDispatcher, ISeerDispatcherTrait};
     use opus::interfaces::ISentinel::ISentinelDispatcher;
@@ -116,8 +117,10 @@ pub mod seer_utils {
         let seer_class = seer_class.unwrap_or(*declare("seer").unwrap().contract_class());
         let (seer_addr, _) = seer_class.deploy(@calldata).expect('seer deploy failed');
 
-        // Allow Seer to advance Shrine
+        // Allow Seer to advance Shrine, and to fetch from both class adapters as a deployment grants it
         common::grant_role_for_address(shrine, shrine_roles::SEER, seer_addr);
+        common::grant_role_for_address(independent_adapter, independent_adapter_roles::FETCH, seer_addr);
+        common::grant_role_for_address(native_adapter, native_adapter_roles::FETCH, seer_addr);
 
         ISeerDispatcher { contract_address: seer_addr }
     }
@@ -208,9 +211,7 @@ pub mod seer_utils {
         let (native, _) = native_class.deploy(@native_calldata).expect('native deploy failed');
 
         // fetch is role-gated: bootstrap_native_liveness drives it directly as the Seer would
-        common::grant_role_for_address(
-            native, opus::external::roles::native_adapter_roles::FETCH, get_contract_address(),
-        );
+        common::grant_role_for_address(native, native_adapter_roles::FETCH, get_contract_address());
 
         (native, IMockEkuboCoreDispatcher { contract_address: mock_core_addr })
     }
@@ -276,9 +277,6 @@ pub mod seer_utils {
 
         let seer: ISeerDispatcher = deploy_seer(
             Option::None, shrine.contract_address, sentinel.contract_address, independent, native,
-        );
-        common::grant_role_for_address(
-            native, opus::external::roles::native_adapter_roles::FETCH, seer.contract_address,
         );
 
         classify_independent(seer, array![eth, wbtc].span());

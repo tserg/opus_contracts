@@ -337,6 +337,7 @@ pub mod ekubo_utils {
 pub mod independent_utils {
     use opus::constants::{ETH_USD_PAIR_ID, PRAGMA_DECIMALS};
     use opus::external::independent_adapter::{IIndependentAdapterDispatcher, IIndependentAdapterDispatcherTrait};
+    use opus::external::roles::independent_adapter_roles;
     use opus::mock::mock_ekubo_oracle_extension::IMockEkuboOracleExtensionDispatcher;
     use opus::mock::mock_pragma::{IMockPragmaDispatcher, IMockPragmaDispatcherTrait};
     use opus::tests::common;
@@ -346,7 +347,7 @@ pub mod independent_utils {
         CheatSpan, ContractClassTrait, DeclareResultTrait, cheat_caller_address, declare,
         start_cheat_block_timestamp_global,
     };
-    use starknet::{ContractAddress, get_block_timestamp};
+    use starknet::{ContractAddress, get_block_timestamp, get_contract_address};
     use wadray::{RAY_PERCENT, WAD_ONE, Wad};
 
     #[derive(Copy, Drop)]
@@ -391,6 +392,9 @@ pub mod independent_utils {
         ];
         let independent_class = *declare("independent_adapter").unwrap().contract_class();
         let (independent, _) = independent_class.deploy(@calldata).expect('independent deploy failed');
+
+        // fetch is role-gated: the tests drive it directly as the Seer would
+        common::grant_role_for_address(independent, independent_adapter_roles::FETCH, get_contract_address());
 
         // provide valid probe responses for the sanity checks in `set_pair_settings`
         pragma_utils::mock_valid_price_update(mock_pragma, eth, ETH_INIT_PRICE.into(), get_block_timestamp());
