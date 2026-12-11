@@ -555,6 +555,10 @@ pub mod independent_adapter {
                             // defensive: price from Pragma, but never exempt from the guard
                             BoundDirective::Standard
                         } else if deviation_exceeds(ekubo_spot_price, pragma_spot_price, epsilon) {
+                            // Dissent withholds the exemption and leaves the candidate at Pragma's price. An asset on a
+                            // pair it shares, or priced by its vault's rate over its underlying's pair, keeps that
+                            // price when its own market departs from it: its pools are too thin to set a price, and
+                            // exposure caps and listing policy carry its depeg risk
                             self.emit(EpsilonExceeded { asset, pragma_spot_price, ekubo_spot_price });
 
                             BoundDirective::Standard
