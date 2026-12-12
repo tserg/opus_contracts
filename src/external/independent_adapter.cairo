@@ -19,7 +19,7 @@ pub trait IIndependentAdapter<TContractState> {
     // external
     // Reads the TWAP of `asset`'s pair into the reading that `fetch` reuses, for anyone and in a transaction of
     // its own. One `fetch` reads windows of at most `MAX_TWAP_CHECKPOINTS_PER_FETCH` checkpoints in all, and a pair
-    // whose window does not fit what is left goes without its current TWAP and through the guard, so keepers
+    // whose window does not fit what is left prices from its spot price alone through the guard, so keepers
     // refresh each asset whose reading is not current before they send a price update
     fn refresh_twap_reading(ref self: TContractState, asset: ContractAddress);
     // view
@@ -491,10 +491,12 @@ pub mod independent_adapter {
 
                             Option::None
                         } else if twap_is_zero {
-                            // A window too full to read, on a pair without a usable reading to stand in
-                            // for its TWAP: the spot price stands in, and is the candidate alone
+                            // A pair without a TWAP: its window is unread (past the cap, past the budget, or
+                            // without a checkpoint after its first) or its last reading is unusable. The spot
+                            // price is the candidate alone, bounded by the guard however closely the venues agree
                             Option::Some((spot_price, spot_price, false))
                         } else {
+                            // A candidate the current window's TWAP caps may be stored whole when the venues agree
                             Option::Some((spot_price, twap, is_current_twap))
                         }
                     },
@@ -574,9 +576,8 @@ pub mod independent_adapter {
                             // at every update, more than it saves
                             BoundDirective::Exempt
                         } else {
-                            // Only a candidate that takes its current window's TWAP may skip the guard: one
-                            // that takes an earlier reading in its place, or the spot price alone, is
-                            // bounded however closely the venues agree
+                            // Only a candidate that takes its current window's TWAP may skip the guard: the spot
+                            // price alone, for a pair without a TWAP, is bounded however closely the venues agree
                             BoundDirective::Standard
                         };
 
@@ -655,10 +656,11 @@ pub mod independent_adapter {
         // longer stands is replaced by the window's TWAP if the window holds at least one and at most
         // `max_window_checkpoints` checkpoints after its first: Pragma's `calculate_twap` reverts for a window
         // without one ('Not enough data'), which a week without checkpoints for the pair leaves. Otherwise the
-        // pair's last reading stands in for its TWAP, zero for a pair without a usable one: the candidate stays
-        // at or below a TWAP, so a wrong high spot print is absorbed while the window is unread as it is
-        // otherwise. Returns the TWAP, whether it is the current window's, and how many checkpoints after the
-        // window's first it read, zero unless it read the window
+        // window is unread and returns no TWAP: the pair's spot price is then the candidate alone, bounded by
+        // the guard at every update, since the last reading may have been stored by anyone at a moment of
+        // their choosing.
+        // Returns the TWAP, whether it is the current window's, and how many checkpoints after the window's
+        // first it read, zero unless it read the window
         fn update_twap(
             ref self: ContractState,
             spot_oracle: IPragmaSpotOracleDispatcher,
@@ -693,7 +695,7 @@ pub mod independent_adapter {
                         },
                     );
 
-                return (last_reading.twap, false, 0);
+                return (Zero::zero(), false, 0);
             }
 
             if window_checkpoints > max_window_checkpoints {
@@ -708,7 +710,7 @@ pub mod independent_adapter {
                         },
                     );
 
-                return (last_reading.twap, false, 0);
+                return (Zero::zero(), false, 0);
             }
 
             let (pragma_twap, decimals): (u128, u32) = twap_oracle

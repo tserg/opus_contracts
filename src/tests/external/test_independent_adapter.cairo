@@ -954,11 +954,11 @@ mod test_independent_adapter {
             );
     }
 
-    // A window past the cap is not read, and the pair's last reading stands in for its TWAP: the candidate
-    // stays the lower of the spot price and that reading, so a spot price that rises past the reading is
-    // held at it, and the guard bounds it though the venues agree
+    // A window past the cap is not read, and the pair's last reading does not stand in for its TWAP: the spot
+    // price is the candidate alone, bounded by the guard though the venues agree, and the window is reported with
+    // both its ends and the most checkpoints its read could take
     #[test]
-    fn test_fetch_window_past_checkpoint_cap_takes_last_twap_reading() {
+    fn test_fetch_window_past_checkpoint_cap_prices_from_spot() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         let cap: u64 = independent_contract::MAX_TWAP_WINDOW_CHECKPOINTS;
@@ -983,7 +983,7 @@ mod test_independent_adapter {
 
         let mut spy = spy_events();
         let result = common::fetch_one(adapter, cfg.eth);
-        assert_eq!(result.unwrap(), (last_twap, BoundDirective::Standard), "wrong result past the cap");
+        assert_eq!(result.unwrap(), (higher_spot, BoundDirective::Standard), "wrong result past the cap");
         assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 0, "window past the cap read");
 
         spy
@@ -1003,16 +1003,6 @@ mod test_independent_adapter {
                     ),
                 ],
             );
-
-        // a spot price below the reading is the candidate, as it is below the window's own TWAP
-        let lower_spot: Wad = (1800 * WAD_ONE).into();
-        ekubo_utils::set_uniform_wad_price(cfg.mock_ekubo, cfg.eth, cfg.quote_tokens, lower_spot);
-        mock_eth_spot_and_twap(cfg, lower_spot, unread_twap);
-        assert_eq!(
-            common::fetch_one(adapter, cfg.eth).unwrap(),
-            (lower_spot, BoundDirective::Standard),
-            "wrong result below the reading",
-        );
     }
 
     // A window at the cap is read, however many checkpoints precede its start
@@ -1039,11 +1029,11 @@ mod test_independent_adapter {
     }
 
     // Pragma's `calculate_twap` reverts for a window without a checkpoint after its first, which a week without
-    // checkpoints for the pair leaves. Such a window is not read either: the pair's last reading stands in for
-    // its TWAP under `Standard` though the venues agree, the window is reported, and the next checkpoint
-    // restores the read
+    // checkpoints for the pair leaves. Such a window is not read either, and the pair has no TWAP: the spot
+    // price is the candidate alone, bounded by the guard though the venues agree; the window is reported, and
+    // the next checkpoint restores the read
     #[test]
-    fn test_fetch_window_without_checkpoint_takes_last_twap_reading() {
+    fn test_fetch_window_without_checkpoint_prices_from_spot() {
         let cfg: IndependentTestConfig = independent_utils::independent_deploy();
         let adapter = IClassAdapterDispatcher { contract_address: cfg.independent };
         mock_eth_checkpoints(cfg);
@@ -1067,7 +1057,7 @@ mod test_independent_adapter {
         let mut spy = spy_events();
         assert_eq!(
             common::fetch_one(adapter, cfg.eth).unwrap(),
-            (last_twap, BoundDirective::Standard),
+            (spot, BoundDirective::Standard),
             "wrong result without a checkpoint",
         );
         assert_eq!(count_twap_reads_in_last_call(cfg, selector!("fetch")), 0, "window without a checkpoint read");
