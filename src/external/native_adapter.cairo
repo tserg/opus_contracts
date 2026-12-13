@@ -13,7 +13,7 @@ pub trait INativeAdapter<TContractState> {
 }
 
 // Class adapter for Native yangs: assets priced by Ekubo alone (no off-chain feed), screened by
-// a reference pool check (just-in-time liquidity detection + venue agreement).
+// a reference pool check (sustained liquidity + venue agreement).
 // Pricing is the pessimistic median of the raw prices the standalone `ekubo` oracle reports, read
 // by address; the reference pool is read directly from Ekubo Core and MUST NOT be a pool the
 // oracle extension draws from, so that the check is structurally independent of the priced venue.
@@ -217,7 +217,8 @@ pub mod native_adapter {
 
             // Config-time existence probe: an unknown or mistyped PoolKey reads as zero
             // liquidity and zero price on Ekubo Core, and the standing liquidity must
-            // already clear the configured minimum
+            // already clear the configured minimum, which is the liquidity of the protocol's
+            // own full-range position in the pool (`reference_pool_check`)
             let core: IEkuboCoreDispatcher = self.core.read();
             let liquidity: u128 = core.get_pool_liquidity(pool_key);
             assert(liquidity >= minimum_liquidity, 'NAT: Liquidity below minimum');
@@ -236,10 +237,18 @@ pub mod native_adapter {
             // Every update prices the asset and its agreement leg in one call with the other Native assets, and
             // the call reverts for a price the extension cannot read, aborting the update for every yang. A price
             // read as zero leaves the asset unpriced, or its agreement leg divergent at every update. Both fail
-            // here instead. The probe cannot tell an empty oracle pool from a live one: Ekubo Core keeps an empty
-            // pool's last tick, which anyone can move for free, and the agreement leg composed through it then
-            // decides the check. The reference pool's other token is configured with an oracle pool that has
-            // liquidity
+            // here instead.
+            //
+            // The liquidity of the counterpart's oracle pool is deliberately unchecked here: it is addressed at
+            // onboarding by verifing that the reference pool's other token has an oracle pool with liquidity. 
+            // The extension composes the agreement leg through that pool, and Ekubo Core keeps an empty pool's 
+            // last tick, which anyone can move for free, so a leg composed through an empty pool would decide the 
+            // check. This probe cannot tell an empty oracle pool from a live one, and a non-zero liquidity check 
+            // would pass dust.
+            //
+            // The liquidity of the asset's own oracle pool is unchecked for the same reason, and it prices the
+            // asset: it is verified at listing that it holds liquidity sized against the yang's `yang_asset_max` 
+            // (`reference_pool_check`).
             let pair: TokenPair = agreement_pair(asset, reference_pool);
             let (raw_prices, pair_prices): (Span<RawPrices>, Span<Wad>) = self
                 .ekubo_oracle
@@ -406,11 +415,20 @@ pub mod native_adapter {
         //   keepers can always follow the forced update.
         // - A divergence held for a whole interval pauses the acceleration instead of resetting it, and
         //   only three such intervals in a row end it (`DISPUTED_CLAMPS_ENDING_ACCELERATION`).
-        // - A swap cannot force a dead observation, because `minimum_liquidity` sits at or below the
-        //   pool's full-range liquidity (an assumption, stated at the live-market observation below).
+        // - The sender cannot change a liveness observation: `minimum_liquidity` is the liquidity of the
+        //   protocol's own full-range position in the pool, which is in range at every price, so the pool reads
+        //   live while that position stands. Liquidity added and removed around an update leaves the reading
+        //   live, and a swap cannot force it below the minimum (stated at the live-market observation below).
         // - A forced agreement (`DownAccelerated`) moves the price only toward a candidate that the oracle
         //   pool itself must carry over its 60s and 6h windows, the guard still bounds every step, and a
-        //   fall accelerates only once the 6h window has fallen too.
+        //   fall accelerates only once the 6h window has fallen too. For a rise that carry is the only cost, and
+        //   it is set by the depth of the asset's oracle pool: the extension averages ticks, so a brief extreme
+        //   price moves the 6h mean, and a pool of a few dollars carries one for a few dollars. The asset's
+        //   oracle pool is assumed to hold liquidity sized against the yang's `yang_asset_max`, so that walking
+        //   the price up to the guard's ceiling costs more than the debt it could back. The assumption is not
+        //   checked here: it is addressed at onboarding and kept by monitoring, as for the counterpart's oracle
+        //   pool in `set_reference_pool`, and `ReferencePriceDiverged` reports every honest update that
+        //   disagrees with a carried price.
         fn reference_pool_check(
             ref self: ContractState,
             ekubo_core: IEkuboCoreDispatcher,
@@ -421,12 +439,11 @@ pub mod native_adapter {
             let ReferencePoolCheck { asset, price, reference_pool }: ReferencePoolCheck = pending;
             let pool_key: PoolKey = reference_pool.pool_key;
 
-            // (1) live-market observation — rate-limited: at most one state write per
-            // OBS_PERIOD; reading liquidity just-in-time at periodic updates makes
-            // add-liquidity/observe/remove round trips cost the attacker the full period
-            // per observation, and only liquidity clearing the configured minimum counts.
-            // The minimum is assumed to sit at or below the pool's full-range liquidity, which is
-            // in range at every price, so a swap cannot force a reading below it
+            // (1) live-market observation, taken at most once per OBS_PERIOD: only liquidity clearing the
+            // configured minimum counts. The minimum is set at the liquidity of the protocol's own full-range
+            // position in the pool, which is in range at every price, so every observation reads live while that
+            // position stands: liquidity that the sender of an update adds and removes around it cannot change the
+            // reading, and a swap cannot force it below the minimum
             let mut state: ReferencePoolState = self.reference_pool_state.read(asset);
             if now_ts >= state.last_obs_ts + OBS_PERIOD {
                 let liquidity: u128 = ekubo_core.get_pool_liquidity(pool_key);
