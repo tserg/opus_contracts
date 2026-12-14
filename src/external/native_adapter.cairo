@@ -240,14 +240,14 @@ pub mod native_adapter {
             // here instead.
             //
             // The liquidity of the counterpart's oracle pool is deliberately unchecked here: it is addressed at
-            // onboarding by verifing that the reference pool's other token has an oracle pool with liquidity. 
-            // The extension composes the agreement leg through that pool, and Ekubo Core keeps an empty pool's 
-            // last tick, which anyone can move for free, so a leg composed through an empty pool would decide the 
-            // check. This probe cannot tell an empty oracle pool from a live one, and a non-zero liquidity check 
+            // onboarding by verifing that the reference pool's other token has an oracle pool with liquidity.
+            // The extension composes the agreement leg through that pool, and Ekubo Core keeps an empty pool's
+            // last tick, which anyone can move for free, so a leg composed through an empty pool would decide the
+            // check. This probe cannot tell an empty oracle pool from a live one, and a non-zero liquidity check
             // would pass dust.
             //
             // The liquidity of the asset's own oracle pool is unchecked for the same reason, and it prices the
-            // asset: it is verified at listing that it holds liquidity sized against the yang's `yang_asset_max` 
+            // asset: it is verified at listing that it holds liquidity sized against the yang's `yang_asset_max`
             // (`reference_pool_check`).
             let pair: TokenPair = agreement_pair(asset, reference_pool);
             let (raw_prices, pair_prices): (Span<RawPrices>, Span<Wad>) = self

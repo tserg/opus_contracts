@@ -207,7 +207,23 @@ pub mod seer {
             // The Purger holds this role to update the prices right after a redistribution, and a
             // call through this entry point is taken as that update
             let manually_rebase: bool = true;
-            self.update_prices_internal(manually_rebase);
+            let yangs: Span<ContractAddress> = self.sentinel.read().get_yang_addresses();
+            self.update_prices_internal(yangs, manually_rebase);
+        }
+
+        // Prices `yangs` alone, as `execute_task` prices every yang. 
+        // Fallback in case the next update after an outage hits the gas limit due to the interval walk.
+        // The entry point is role-gated because a subset lets its sender choose which moves reach the Shrine: 
+        // a fall applied while a trove's other collateral keeps a stale price can make the trove liquidatable 
+        // in the same transaction, and a rise applied while a fallen yang keeps its stale price lets it borrow 
+        // against that price. A yang without a class, an address that is no yang included, is skipped with
+        // `YangNotConfigured`, and a yang listed twice is priced twice in the interval, which the guard holds 
+        // and `Exempt` re-advances, as two updates do
+        fn update_yang_prices(ref self: ContractState, yangs: Span<ContractAddress>) {
+            self.access_control.assert_has_role(seer_roles::UPDATE_YANG_PRICES);
+
+            let manually_rebase: bool = false;
+            self.update_prices_internal(yangs, manually_rebase);
         }
     }
 
@@ -240,7 +256,8 @@ pub mod seer {
             // spacing between updates would only let one update lock out the next, including a
             // keeper's answer to a forced reference read
             let manually_rebase: bool = false;
-            self.update_prices_internal(manually_rebase);
+            let yangs: Span<ContractAddress> = self.sentinel.read().get_yang_addresses();
+            self.update_prices_internal(yangs, manually_rebase);
         }
     }
 
@@ -267,9 +284,8 @@ pub mod seer {
             self.emit(ClassAdapterSet { class, adapter });
         }
 
-        fn update_prices_internal(ref self: ContractState, manually_rebase: bool) {
+        fn update_prices_internal(ref self: ContractState, yangs: Span<ContractAddress>, manually_rebase: bool) {
             let shrine: IShrineDispatcher = self.shrine.read();
-            let sentinel: ISentinelDispatcher = self.sentinel.read();
             let now: u64 = get_block_timestamp();
 
             // First pass: resolve each yang's class, gathering the yangs of each class into one
@@ -278,10 +294,18 @@ pub mod seer {
             let mut classed_yangs: Array<(ContractAddress, YangConfig)> = Default::default();
             let mut independent_yangs: Array<ContractAddress> = Default::default();
             let mut native_yangs: Array<ContractAddress> = Default::default();
-            for yang in sentinel.get_yang_addresses() {
+            for yang in yangs {
                 let yang: ContractAddress = *yang;
                 let config: YangConfig = self.yang_configs.read(yang);
                 if config.delisted {
+                    continue;
+                }
+
+                // A yang without a class is not priced, so its suspension is not read: an address that is no
+                // yang, which `update_yang_prices` accepts, has no class and is skipped before the Shrine is
+                // asked about it
+                if config.class == YangAdapterClass::None {
+                    self.emit(YangNotConfigured { yang });
                     continue;
                 }
 
@@ -309,10 +333,7 @@ pub mod seer {
                 };
 
                 match config.class {
-                    YangAdapterClass::None => {
-                        self.emit(YangNotConfigured { yang });
-                        continue;
-                    },
+                    YangAdapterClass::None => { continue; },
                     YangAdapterClass::Independent => { independent_yangs.append(yang); },
                     YangAdapterClass::Native => { native_yangs.append(yang); },
                 }

@@ -102,6 +102,7 @@ fn main() {
     utils::grant_role(sentinel, purger, sentinel_roles::PURGER, "SE -> PU");
     utils::grant_role(sentinel, caretaker, sentinel_roles::CARETAKER, "SE -> CA");
     utils::grant_role(seer, purger, seer_roles::PURGER, "SEER -> PU");
+    utils::grant_role(seer, admin, seer_roles::KEEPER, "SEER -> KEEPER");
     utils::grant_role(independent, seer, independent_adapter_roles::FETCH, "IND -> SEER");
     utils::grant_role(native, seer, native_adapter_roles::FETCH, "NAT -> SEER");
     utils::grant_role(shrine, abbot, shrine_roles::ABBOT, "SHR -> ABB");

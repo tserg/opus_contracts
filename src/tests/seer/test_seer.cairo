@@ -665,6 +665,51 @@ mod test_seer {
     // Access control
     //
 
+    // The keeper prices a subset of the yangs, and only the yangs it names are priced
+    #[test]
+    fn test_update_yang_prices_prices_named_yangs_only() {
+        let cfg = setup_synced();
+        let (_, _, wbtc_interval_before) = cfg.shrine.get_current_yang_price(cfg.wbtc);
+
+        common::advance_intervals(1);
+        let eth_price: Wad = (seer_utils::ETH_INIT_PRICE + WAD_ONE).into();
+        seer_utils::refresh_independent(cfg, cfg.eth, eth_price);
+        seer_utils::refresh_independent(cfg, cfg.wbtc, seer_utils::WBTC_INIT_PRICE.into());
+        let not_a_yang: ContractAddress = 'not a yang'.try_into().unwrap();
+
+        let keeper: ContractAddress = 'keeper'.try_into().unwrap();
+        common::grant_role_for_address(cfg.seer.contract_address, seer_roles::KEEPER, keeper);
+
+        let mut spy = spy_events();
+        cheat_caller_address(cfg.seer.contract_address, keeper, CheatSpan::TargetCalls(1));
+        cfg.seer.update_yang_prices(array![cfg.eth, not_a_yang].span());
+
+        let (eth, _, eth_interval) = cfg.shrine.get_current_yang_price(cfg.eth);
+        assert_eq!(eth, eth_price * cfg.sentinel.get_asset_amt_per_yang(cfg.eth), "named yang not priced");
+        assert_eq!(eth_interval, get_block_timestamp() / SHRINE_INTERVAL, "named yang not priced now");
+        let (_, _, wbtc_interval) = cfg.shrine.get_current_yang_price(cfg.wbtc);
+        assert_eq!(wbtc_interval, wbtc_interval_before, "unnamed yang priced");
+        spy.assert_emitted(@array![yang_not_configured_event(cfg.seer.contract_address, not_a_yang)]);
+    }
+
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_update_yang_prices_unauthorized() {
+        let cfg = seer_utils::deploy_full();
+
+        cheat_caller_address(cfg.seer.contract_address, common::BAD_GUY, CheatSpan::TargetCalls(1));
+        cfg.seer.update_yang_prices(array![cfg.eth].span());
+    }
+
+    #[test]
+    #[should_panic(expected: 'Caller missing role')]
+    fn test_update_yang_prices_admin_unauthorized() {
+        let cfg = seer_utils::deploy_full();
+
+        cheat_caller_address(cfg.seer.contract_address, common::SEER_ADMIN, CheatSpan::TargetCalls(1));
+        cfg.seer.update_yang_prices(array![cfg.eth].span());
+    }
+
     #[test]
     #[should_panic(expected: 'Caller missing role')]
     fn test_update_prices_unauthorized() {

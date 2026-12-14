@@ -8,4 +8,5 @@ pub trait ISeer<TContractState> {
     fn set_class_adapter(ref self: TContractState, class: YangAdapterClass, adapter: ContractAddress);
     fn set_yang_adapter_class(ref self: TContractState, yang: ContractAddress, class: YangAdapterClass);
     fn update_prices(ref self: TContractState);
+    fn update_yang_prices(ref self: TContractState, yangs: Span<ContractAddress>);
 }
