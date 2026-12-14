@@ -211,13 +211,13 @@ pub mod seer {
             self.update_prices_internal(yangs, manually_rebase);
         }
 
-        // Prices `yangs` alone, as `execute_task` prices every yang. 
+        // Prices `yangs` alone, as `execute_task` prices every yang.
         // Fallback in case the next update after an outage hits the gas limit due to the interval walk.
-        // The entry point is role-gated because a subset lets its sender choose which moves reach the Shrine: 
-        // a fall applied while a trove's other collateral keeps a stale price can make the trove liquidatable 
-        // in the same transaction, and a rise applied while a fallen yang keeps its stale price lets it borrow 
+        // The entry point is role-gated because a subset lets its sender choose which moves reach the Shrine:
+        // a fall applied while a trove's other collateral keeps a stale price can make the trove liquidatable
+        // in the same transaction, and a rise applied while a fallen yang keeps its stale price lets it borrow
         // against that price. A yang without a class, an address that is no yang included, is skipped with
-        // `YangNotConfigured`, and a yang listed twice is priced twice in the interval, which the guard holds 
+        // `YangNotConfigured`, and a yang listed twice is priced twice in the interval, which the guard holds
         // and `Exempt` re-advances, as two updates do
         fn update_yang_prices(ref self: ContractState, yangs: Span<ContractAddress>) {
             self.access_control.assert_has_role(seer_roles::UPDATE_YANG_PRICES);
