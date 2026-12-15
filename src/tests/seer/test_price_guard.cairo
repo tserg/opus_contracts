@@ -1,6 +1,8 @@
 mod test_price_guard {
     use core::cmp::{max, min};
-    use core::num::traits::Zero;
+    use core::num::traits::{Bounded, Zero};
+    use core::poseidon::poseidon_hash_span;
+    use opus::core::shrine::shrine::TIME_INTERVAL;
     use opus::interfaces::IShrine::{IShrineDispatcher, IShrineDispatcherTrait};
     use opus::tests::common;
     use opus::tests::seer::utils::seer_utils;
@@ -14,8 +16,8 @@ mod test_price_guard {
         CheatSpan, ContractClassTrait, DeclareResultTrait, EventSpyAssertionsTrait, cheat_caller_address, declare,
         spy_events, start_cheat_caller_address, stop_cheat_caller_address,
     };
-    use starknet::ContractAddress;
-    use wadray::{RAY_PERCENT, WAD_ONE, Wad};
+    use starknet::{ContractAddress, get_block_timestamp};
+    use wadray::{RAY_ONE, RAY_PERCENT, Ray, WAD_ONE, Wad};
 
     const START_PRICE: u128 = 100 * WAD_ONE; // 100 (wad)
 
@@ -270,6 +272,143 @@ mod test_price_guard {
         let bounded: Wad = host
             .bound_with_twap(yang, candidate, candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native);
         assert_eq!(bounded, candidate, "acceleration not applied");
+    }
+
+    // A Native yang with a full history at the start price and one accelerated clamp on its streak: a fall to
+    // `candidate` whose TWAP stayed at the start price has walked one step. Returns the stored price
+    fn arm_one_accelerated_clamp(
+        shrine: IShrineDispatcher, host: IMockPriceGuardDispatcher, yang: ContractAddress, candidate: Wad,
+    ) -> Wad {
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
+        common::advance_intervals(1);
+        let walked: Wad = host
+            .bound_with_twap(
+                yang, candidate, START_PRICE.into(), BoundDirective::DownAccelerated, YangAdapterClass::Native,
+            );
+        store(shrine, yang, walked);
+
+        walked
+    }
+
+    // The TWAP candidate below which a `DownAccelerated` fall of `yang` accelerates at the first update of the
+    // current interval: one down step below the trailing average over the native window
+    fn acceleration_threshold(shrine: IShrineDispatcher, yang: ContractAddress) -> Wad {
+        let params: GuardParams = seer_utils::std_native_guard();
+        let (_, cumulative_last, interval_last) = shrine.get_current_yang_price(yang);
+        let window_start: u64 = get_block_timestamp() / TIME_INTERVAL - params.minimum_depth_band_intervals;
+        let (_, cumulative_at_window_start) = shrine.get_yang_price(yang, window_start);
+        let sum: u128 = (cumulative_last - cumulative_at_window_start).into();
+        let trailing_average: Wad = (sum / (interval_last - window_start).into()).into();
+
+        trailing_average - wadray::rmul_rw(params.down_speed_limit, trailing_average)
+    }
+
+    // The second fall of an armed streak, with the TWAP candidate `offset_below_threshold` under the threshold
+    fn second_fall_at_threshold(offset_below_threshold: u128) -> Wad {
+        let (shrine, _, host, yang) = setup();
+        let candidate: Wad = WAD_ONE.into();
+        arm_one_accelerated_clamp(shrine, host, yang, candidate);
+
+        common::advance_intervals(1);
+        let twap_candidate: Wad = acceleration_threshold(shrine, yang) - offset_below_threshold.into();
+        host.bound_with_twap(yang, candidate, twap_candidate, BoundDirective::DownAccelerated, YangAdapterClass::Native)
+    }
+
+    // The acceleration opens strictly below the threshold: a TWAP exactly one down step below the trailing average
+    // still walks, and one wei lower takes the doubled step with the floor opened
+    #[test]
+    fn test_acceleration_threshold_is_exclusive() {
+        let walked: Wad = (75 * WAD_ONE).into();
+        let base_step: Wad = walked - wadray::rmul_rw((25 * RAY_PERCENT).into(), walked);
+        let doubled_step: Wad = walked - wadray::rmul_rw((50 * RAY_PERCENT).into(), walked);
+
+        assert_eq!(second_fall_at_threshold(0), base_step, "accelerated at the threshold");
+        assert_eq!(second_fall_at_threshold(1), doubled_step, "walked below the threshold");
+    }
+
+    // The Seer saturates a TWAP candidate that passes the Wad ceiling, and a saturated one is above every
+    // threshold: the fall walks
+    #[test]
+    fn test_saturated_twap_candidate_walks() {
+        let (shrine, guard, host, yang) = setup();
+        let candidate: Wad = WAD_ONE.into();
+        let walked: Wad = arm_one_accelerated_clamp(shrine, host, yang, candidate);
+
+        common::advance_intervals(1);
+        let bounded: Wad = host
+            .bound_with_twap(
+                yang, candidate, Bounded::<u128>::MAX.into(), BoundDirective::DownAccelerated, YangAdapterClass::Native,
+            );
+        assert_eq!(bounded, walked - wadray::rmul_rw((25 * RAY_PERCENT).into(), walked), "not a walking step");
+        assert_eq!(guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(2), "clamp not counted");
+    }
+
+    // Without a trailing average the last stored price stands in for it, so the threshold follows the price down:
+    // a fall whose TWAP has not moved never accelerates, however long its streak
+    #[test]
+    fn test_acceleration_waits_for_twap_without_trailing_average() {
+        let (shrine, guard, host, yang) = setup();
+        let candidate: Wad = WAD_ONE.into();
+
+        let mut expected: Wad = START_PRICE.into();
+        let mut clamps: u32 = 0;
+        while clamps != 4 {
+            common::advance_intervals(1);
+            let bounded: Wad = host
+                .bound_with_twap(
+                    yang, candidate, START_PRICE.into(), BoundDirective::DownAccelerated, YangAdapterClass::Native,
+                );
+            expected = expected - wadray::rmul_rw((25 * RAY_PERCENT).into(), expected);
+            clamps += 1;
+            assert_eq!(bounded, expected, "not a walking step");
+            assert_eq!(
+                guard.get_consecutive_clamps(yang), ConsecutiveClamps::DownAccelerated(clamps), "clamp not counted",
+            );
+            store(shrine, yang, bounded);
+        }
+    }
+
+    // A confirmed update that replaces a frozen price compares the TWAP at the frozen price's scale. The frozen
+    // price has since been scaled by a rebase of 10%, so the TWAP candidate arrives 10% larger too: one that is
+    // above the threshold at the rebased scale but below it before the rebase must still walk
+    fn replace_frozen_price_after_rebase(twap_offset_from_rebased_threshold: u128, below: bool) -> Wad {
+        let (shrine, _, host, yang) = setup();
+        let candidate: Wad = WAD_ONE.into();
+        arm_one_accelerated_clamp(shrine, host, yang, candidate);
+
+        common::advance_intervals(1);
+        let threshold: u128 = acceleration_threshold(shrine, yang).into();
+        let frozen: Wad = host
+            .bound_with_twap(yang, candidate, START_PRICE.into(), BoundDirective::UpFrozen, YangAdapterClass::Native);
+        let frozen: u128 = frozen.into();
+        store(shrine, yang, (frozen / 10 * 11).into());
+
+        let rebased_threshold: u128 = threshold / 10 * 11;
+        let twap_candidate: u128 = if below {
+            rebased_threshold - twap_offset_from_rebased_threshold
+        } else {
+            rebased_threshold + twap_offset_from_rebased_threshold
+        };
+        host
+            .bound_with_twap(
+                yang, candidate, twap_candidate.into(), BoundDirective::DownAccelerated, YangAdapterClass::Native,
+            )
+    }
+
+    #[test]
+    fn test_replacement_compares_twap_at_frozen_scale() {
+        // the price before the frozen one was 75: the replacement walks to 56.25 or accelerates to 37.5, and either
+        // carries the rebase
+        let walked: Wad = (5625 * WAD_ONE / 100 / 10 * 11).into();
+        let accelerated: Wad = (375 * WAD_ONE / 10 / 10 * 11).into();
+        let rounding: u128 = 100;
+
+        common::assert_equalish(
+            replace_frozen_price_after_rebase(rounding, false), walked, rounding.into(), 'accelerated above threshold',
+        );
+        common::assert_equalish(
+            replace_frozen_price_after_rebase(rounding, true), accelerated, rounding.into(), 'walked below threshold',
+        );
     }
 
     //
@@ -1408,5 +1547,109 @@ mod test_price_guard {
         let up_capped: Wad = last + wadray::rmul_rw(params.up_speed_limit, last);
         let down_capped: Wad = last - wadray::rmul_rw(params.down_speed_limit, last);
         assert(down_capped <= bounded && bounded <= up_capped, 'rate-of-change cap exceeded');
+    }
+
+    //
+    // Case 16: guard invariants over sequences of updates
+    //
+
+    fn pseudo_random(seed: felt252, index: u32) -> u128 {
+        let hash: u256 = poseidon_hash_span(array![seed, index.into()].span()).into();
+        hash.low
+    }
+
+    // Property: over a random sequence of guarded updates of a Native yang (any directive, candidates from 1% to
+    // 4x of the last price, a TWAP candidate that has fallen, has not, or is saturated, and gaps of zero to five
+    // intervals, zero being a repeat within the interval), every update
+    // - stores a price between the last price and the candidate, never past the candidate nor against it;
+    // - never raises the price under `UpFrozen`;
+    // - holds the price and the streak when it repeats an interval without confirming;
+    // - rises by at most the up speed limit per elapsed interval;
+    // - falls by at most one down step while it is unconfirmed or its TWAP has not fallen;
+    // - leaves no streak when the candidate is stored, and a streak of the move's direction when it is not
+    #[test]
+    #[fuzzer(runs: 24, seed: 20261215)]
+    fn test_bound_sequence_invariants(seed: felt252) {
+        let (shrine, guard, host, yang) = setup();
+        let params: GuardParams = seer_utils::std_native_guard();
+        seed_flat(shrine, yang, START_PRICE.into(), NATIVE_HISTORY);
+
+        let mut index: u32 = 0;
+        for _ in 0..12_u8 {
+            let gap: u64 = match pseudo_random(seed, index) % 4 {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                _ => 5,
+            };
+            let directive: BoundDirective = match pseudo_random(seed, index + 1) % 3 {
+                0 => BoundDirective::Standard,
+                1 => BoundDirective::UpFrozen,
+                _ => BoundDirective::DownAccelerated,
+            };
+            let candidate_pct: u128 = pseudo_random(seed, index + 2) % 400 + 1;
+            let twap_choice: u128 = pseudo_random(seed, index + 3) % 3;
+            index += 4;
+
+            common::advance_intervals(gap);
+            let (last, _, interval_last) = shrine.get_current_yang_price(yang);
+            let interval_now: u64 = get_block_timestamp() / TIME_INTERVAL;
+            let is_repeat: bool = interval_last == interval_now;
+            let streak_before: ConsecutiveClamps = guard.get_consecutive_clamps(yang);
+
+            let last_raw: u128 = last.into();
+            let candidate: Wad = (last_raw / 100 * candidate_pct).into();
+            let twap_is_saturated: bool = twap_choice == 2;
+            let twap_candidate: Wad = match twap_choice {
+                0 => candidate,
+                1 => last,
+                _ => Bounded::<u128>::MAX.into(),
+            };
+
+            let bounded: Wad = host
+                .bound_with_twap(yang, candidate, twap_candidate, directive, YangAdapterClass::Native);
+            let streak: ConsecutiveClamps = guard.get_consecutive_clamps(yang);
+
+            assert(min(last, candidate) <= bounded && bounded <= max(last, candidate), 'moved past or against');
+            if directive == BoundDirective::UpFrozen {
+                assert(bounded <= last, 'up-frozen price raised');
+            }
+
+            if is_repeat {
+                // only a confirmed update may replace a price in its interval, and only a frozen one
+                if directive != BoundDirective::DownAccelerated {
+                    assert_eq!(bounded, last, "repeat moved the price");
+                    assert_eq!(streak, streak_before, "repeat moved the streak");
+                }
+            } else {
+                let elapsed: u128 = min(interval_now - interval_last, price_guard_component::MAX_SPEED_BAND_INTERVALS)
+                    .into();
+                let max_pct_increase: Ray = params.up_speed_limit * (elapsed * RAY_ONE).into();
+                assert(bounded <= last + wadray::rmul_rw(max_pct_increase, last), 'up speed limit exceeded');
+
+                if directive != BoundDirective::DownAccelerated || twap_is_saturated {
+                    assert(
+                        bounded >= last - wadray::rmul_rw(params.down_speed_limit, last), 'down speed limit exceeded',
+                    );
+                }
+
+                if bounded == candidate {
+                    assert_eq!(streak, ConsecutiveClamps::None, "streak kept by a stored candidate");
+                } else if candidate > last {
+                    match streak {
+                        ConsecutiveClamps::Up(_) => {},
+                        _ => core::panic_with_felt252('rise clamped without Up streak'),
+                    }
+                } else {
+                    match streak {
+                        ConsecutiveClamps::Down(_) | ConsecutiveClamps::DownAccelerated(_) |
+                        ConsecutiveClamps::DownAcceleratedPaused(_) => {},
+                        _ => core::panic_with_felt252('fall clamped without its streak'),
+                    }
+                }
+            }
+
+            store(shrine, yang, bounded);
+        }
     }
 }

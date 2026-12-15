@@ -482,6 +482,47 @@ mod test_seer {
         }
     }
 
+    // The Purger's update compares the TWAP at the asset amount of the last stored price, the scale of the history
+    // the guard measures it against. After a rise of 20% in the amount, a 6-hour reading at 68% of the start price
+    // is below the threshold at the old amount (about 75%) and above it at the new one (81.6%): the fall accelerates,
+    // and the accelerated price carries the rebase
+    #[test]
+    fn test_update_prices_compares_twap_at_last_asset_amt() {
+        let cfg = setup_synced();
+        let task = ITaskDispatcher { contract_address: cfg.seer.contract_address };
+        let start: Wad = current_price(cfg, cfg.lords);
+        seed_flat_history(cfg, cfg.lords, start, 200);
+        let dai: ContractAddress = *cfg.quote_tokens.at(0);
+        let start_raw: u128 = start.into();
+
+        // a dip of the 60-second window alone, confirmed by the reference pool: one walking step arms the streak
+        let dip: Wad = (start_raw / 100).into();
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ext, cfg.lords, cfg.quote_tokens, dip, SPOT_TWAP_DURATION,
+        );
+        ekubo_utils::set_pair_wad_price_for_period(cfg.mock_ext, cfg.lords, dai, SPOT_TWAP_DURATION, dip);
+        seer_utils::set_ref_pool_price(cfg, dip);
+        common::advance_intervals(1);
+        task.execute_task();
+        assert_eq!(current_price(cfg, cfg.lords), (start_raw / 100 * 75).into(), "first step not a walk");
+
+        let gate: ContractAddress = cfg.sentinel.get_gate_address(cfg.lords);
+        IMintableDispatcher { contract_address: cfg.lords }.mint(gate, common::erc20(cfg.lords).balance_of(gate) / 5);
+        ekubo_utils::set_uniform_wad_price_for_period(
+            cfg.mock_ext, cfg.lords, cfg.quote_tokens, (start_raw / 100 * 68).into(), ekubo_utils::EKUBO_TWAP_DURATION,
+        );
+        common::advance_intervals(1);
+        update_prices(cfg);
+
+        // from 75% the doubled step stores 37.5%, and the rebase of 20% makes it 45%
+        common::assert_equalish(
+            current_price(cfg, cfg.lords),
+            (start_raw / 100 * 45).into(),
+            REBASE_ROUNDING_TOLERANCE.into(),
+            'TWAP compared at the new amount',
+        );
+    }
+
     #[test]
     fn test_two_speeds_degraded_walk() {
         let cfg = setup_synced();
@@ -690,6 +731,77 @@ mod test_seer {
         let (_, _, wbtc_interval) = cfg.shrine.get_current_yang_price(cfg.wbtc);
         assert_eq!(wbtc_interval, wbtc_interval_before, "unnamed yang priced");
         spy.assert_emitted(@array![yang_not_configured_event(cfg.seer.contract_address, not_a_yang)]);
+    }
+
+    fn update_yang_prices(cfg: SeerTestConfig, yangs: Span<ContractAddress>) {
+        let keeper: ContractAddress = 'keeper'.try_into().unwrap();
+        common::grant_role_for_address(cfg.seer.contract_address, seer_roles::KEEPER, keeper);
+        cheat_caller_address(cfg.seer.contract_address, keeper, CheatSpan::TargetCalls(1));
+        cfg.seer.update_yang_prices(yangs);
+    }
+
+    // A subset update is an ordinary update: a rise of the gate's asset amount per yang stays inside the guarded
+    // candidate, as in `execute_task`, where the Purger's `update_prices` in the same state carries it in full
+    #[test]
+    fn test_update_yang_prices_does_not_carry_rebase() {
+        let cfg = setup_synced();
+        let market: Wad = seer_utils::ETH_INIT_PRICE.into();
+
+        let gate: ContractAddress = cfg.sentinel.get_gate_address(cfg.eth);
+        IMintableDispatcher { contract_address: cfg.eth }.mint(gate, common::erc20(cfg.eth).balance_of(gate));
+
+        // the venues disagree, so the directive is `Standard` and the guard binds
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, market, get_block_timestamp());
+        seer_utils::set_ekubo_prices(cfg, cfg.eth, market + wadray::rmul_rw((50 * RAY_PERCENT).into(), market));
+        common::advance_intervals(1);
+        pragma_utils::mock_valid_price_update(cfg.mock_pragma, cfg.eth, market, get_block_timestamp());
+
+        let last: Wad = current_price(cfg, cfg.eth);
+        update_yang_prices(cfg, array![cfg.eth].span());
+
+        let clamped: Wad = last + wadray::rmul_rw((25 * RAY_PERCENT).into(), last);
+        assert_eq!(current_price(cfg, cfg.eth), clamped, "doubled amount per yang not clamped");
+    }
+
+    // A yang named twice is priced twice in the interval: the guard holds the first price, and the call completes
+    #[test]
+    fn test_update_yang_prices_repeated_yang_is_held() {
+        let cfg = setup_synced();
+        let last: Wad = current_price(cfg, cfg.lords);
+        seed_flat_history(cfg, cfg.lords, last, 200);
+
+        seer_utils::set_lords_market(cfg, (last.into() / 2_u128).into());
+        common::advance_intervals(1);
+        update_yang_prices(cfg, array![cfg.lords, cfg.lords].span());
+
+        let clamped: Wad = last - wadray::rmul_rw((25 * RAY_PERCENT).into(), last);
+        assert_eq!(current_price(cfg, cfg.lords), clamped, "second pricing in the interval moved the price");
+        assert_eq!(
+            cfg.guard.get_consecutive_clamps(cfg.lords), ConsecutiveClamps::DownAccelerated(1), "clamp counted twice",
+        );
+    }
+
+    // An empty list prices nothing and completes
+    #[test]
+    fn test_update_yang_prices_empty_list() {
+        let cfg = setup_synced();
+        let (_, _, eth_interval_before) = cfg.shrine.get_current_yang_price(cfg.eth);
+
+        common::advance_intervals(1);
+        let mut spy = spy_events();
+        update_yang_prices(cfg, array![].span());
+
+        let (_, _, eth_interval) = cfg.shrine.get_current_yang_price(cfg.eth);
+        assert_eq!(eth_interval, eth_interval_before, "yang priced");
+        spy
+            .assert_emitted(
+                @array![
+                    (
+                        cfg.seer.contract_address,
+                        seer_contract::Event::UpdatePricesDone(seer_contract::UpdatePricesDone {}),
+                    ),
+                ],
+            );
     }
 
     #[test]

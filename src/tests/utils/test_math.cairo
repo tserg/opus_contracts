@@ -2,8 +2,9 @@ mod test_math {
     use core::cmp::{max, min};
     use core::num::traits::{Bounded, Pow, Zero};
     use opus::utils::math::{
-        MAX_USABLE_PRICE, checked_convert_ekubo_oracle_price_to_wad, checked_pragma_price_to_wad, deviation_exceeds,
-        median_of_three, scale_wad_by_ratio, x128_to_ray,
+        MAX_USABLE_PRICE, checked_convert_ekubo_oracle_price_to_wad, checked_pragma_price_to_wad,
+        checked_scale_wad_by_ratio, deviation_exceeds, median_of_three, saturating_scale_wad_by_ratio,
+        scale_wad_by_ratio, x128_to_ray,
     };
     use wadray::{RAY_ONE, RAY_PERCENT, Ray, WAD_ONE, Wad};
 
@@ -198,6 +199,58 @@ mod test_math {
 
         let max: Wad = Bounded::<u128>::MAX.into();
         assert_eq!(scale_wad_by_ratio(max, max, max), max, "wrong full-width product");
+    }
+
+    // The checked form is the scaling wherever the quotient fits a Wad, and `None` from the first value past the
+    // ceiling; the saturating form answers the ceiling there
+    #[test]
+    fn test_checked_and_saturating_scale_wad_by_ratio_at_wad_ceiling() {
+        let max: Wad = Bounded::<u128>::MAX.into();
+        let one: Wad = WAD_ONE.into();
+        let two: Wad = (2 * WAD_ONE).into();
+
+        assert_eq!(checked_scale_wad_by_ratio(max, one, one), Option::Some(max), "ceiling itself rejected");
+        assert_eq!(saturating_scale_wad_by_ratio(max, one, one), max, "ceiling itself not kept");
+
+        // the quotient is truncated before it is compared, so a product one wei of numerator past the ceiling fits
+        let just_over: Wad = (WAD_ONE + 1).into();
+        assert_eq!(checked_scale_wad_by_ratio(max, just_over, just_over), Option::Some(max), "ratio of one rejected");
+
+        assert_eq!(checked_scale_wad_by_ratio(max, two, one), Option::None, "past the ceiling accepted");
+        assert_eq!(saturating_scale_wad_by_ratio(max, two, one), max, "not saturated");
+
+        let half: Wad = (Bounded::<u128>::MAX / 2 + 1).into();
+        assert_eq!(checked_scale_wad_by_ratio(half, two, one), Option::None, "first value past the ceiling accepted");
+        assert_eq!(
+            checked_scale_wad_by_ratio((Bounded::<u128>::MAX / 2).into(), two, one),
+            Option::Some((Bounded::<u128>::MAX - 1).into()),
+            "last value under the ceiling rejected",
+        );
+    }
+
+    // The three forms agree wherever the quotient fits: the checked form is `Some` of the scaling and the saturating
+    // form is the scaling, and past the ceiling the checked form is `None` and the saturating form the ceiling
+    #[test]
+    #[fuzzer(runs: 256, seed: 20261215)]
+    fn test_scale_wad_by_ratio_forms_agree(value: u128, numerator: u128, denominator: u128) {
+        let denominator: u128 = max(denominator, 1);
+        let quotient: u256 = value.into() * numerator.into() / denominator.into();
+        let value: Wad = value.into();
+        let numerator: Wad = numerator.into();
+        let denominator: Wad = denominator.into();
+
+        let checked: Option<Wad> = checked_scale_wad_by_ratio(value, numerator, denominator);
+        let saturating: Wad = saturating_scale_wad_by_ratio(value, numerator, denominator);
+        if quotient <= Bounded::<u128>::MAX.into() {
+            let expected: Wad = scale_wad_by_ratio(value, numerator, denominator);
+            let quotient: u128 = quotient.try_into().unwrap();
+            assert_eq!(expected, quotient.into(), "scaling is not the truncated quotient");
+            assert_eq!(checked, Option::Some(expected), "checked form disagrees");
+            assert_eq!(saturating, expected, "saturating form disagrees");
+        } else {
+            assert_eq!(checked, Option::None, "checked form past the ceiling");
+            assert_eq!(saturating, Bounded::<u128>::MAX.into(), "saturating form past the ceiling");
+        }
     }
 
     #[test]
