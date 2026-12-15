@@ -249,6 +249,12 @@ pub mod mainnet {
         .try_into()
         .unwrap();
 
+    // The extension of the SURVIVOR/USDC reference pool, as its pool key reports it
+    pub const EKUBO_TWAMM_EXTENSION: ContractAddress =
+        0x043e4f09c32d13d43a880e85f69f7de93ceda62d6cf2581a582c6db635548fdc
+        .try_into()
+        .unwrap();
+
     // https://github.com/Astraly-Labs/pragma-oracle?tab=readme-ov-file#deployment-addresses
     pub const PRAGMA_SPOT_ORACLE: ContractAddress = 0x2a85bd616f912537c50a49a4076db02c00b29b2cdc8a197ce92ed1837fa875b
         .try_into()

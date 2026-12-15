@@ -39,11 +39,14 @@ build-external-contracts = [
     "opus::mock::mock_ekubo_core::mock_ekubo_core",
     "opus::mock::mock_ekubo_oracle_extension::mock_ekubo_oracle_extension",
     "opus::mock::mock_pragma::mock_pragma",
+    "opus::mock::shadow_shrine::shadow_shrine",
     "opus::periphery::frontend_data_provider::frontend_data_provider",
 ]
 
 [scripts]
 deploy_devnet = "rm deploy_devnet_alpha-sepolia_state.json 2> /dev/null; sncast --profile devnet script run deploy_devnet --package deployment"
+
+deploy_shadow_mainnet = "sncast --profile mainnet script run deploy_shadow_mainnet --package deployment"
 
 upgrade_fdp_devnet = "rm upgrade_fdp_devnet_alpha-sepolia_state.json 2> /dev/null; sncast --profile devnet script run upgrade_fdp_devnet --package deployment"
 upgrade_fdp_sepolia = "sncast --profile sepolia script run upgrade_fdp_sepolia --package deployment"

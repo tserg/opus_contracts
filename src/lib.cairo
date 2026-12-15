@@ -80,6 +80,7 @@ pub mod mock {
     pub mod mock_ekubo_core;
     pub mod mock_ekubo_oracle_extension;
     pub mod mock_pragma;
+    pub mod shadow_shrine;
 }
 
 #[cfg(test)]
@@ -137,6 +138,7 @@ mod tests {
     mod seer {
         mod test_price_guard;
         mod test_seer;
+        mod test_shadow_shrine;
         pub mod utils;
     }
     mod shrine {

@@ -41,6 +41,25 @@ pub fn deploy_mock_ekubo_oracle_extension(oracle_token: ContractAddress) -> Cont
     deploy_mock_ekubo.contract_address
 }
 
+// A stand-in for `shrine` behind a Seer run beside the live one: it answers the Seer's reads with the Shrine's and
+// reports `advance` in an event instead of storing the price
+pub fn deploy_shadow_shrine(shrine: ContractAddress) -> ContractAddress {
+    let declare_shadow_shrine = declare("shadow_shrine", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
+        .expect('failed shadow_shrine declare');
+
+    let deploy_shadow_shrine = deploy(
+        *declare_shadow_shrine.class_hash(),
+        array![shrine.into()],
+        Option::None,
+        true,
+        FeeSettingsTrait::max_fee(MAX_FEE),
+        Option::None,
+    )
+        .expect('failed shadow shrine deploy');
+
+    deploy_shadow_shrine.contract_address
+}
+
 pub fn deploy_mock_ekubo_core() -> ContractAddress {
     let declare_mock_core = declare("mock_ekubo_core", FeeSettingsTrait::max_fee(MAX_FEE), Option::None)
         .expect('failed mock core declare');

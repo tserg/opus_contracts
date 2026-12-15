@@ -1,4 +1,5 @@
 use opus::types::YangAdapterClass;
+use opus::types::ekubo::PoolKey;
 use opus::types::pragma::PairSettings;
 use scripts::constants::MAX_FEE;
 use sncast_std::{DisplayContractAddress, FeeSettingsTrait, invoke};
@@ -116,4 +117,19 @@ pub fn set_pair_settings_for_oracle(oracle: ContractAddress, asset: ContractAddr
         oracle, selector!("set_pair_settings"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
     )
         .expect('set pair settings failed');
+}
+
+pub fn set_reference_pool(
+    native_adapter: ContractAddress, asset: ContractAddress, pool_key: PoolKey, minimum_liquidity: u128, msg: ByteArray,
+) {
+    let mut calldata: Array<felt252> = array![asset.into()];
+    pool_key.serialize(ref calldata);
+    calldata.append(minimum_liquidity.into());
+
+    let _set_reference_pool = invoke(
+        native_adapter, selector!("set_reference_pool"), calldata, FeeSettingsTrait::max_fee(MAX_FEE), Option::None,
+    )
+        .expect('set reference pool failed');
+
+    println!("Reference pool set: {}", msg);
 }
