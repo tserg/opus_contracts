@@ -217,8 +217,8 @@ pub mod native_adapter {
 
             // Config-time existence probe: an unknown or mistyped PoolKey reads as zero
             // liquidity and zero price on Ekubo Core, and the standing liquidity must
-            // already clear the configured minimum, which is the liquidity of the protocol's
-            // own full-range position in the pool (`reference_pool_check`)
+            // already clear the configured minimum, which is set at the value of the token
+            // team's own full-range position in the pool (`reference_pool_check`)
             let core: IEkuboCoreDispatcher = self.core.read();
             let liquidity: u128 = core.get_pool_liquidity(pool_key);
             assert(liquidity >= minimum_liquidity, 'NAT: Liquidity below minimum');
@@ -415,10 +415,11 @@ pub mod native_adapter {
         //   keepers can always follow the forced update.
         // - A divergence held for a whole interval pauses the acceleration instead of resetting it, and
         //   only three such intervals in a row end it (`DISPUTED_CLAMPS_ENDING_ACCELERATION`).
-        // - The sender cannot change a liveness observation: `minimum_liquidity` is the liquidity of the
-        //   protocol's own full-range position in the pool, which is in range at every price, so the pool reads
-        //   live while that position stands. Liquidity added and removed around an update leaves the reading
-        //   live, and a swap cannot force it below the minimum (stated at the live-market observation below).
+        // - The sender cannot change a liveness observation: `minimum_liquidity` is set at the value of
+        //   the token team's own full-range position in the pool, which is in range at every price, so
+        //   the pool reads live while that position stands. Liquidity added and removed around an update
+        //   leaves the reading live, and a swap cannot force it below the minimum (stated at the
+        //   live-market observation below).
         // - A forced agreement (`DownAccelerated`) moves the price only toward a candidate that the oracle
         //   pool itself must carry over its 60s and 6h windows, the guard still bounds every step, and a
         //   fall accelerates only once the 6h window has fallen too. For a rise that carry is the only cost, and
@@ -440,10 +441,10 @@ pub mod native_adapter {
             let pool_key: PoolKey = reference_pool.pool_key;
 
             // (1) live-market observation, taken at most once per OBS_PERIOD: only liquidity clearing the
-            // configured minimum counts. The minimum is set at the liquidity of the protocol's own full-range
-            // position in the pool, which is in range at every price, so every observation reads live while that
-            // position stands: liquidity that the sender of an update adds and removes around it cannot change the
-            // reading, and a swap cannot force it below the minimum
+            // configured minimum counts. The minimum is set at the value of the token team's own
+            // full-range position in the pool, which is in range at every price, so every observation
+            // reads live while that position stands: liquidity that the sender of an update adds and
+            // removes around it cannot change the reading, and a swap cannot force it below the minimum
             let mut state: ReferencePoolState = self.reference_pool_state.read(asset);
             if now_ts >= state.last_obs_ts + OBS_PERIOD {
                 let liquidity: u128 = ekubo_core.get_pool_liquidity(pool_key);

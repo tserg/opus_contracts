@@ -105,13 +105,12 @@ pub const PRAGMA_XSBTC_PAIR_SETTINGS: PairSettings = PairSettings {
 
 // Constants for the Native adapter's reference pools on mainnet. A pool key's tokens are sorted by address.
 //
-// Each minimum liquidity is half of the pool's full-range liquidity at block 19,496,515 (20 December 2026), read from
+// Each minimum liquidity is the pool's full-range liquidity at block 19,496,515 (20 December 2026), read from
 // Ekubo Core as the liquidity that enters at the lowest tick: full-range liquidity is in range at every price, so a
-// swap cannot take an observation below the minimum, and half of it may be withdrawn before the pool reads dead.
-// The protocol held no position in either pool at that block
+// swap cannot take an observation below the minimum.
+// The full-range liquidity of each pool is held by the token's team so the pool reads dead once the team withdraws it. 
 
-// LORDS/ETH, 1% fee, no extension: pool 0x7410dec25dad3bc42f4858f1f604fe7fe36620d5c654d3521fa7775b45ac31a9.
-// Full-range liquidity 13,581,583,839,242,467,564,361
+// LORDS/ETH, 1% fee, no extension
 pub const LORDS_REFERENCE_POOL: PoolKey = PoolKey {
     token0: addresses::mainnet::LORDS_TOKEN,
     token1: addresses::ETH,
@@ -119,11 +118,9 @@ pub const LORDS_REFERENCE_POOL: PoolKey = PoolKey {
     tick_spacing: 19802,
     extension: 0.try_into().unwrap(),
 };
-pub const LORDS_REFERENCE_POOL_MINIMUM_LIQUIDITY: u128 = 6790000000000000000000;
+pub const LORDS_REFERENCE_POOL_MINIMUM_LIQUIDITY: u128 = 13581583839242467564361;
 
 // SURVIVOR/USDC (native USDC), 3% fee, TWAMM extension: pool
-// 0x7c00aa8dc6c87913cdfed522bdca6337c220d3bc5449cd237e5f640688c11304. Full-range liquidity 82,208,433,329,110,654,
-// which was all of the pool's liquidity
 pub const SURVIVOR_REFERENCE_POOL: PoolKey = PoolKey {
     token0: addresses::mainnet::USDC,
     token1: addresses::mainnet::SURVIVOR_TOKEN,
@@ -131,7 +128,7 @@ pub const SURVIVOR_REFERENCE_POOL: PoolKey = PoolKey {
     tick_spacing: 354892,
     extension: addresses::mainnet::EKUBO_TWAMM_EXTENSION,
 };
-pub const SURVIVOR_REFERENCE_POOL_MINIMUM_LIQUIDITY: u128 = 41100000000000000;
+pub const SURVIVOR_REFERENCE_POOL_MINIMUM_LIQUIDITY: u128 = 82208433329110654;
 
 // Chain constants
 pub const ERC20_CLASS_HASH: ClassHash = 0x11374319A6E07B4F2738FA3BFA8CF2181BFB0DBB4D800215BAA87B83A57877E
