@@ -240,7 +240,7 @@ pub mod native_adapter {
             // here instead.
             //
             // The liquidity of the counterpart's oracle pool is deliberately unchecked here: it is addressed at
-            // onboarding by verifing that the reference pool's other token has an oracle pool with liquidity.
+            // onboarding by verifying that the reference pool's other token has an oracle pool with liquidity.
             // The extension composes the agreement leg through that pool, and Ekubo Core keeps an empty pool's
             // last tick, which anyone can move for free, so a leg composed through an empty pool would decide the
             // check. This probe cannot tell an empty oracle pool from a live one, and a non-zero liquidity check
@@ -420,16 +420,26 @@ pub mod native_adapter {
         //   the pool reads live while that position stands. Liquidity added and removed around an update
         //   leaves the reading live, and a swap cannot force it below the minimum (stated at the
         //   live-market observation below).
-        // - A forced agreement (`DownAccelerated`) moves the price only toward a candidate that the oracle
-        //   pool itself must carry over its 60s and 6h windows, the guard still bounds every step, and a
-        //   fall accelerates only once the 6h window has fallen too. For a rise that carry is the only cost, and
-        //   it is set by the depth of the asset's oracle pool: the extension averages ticks, so a brief extreme
-        //   price moves the 6h mean, and a pool of a few dollars carries one for a few dollars. The asset's
-        //   oracle pool is assumed to hold liquidity sized against the yang's `yang_asset_max`, so that walking
-        //   the price up to the guard's ceiling costs more than the debt it could back. The assumption is not
-        //   checked here: it is addressed at onboarding and kept by monitoring, as for the counterpart's oracle
-        //   pool in `set_reference_pool`, and `ReferencePriceDiverged` reports every honest update that
-        //   disagrees with a carried price.
+        // - A forced agreement (`DownAccelerated`) moves the price only toward the candidate, the lower of
+        //   the oracle pool's 60s and 6h readings, and the guard still bounds every step.
+        //
+        // What a forced agreement can still do is accepted, not overlooked:
+        // - A rise must be carried by both windows, and that carry is its only cost. It is set by the depth
+        //   of the asset's oracle pool: the extension averages ticks, so a brief extreme price moves the 6h
+        //   mean, and a pool of a few dollars carries one for a few dollars. Forced update after forced
+        //   update then walks the price up, each step to the guard's ceiling, and while the pool is carried
+        //   an honest update holds the price instead of lowering it: its read diverges, and its candidate
+        //   is the carried one. The asset's oracle pool is assumed to hold liquidity sized against the
+        //   yang's `yang_asset_max`, so that walking the price up to the guard's ceiling costs more than
+        //   the debt it could back. The assumption is not checked here: it is addressed at onboarding and
+        //   kept by monitoring, as for the counterpart's oracle pool in `set_reference_pool`, and
+        //   `ReferencePriceDiverged` reports every honest update that disagrees with a carried price.
+        // - A fall needs the 60s window alone. A dip of that window, forced to agree, takes one down step
+        //   per stored price, each final for its interval, and it accelerates once the 6h window has
+        //   fallen a down step below the guard's trailing average, where a genuine fall of more than a
+        //   down step leaves it until that average follows. Any bound that stopped the dip would hold a
+        //   genuine fall back as well, and collateral value is inflated for the period that the bounded
+        //   price takes to catch up to the true price (`price_guard_component::bound_from`).
         fn reference_pool_check(
             ref self: ContractState,
             ekubo_core: IEkuboCoreDispatcher,

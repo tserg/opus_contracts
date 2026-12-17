@@ -595,6 +595,14 @@ pub mod independent_adapter {
                             // source, so it may never move the price up. The invalid reading is NOT
                             // consulted as a verification baseline — a sub-floor-sources price field
                             // is publisher-chosen, and agreeing with it must grant nothing.
+                            //
+                            // The candidate still moves the price down, and it falls with the Ekubo spot
+                            // window alone: a dip of the asset's oracle pool takes the guard's down step per
+                            // stored price for as long as the reading stays invalid, each step final for its
+                            // interval unless an `Exempt` update follows in it. This is accepted, not
+                            // overlooked: a price held through an invalid reading would leave a genuine fall
+                            // unpriced, and collateral value is inflated for the period that the bounded
+                            // price takes to catch up to the true price (`price_guard_component::bound_from`).
                             Result::Ok(
                                 ClassAdapterPrice {
                                     price: ekubo_price, twap: ekubo_twap, directive: BoundDirective::UpFrozen,

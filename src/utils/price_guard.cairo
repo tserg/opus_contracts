@@ -226,6 +226,11 @@ pub mod price_guard_component {
             // repeated calls can neither stack the speed band's per-interval caps nor escalate
             // the acceleration. The Seer scales the held price by the gate rebase of a
             // redistribution, and same-interval repricing on the Exempt path bypasses `bound`.
+            //
+            // A fall is held like any other price: the step that a dip of an asset's spot window
+            // took stands for its interval, whether a forced agreement confirmed it
+            // (`DownAccelerated`) or an Independent yang's Ekubo leg priced it alone (`UpFrozen`).
+            // This is accepted, not overlooked (`bound_from`, at the lower bound).
             if interval_last == interval_now {
                 if directive != BoundDirective::DownAccelerated {
                     return last_price;
@@ -439,7 +444,15 @@ pub mod price_guard_component {
             } else {
                 // Lower bound — two speeds: walking pace by default; under `DownAccelerated`,
                 // accelerated down-clamps double the effective down step (the acceleration). A
-                // paused streak keeps its accelerated count for the next confirmed clamp
+                // paused streak keeps its accelerated count for the next confirmed clamp.
+                //
+                // A candidate that Ekubo prices by itself falls with its asset's spot window alone: a
+                // Native yang's, whose agreement the sender of an update can force, and an Independent
+                // yang's while its Pragma reading is invalid. A dip of that window therefore takes one
+                // down step per stored price, down to the depth band's floor. This is accepted, not
+                // overlooked: a first step that waited for the TWAP would hold a genuine fall back as
+                // well, and collateral value is inflated for the period that the bounded price takes
+                // to catch up to the true price
                 let streak: ConsecutiveClamps = self.consecutive_clamps.read(yang);
                 let (accelerated_clamps_prior, disputed_clamps_prior): (u32, u32) = match streak {
                     ConsecutiveClamps::DownAccelerated(count) => (count, 0),
@@ -459,7 +472,15 @@ pub mod price_guard_component {
                             // candidate falls with the spot window alone, so a fall accelerates only once the
                             // yang's TWAP has fallen a down step below the trailing average. Until then each clamp
                             // walks and still counts toward the acceleration, so a collapse takes, as soon as its
-                            // TWAP falls, the step that its whole streak has earned
+                            // TWAP falls, the step that its whole streak has earned.
+                            //
+                            // The threshold hangs off the trailing average, not off the step it opens, so a
+                            // genuine fall of more than a down step leaves the gate open until the average has
+                            // followed the TWAP down, and a dip of the spot window in that time accelerates as
+                            // a collapse does. The streak that arms it lapses neither with time nor with a
+                            // change of the yang's class. Both are accepted for the reason given at the lower
+                            // bound above: a step bounded by the TWAP, or a streak that lapsed, would hold a
+                            // genuine collapse back as well
                             let twap_threshold: Wad = trailing_average
                                 - wadray::rmul_rw(params.down_speed_limit, trailing_average);
                             let is_accelerated: bool = twap_candidate < twap_threshold;

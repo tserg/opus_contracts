@@ -190,7 +190,9 @@ pub mod seer {
 
             // Classing starts the yang's pricing afresh: the asset amount per yang of its last
             // stored price is dropped, so its next price is guarded whole. This is also how the
-            // Seer is brought back in step after a price that it did not store itself
+            // Seer is brought back in step after a price that it did not store itself. The guard's
+            // clamp streak is not dropped with it: it is kept across a change of class
+            // (`price_guard_component::bound_from`)
             let config: YangConfig = self.yang_configs.read(yang);
             self
                 .yang_configs
